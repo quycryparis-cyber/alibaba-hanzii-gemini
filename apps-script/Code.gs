@@ -19,7 +19,7 @@ const CONFIG = {
   SHEET_LOGS: 'Study_Logs',
   SHEET_META: 'Sync_Meta',
   DEFAULT_NOTEBOOK: 'alibaba',
-  APP_VERSION: 'v1.0.0-batch1',
+  APP_VERSION: 'v1.0.0',
 };
 
 const VOCAB_HEADERS = [

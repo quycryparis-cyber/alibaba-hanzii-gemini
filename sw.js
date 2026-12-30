@@ -1,4 +1,4 @@
-const CACHE_NAME = 'alibaba-hanzii-gemini-v1-batch2';
+const CACHE_NAME = 'alibaba-hanzii-gemini-v1.0.0';
 const SHELL_ASSETS = [
   './',
   './index.html',
