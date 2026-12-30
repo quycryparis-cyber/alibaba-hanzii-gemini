@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#132238"/>
+      <stop offset="100%" stop-color="#1E3A5F"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="76" y="76" width="360" height="360" rx="64" fill="#C83E2B"/>
+  <rect x="96" y="96" width="320" height="320" rx="48" fill="none" stroke="#FAF7F2" stroke-width="10" opacity="0.88"/>
+  <text x="256" y="316" text-anchor="middle" fill="#FAF7F2" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="210" font-weight="700">阿</text>
+</svg>

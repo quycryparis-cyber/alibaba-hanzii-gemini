@@ -3,6 +3,7 @@ node_modules/
 .env.*
 *.log
 bug-reports/
+.agents/
 tmp/
 .DS_Store
 Thumbs.db
