@@ -17,6 +17,9 @@ const STORAGE_KEYS = {
   LAST_EXERCISES: 'alibaba_hanzii_last_ex_v1',
 };
 
+export const DEFAULT_BRIDGE_URL =
+  'https://script.google.com/macros/s/AKfycby8-lUc3ACveAuTkNnhv1ONQob58cN-wDY9bv067m-Ud7Y-LqhFKGRcdOjsq1nfM1W0PA/exec';
+
 export const DEFAULT_DRIVE_DOC_URL =
   'https://docs.google.com/document/d/1Xbk-K7298WVJjtRrkHNms5F8soP2PfrrbbJppLczAu8/edit';
 
@@ -58,7 +61,7 @@ export function loadSettings() {
     notebook: saved.notebook || DEFAULT_NOTEBOOK,
     geminiApiKey: saved.geminiApiKey || '',
     geminiModel: saved.geminiModel || 'gemini-2.5-flash',
-    bridgeUrl: saved.bridgeUrl || '',
+    bridgeUrl: saved.bridgeUrl !== undefined && saved.bridgeUrl !== '' ? saved.bridgeUrl : DEFAULT_BRIDGE_URL,
     bridgePin: saved.bridgePin || '',
     driveDocUrl: saved.driveDocUrl || DEFAULT_DRIVE_DOC_URL,
     batchSize: Number(saved.batchSize) || 12,

@@ -887,6 +887,19 @@ function init() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
+
+  // Auto-pull latest vocabulary from Cloud Sheet so Desktop <-> Mobile stay synced seamlessly
+  if (state.settings.bridgeUrl && location.protocol.startsWith('http')) {
+    pullFromCloud(state.settings)
+      .then((res) => {
+        if (res && res.ok && Array.isArray(res.merged)) {
+          state.vocab = res.merged;
+          refreshHeaderAndStats();
+          renderVocabList();
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 init();

@@ -1,4 +1,6 @@
 (function () {
+  const DEFAULT_BRIDGE_URL =
+    'https://script.google.com/macros/s/AKfycby8-lUc3ACveAuTkNnhv1ONQob58cN-wDY9bv067m-Ud7Y-LqhFKGRcdOjsq1nfM1W0PA/exec';
   const $ = (id) => document.getElementById(id);
   let lastExtracted = [];
 
@@ -34,7 +36,7 @@
   }
 
   chrome.storage.local.get(['bridgeUrl', 'bridgePin', 'notebook'], (res) => {
-    if (res.bridgeUrl) $('bridgeUrl').value = res.bridgeUrl;
+    $('bridgeUrl').value = res.bridgeUrl || DEFAULT_BRIDGE_URL;
     if (res.bridgePin) $('bridgePin').value = res.bridgePin;
     if (res.notebook) $('notebookInput').value = res.notebook;
   });
