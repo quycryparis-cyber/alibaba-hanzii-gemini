@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Hanzii Alibaba -> Gemini Sync (1-Cham)",
+  "version": "1.0.0",
+  "description": "Dong bo 1 cham so tay tu vung 'alibaba' tu hanzii.net len kho du lieu chung Alibaba Hanzii x Gemini (0 luu mat khau).",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://hanzii.net/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Đồng bộ sổ tay alibaba từ Hanzii"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://hanzii.net/*"],
+      "js": ["page_hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://hanzii.net/*"],
+      "js": ["content_hanzii.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

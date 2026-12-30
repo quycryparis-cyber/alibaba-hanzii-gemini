@@ -1,0 +1,14 @@
+{
+  "name": "alibaba-hanzii-gemini",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ung dung hoc tieng Trung 3 Tang (TangTocAI) dong bo so tay 'alibaba' tu Hanzii Dict voi AI Gemini cho Desktop va Mobile",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "verify": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

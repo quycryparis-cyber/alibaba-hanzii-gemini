@@ -1,0 +1,533 @@
+/**
+ * Tier 1 (0-Token) — Vocab Schema, Multi-Format Hanzii Parser & Zero-Wipe Additive Merger
+ * Primary Key: `hanzi_key` (trimmed, NFKC-normalized Simplified Hanzi).
+ */
+
+export const VOCAB_SHEET_HEADERS = Object.freeze([
+  'hanzi_key',
+  'hanzi',
+  'traditional',
+  'pinyin',
+  'pinyin_plain',
+  'meaning_vi',
+  'pos',
+  'example_cn',
+  'example_vi',
+  'notebook',
+  'source',
+  'added_at',
+  'updated_at',
+  'status',
+  'srs_ease',
+  'srs_interval_days',
+  'srs_reps',
+  'srs_lapses',
+  'srs_due_at',
+  'last_reviewed_at',
+  'mastery_score',
+]);
+
+export const DEFAULT_NOTEBOOK = 'alibaba';
+
+const PINYIN_TONE_MAP = {
+  ā: 'a', á: 'a', ǎ: 'a', à: 'a',
+  ē: 'e', é: 'e', ě: 'e', è: 'e',
+  ī: 'i', í: 'i', ǐ: 'i', ì: 'i',
+  ō: 'o', ó: 'o', ǒ: 'o', ò: 'o',
+  ū: 'u', ú: 'u', ǔ: 'u', ù: 'u',
+  ǖ: 'v', ǘ: 'v', ǚ: 'v', ǜ: 'v', ü: 'v',
+  Ā: 'a', Á: 'a', Ǎ: 'a', À: 'a',
+  Ē: 'e', É: 'e', Ě: 'e', È: 'e',
+  Ī: 'i', Í: 'i', Ǐ: 'i', Ì: 'i',
+  Ō: 'o', Ó: 'o', Ǒ: 'o', Ò: 'o',
+  Ū: 'u', Ú: 'u', Ǔ: 'u', Ù: 'u',
+  Ǖ: 'v', Ǘ: 'v', Ǚ: 'v', Ǜ: 'v', Ü: 'v',
+};
+
+const HANZI_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+
+export function containsHanzi(text) {
+  return HANZI_CHAR_RE.test(String(text || ''));
+}
+
+export function normalizeHanziKey(raw) {
+  const s = String(raw || '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+  return s;
+}
+
+export function stripPinyinTones(pinyin) {
+  const raw = String(pinyin || '').normalize('NFKC').trim();
+  if (!raw) return '';
+  let out = '';
+  for (const ch of raw) {
+    out += PINYIN_TONE_MAP[ch] ?? ch;
+  }
+  return out.toLowerCase().replace(/[1-5]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+export function cleanText(value, maxLen = 500) {
+  const s = String(value ?? '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+  return s.length > maxLen ? s.slice(0, maxLen).trim() : s;
+}
+
+function toFiniteNumber(val, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function normalizeVocabEntry(raw, options = {}) {
+  const nowIso = options.nowIso || new Date().toISOString();
+  const defaultNotebook = cleanText(options.notebook || DEFAULT_NOTEBOOK, 64) || DEFAULT_NOTEBOOK;
+  const defaultSource = cleanText(options.source || 'manual', 40) || 'manual';
+
+  if (!raw || typeof raw !== 'object') return null;
+
+  const hanziRaw =
+    raw.hanzi ??
+    raw.word ??
+    raw.simplified ??
+    raw.term ??
+    raw.hanzi_key ??
+    raw.tu ??
+    raw['Từ'] ??
+    raw['Từ vựng'] ??
+    raw['Chữ Hán'] ??
+    '';
+
+  const hanzi = normalizeHanziKey(hanziRaw);
+  if (!hanzi || !containsHanzi(hanzi)) return null;
+
+  const traditional = normalizeHanziKey(raw.traditional ?? raw.trad ?? raw['Phồn thể'] ?? '');
+  const pinyin = cleanText(raw.pinyin ?? raw.phonetic ?? raw.pronunciation ?? raw['Phiên âm'] ?? '', 200);
+  const pinyinPlain = cleanText(raw.pinyin_plain || stripPinyinTones(pinyin), 200);
+  const meaningVi = cleanText(
+    raw.meaning_vi ??
+      raw.meaning ??
+      raw.mean ??
+      raw.definition ??
+      raw.translation ??
+      raw.nghia ??
+      raw['Nghĩa'] ??
+      raw['Nghĩa tiếng Việt'] ??
+      '',
+    600
+  );
+  const pos = cleanText(raw.pos ?? raw.kind ?? raw.part_of_speech ?? raw['Từ loại'] ?? '', 60);
+  const exampleCn = cleanText(raw.example_cn ?? raw.example ?? raw['Ví dụ'] ?? '', 400);
+  const exampleVi = cleanText(raw.example_vi ?? raw.example_meaning ?? raw['Dịch ví dụ'] ?? '', 400);
+  const notebook = cleanText(raw.notebook ?? raw.folder ?? defaultNotebook, 64) || defaultNotebook;
+  const source = cleanText(raw.source || defaultSource, 40) || defaultSource;
+  const status = cleanText(raw.status || 'active', 20).toLowerCase() === 'archived' ? 'archived' : 'active';
+
+  const addedAt = cleanText(raw.added_at || nowIso, 40) || nowIso;
+  const updatedAt = cleanText(raw.updated_at || nowIso, 40) || nowIso;
+
+  const srsEase = Math.max(1.3, Math.min(3.0, toFiniteNumber(raw.srs_ease, 2.5)));
+  const srsIntervalDays = Math.max(0, toFiniteNumber(raw.srs_interval_days, 0));
+  const srsReps = Math.max(0, Math.floor(toFiniteNumber(raw.srs_reps, 0)));
+  const srsLapses = Math.max(0, Math.floor(toFiniteNumber(raw.srs_lapses, 0)));
+  const srsDueAt = cleanText(raw.srs_due_at || nowIso, 40) || nowIso;
+  const lastReviewedAt = cleanText(raw.last_reviewed_at || '', 40);
+  const masteryScore = Math.max(0, Math.min(100, Math.round(toFiniteNumber(raw.mastery_score, 0))));
+
+  return {
+    hanzi_key: hanzi,
+    hanzi,
+    traditional: traditional && traditional !== hanzi ? traditional : '',
+    pinyin,
+    pinyin_plain: pinyinPlain,
+    meaning_vi: meaningVi,
+    pos,
+    example_cn: exampleCn,
+    example_vi: exampleVi,
+    notebook,
+    source,
+    added_at: addedAt,
+    updated_at: updatedAt,
+    status,
+    srs_ease: Number(srsEase.toFixed(2)),
+    srs_interval_days: Number(srsIntervalDays.toFixed(2)),
+    srs_reps: srsReps,
+    srs_lapses: srsLapses,
+    srs_due_at: srsDueAt,
+    last_reviewed_at: lastReviewedAt,
+    mastery_score: masteryScore,
+  };
+}
+
+export function entryToSheetRow(entry) {
+  return VOCAB_SHEET_HEADERS.map((h) => (entry[h] === undefined || entry[h] === null ? '' : entry[h]));
+}
+
+export function sheetRowToEntry(row, headers = VOCAB_SHEET_HEADERS) {
+  if (!Array.isArray(row)) return null;
+  const obj = {};
+  for (let i = 0; i < headers.length; i += 1) {
+    const key = String(headers[i] || '').trim();
+    if (key) obj[key] = row[i] ?? '';
+  }
+  return normalizeVocabEntry(obj);
+}
+
+/**
+ * RFC-4180 compliant CSV/TSV parser supporting quoted commas & newlines.
+ */
+export function parseDelimitedRows(text, delimiter = ',') {
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell);
+      if (row.some((c) => c.trim() !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else if (ch === '\r') {
+      // ignore CR before LF
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  if (row.some((c) => c.trim() !== '')) rows.push(row);
+  return rows;
+}
+
+const HEADER_ALIASES = {
+  hanzi: ['hanzi', 'hanzi_key', 'word', 'simplified', 'term', 'tu', 'từ', 'từ vựng', 'chữ hán', '词', '词语', '汉字'],
+  traditional: ['traditional', 'trad', 'phồn thể', '繁体'],
+  pinyin: ['pinyin', 'phonetic', 'pronunciation', 'phiên âm', '拼音'],
+  meaning_vi: ['meaning_vi', 'meaning', 'mean', 'definition', 'translation', 'nghĩa', 'nghĩa tiếng việt', 'ý nghĩa', '释义'],
+  pos: ['pos', 'kind', 'part_of_speech', 'từ loại', '词性'],
+  example_cn: ['example_cn', 'example', 'ví dụ', '例句'],
+  example_vi: ['example_vi', 'example_meaning', 'dịch ví dụ'],
+  notebook: ['notebook', 'folder', 'list', 'sổ tay', 'mục'],
+};
+
+function mapHeaderRow(cells) {
+  const mapped = {};
+  let hits = 0;
+  cells.forEach((c, idx) => {
+    const low = cleanText(c, 80).toLowerCase();
+    for (const [field, aliases] of Object.entries(HEADER_ALIASES)) {
+      if (aliases.includes(low) && mapped[field] === undefined) {
+        mapped[field] = idx;
+        hits += 1;
+        break;
+      }
+    }
+  });
+  return hits >= 1 && mapped.hanzi !== undefined ? mapped : null;
+}
+
+function parsePlainLine(line) {
+  const trimmed = cleanText(line, 500);
+  if (!trimmed) return null;
+
+  // Pattern 1: Tab / pipe / dash separated: "采购 - cǎigòu - thu mua"
+  const parts = trimmed
+    .split(/\t|\s+\|\s+|\s+[–—-]\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (parts.length >= 2 && containsHanzi(parts[0])) {
+    if (parts.length === 2) {
+      // Decide whether second part is pinyin or Vietnamese meaning
+      const second = parts[1];
+      const looksPinyin = /^[a-zA-Zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü\s'’1-5]+$/.test(second);
+      return {
+        hanzi: parts[0],
+        pinyin: looksPinyin ? second : '',
+        meaning_vi: looksPinyin ? '' : second,
+      };
+    }
+    return {
+      hanzi: parts[0],
+      pinyin: parts[1],
+      meaning_vi: parts.slice(2).join(' - '),
+    };
+  }
+
+  // Pattern 2: "采购 (cǎigòu): thu mua" or "采购 [cǎigòu] thu mua"
+  const m = trimmed.match(/^([^\s(\[【]+)\s*[\(\[【]([^)\]】]+)[\)\]】]\s*[:：\-–—]?\s*(.*)$/);
+  if (m && containsHanzi(m[1])) {
+    return {
+      hanzi: m[1],
+      pinyin: m[2].trim(),
+      meaning_vi: m[3].trim(),
+    };
+  }
+
+  // Pattern 3: "采购: thu mua" or "采购：thu mua"
+  const colonIdx = trimmed.search(/[:：]/);
+  if (colonIdx > 0) {
+    const left = trimmed.slice(0, colonIdx).trim();
+    const right = trimmed.slice(colonIdx + 1).trim();
+    if (containsHanzi(left)) {
+      return { hanzi: left, pinyin: '', meaning_vi: right };
+    }
+  }
+
+  // Pattern 4: Bare Hanzi word
+  const bare = normalizeHanziKey(trimmed);
+  if (bare && containsHanzi(bare) && bare.length <= 20) {
+    return { hanzi: bare, pinyin: '', meaning_vi: '' };
+  }
+
+  return null;
+}
+
+/**
+ * Universal Tier-1 parser for Hanzii CSV, JSON, TSV, or Mobile quick-paste text.
+ */
+export function parseImportPayload(input, options = {}) {
+  const notebook = options.notebook || DEFAULT_NOTEBOOK;
+  const source = options.source || 'import';
+  const nowIso = options.nowIso || new Date().toISOString();
+
+  const rawItems = [];
+  const rejected = [];
+
+  if (Array.isArray(input)) {
+    rawItems.push(...input);
+  } else if (input && typeof input === 'object') {
+    const list = input.words || input.items || input.data || input.vocab || [];
+    if (Array.isArray(list)) rawItems.push(...list);
+  } else {
+    const text = String(input || '').replace(/^\uFEFF/, '').trim();
+    if (!text) {
+      return { entries: [], rejected: [], detected_format: 'empty' };
+    }
+
+    // 1. Try JSON first
+    if (text.startsWith('[') || text.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(text);
+        const res = parseImportPayload(parsed, options);
+        return { ...res, detected_format: 'json' };
+      } catch {
+        // fall through to CSV/text
+      }
+    }
+
+    // 2. Detect TSV vs CSV vs Plain Text
+    const firstLine = text.split(/\r?\n/)[0] || '';
+    const hasTabs = firstLine.includes('\t');
+    const commaCount = (firstLine.match(/,/g) || []).length;
+
+    if (hasTabs || commaCount >= 1) {
+      const delim = hasTabs ? '\t' : ',';
+      const rows = parseDelimitedRows(text, delim);
+      if (rows.length > 0) {
+        const headerMap = mapHeaderRow(rows[0]);
+        if (headerMap) {
+          for (let r = 1; r < rows.length; r += 1) {
+            const cells = rows[r];
+            const obj = {};
+            for (const [field, idx] of Object.entries(headerMap)) {
+              obj[field] = cells[idx] ?? '';
+            }
+            rawItems.push(obj);
+          }
+          const normalized = _dedupAndNormalize(rawItems, { notebook, source, nowIso }, rejected);
+          return { entries: normalized, rejected, detected_format: hasTabs ? 'tsv_header' : 'csv_header' };
+        }
+        // Headerless CSV/TSV where column 0 has Hanzi
+        if (rows.some((r) => r.length >= 2 && containsHanzi(r[0]))) {
+          for (const cells of rows) {
+            if (!containsHanzi(cells[0])) {
+              rejected.push({ raw: cells.join(delim), reason: 'no_hanzi' });
+              continue;
+            }
+            rawItems.push({
+              hanzi: cells[0],
+              pinyin: cells[1] ?? '',
+              meaning_vi: cells[2] ?? '',
+              example_cn: cells[3] ?? '',
+              example_vi: cells[4] ?? '',
+            });
+          }
+          const normalized = _dedupAndNormalize(rawItems, { notebook, source, nowIso }, rejected);
+          return { entries: normalized, rejected, detected_format: hasTabs ? 'tsv_raw' : 'csv_raw' };
+        }
+      }
+    }
+
+    // 3. Plain text lines (Mobile quick paste)
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const parsedLine = parsePlainLine(line);
+      if (parsedLine) {
+        rawItems.push(parsedLine);
+      } else {
+        rejected.push({ raw: line.trim(), reason: 'unrecognized_line' });
+      }
+    }
+    const normalized = _dedupAndNormalize(rawItems, { notebook, source, nowIso }, rejected);
+    return { entries: normalized, rejected, detected_format: 'plain_text' };
+  }
+
+  const normalized = _dedupAndNormalize(rawItems, { notebook, source, nowIso }, rejected);
+  return { entries: normalized, rejected, detected_format: 'array' };
+}
+
+function _dedupAndNormalize(rawItems, opts, rejected) {
+  const map = new Map();
+  for (const item of rawItems) {
+    const entry = normalizeVocabEntry(item, opts);
+    if (!entry) {
+      rejected.push({ raw: item, reason: 'invalid_or_missing_hanzi' });
+      continue;
+    }
+    const prev = map.get(entry.hanzi_key);
+    if (!prev) {
+      map.set(entry.hanzi_key, entry);
+    } else {
+      map.set(entry.hanzi_key, {
+        ...prev,
+        traditional: prev.traditional || entry.traditional,
+        pinyin: prev.pinyin || entry.pinyin,
+        pinyin_plain: prev.pinyin_plain || entry.pinyin_plain,
+        meaning_vi: prev.meaning_vi || entry.meaning_vi,
+        pos: prev.pos || entry.pos,
+        example_cn: prev.example_cn || entry.example_cn,
+        example_vi: prev.example_vi || entry.example_vi,
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Zero-Wipe Additive Merger:
+ * - Never wipes existing vocabulary when incoming list is empty/corrupt.
+ * - Preserves 100% of existing SRS progress when re-syncing words from Hanzii.
+ */
+export function mergeVocabLists(existingList, incomingList, options = {}) {
+  const nowIso = options.nowIso || new Date().toISOString();
+  const existing = Array.isArray(existingList) ? existingList : [];
+  const incoming = Array.isArray(incomingList) ? incomingList : [];
+
+  if (incoming.length === 0) {
+    return {
+      ok: false,
+      aborted_reason: 'ZERO_WIPE_GUARD_EMPTY_INCOMING',
+      merged: existing.slice(),
+      stats: { added: 0, updated: 0, unchanged: existing.length, total_active: existing.filter((w) => w.status !== 'archived').length },
+    };
+  }
+
+  const byKey = new Map();
+  const order = [];
+
+  for (const rawOld of existing) {
+    const oldEntry = normalizeVocabEntry(rawOld, { nowIso });
+    if (!oldEntry) continue;
+    byKey.set(oldEntry.hanzi_key, oldEntry);
+    order.push(oldEntry.hanzi_key);
+  }
+
+  let added = 0;
+  let updated = 0;
+  let unchanged = 0;
+
+  for (const rawNew of incoming) {
+    const inc = normalizeVocabEntry(rawNew, {
+      nowIso,
+      notebook: options.notebook || DEFAULT_NOTEBOOK,
+      source: options.source || rawNew?.source || 'sync',
+    });
+    if (!inc) continue;
+
+    const prev = byKey.get(inc.hanzi_key);
+    if (!prev) {
+      byKey.set(inc.hanzi_key, { ...inc, added_at: inc.added_at || nowIso, updated_at: nowIso });
+      order.push(inc.hanzi_key);
+      added += 1;
+      continue;
+    }
+
+    // Preserve 100% SRS & history; only enrich descriptive metadata when incoming has non-empty values
+    const nextTraditional = inc.traditional || prev.traditional;
+    const nextPinyin = inc.pinyin || prev.pinyin;
+    const nextPinyinPlain = nextPinyin ? stripPinyinTones(nextPinyin) : prev.pinyin_plain;
+    const nextMeaning = inc.meaning_vi || prev.meaning_vi;
+    const nextPos = inc.pos || prev.pos;
+    const nextExCn = inc.example_cn || prev.example_cn;
+    const nextExVi = inc.example_vi || prev.example_vi;
+    const nextStatus = prev.status === 'archived' && options.reactivateArchived ? 'active' : prev.status;
+
+    const changed =
+      nextTraditional !== prev.traditional ||
+      nextPinyin !== prev.pinyin ||
+      nextMeaning !== prev.meaning_vi ||
+      nextPos !== prev.pos ||
+      nextExCn !== prev.example_cn ||
+      nextExVi !== prev.example_vi ||
+      nextStatus !== prev.status;
+
+    if (changed) {
+      byKey.set(inc.hanzi_key, {
+        ...prev,
+        traditional: nextTraditional,
+        pinyin: nextPinyin,
+        pinyin_plain: nextPinyinPlain,
+        meaning_vi: nextMeaning,
+        pos: nextPos,
+        example_cn: nextExCn,
+        example_vi: nextExVi,
+        status: nextStatus,
+        updated_at: nowIso,
+      });
+      updated += 1;
+    } else {
+      unchanged += 1;
+    }
+  }
+
+  const merged = order.map((k) => byKey.get(k)).filter(Boolean);
+  const totalActive = merged.filter((w) => w.status !== 'archived').length;
+
+  return {
+    ok: true,
+    aborted_reason: null,
+    merged,
+    stats: {
+      added,
+      updated,
+      unchanged,
+      total_active: totalActive,
+    },
+  };
+}

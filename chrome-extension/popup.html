@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đồng bộ Hanzii Alibaba -> Gemini</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="hdr">
+    <div class="hdr-title">Hanzii Alibaba → Gemini</div>
+    <div class="hdr-sub">Đồng bộ 1 chạm • Chuẩn 3 Tầng (0-Token)</div>
+  </header>
+
+  <main class="wrap">
+    <section class="card">
+      <label class="lbl" for="notebookInput">Tên sổ tay trên Hanzii</label>
+      <div class="row">
+        <input id="notebookInput" type="text" value="alibaba" placeholder="alibaba" />
+        <button id="btnScan" class="btn btn-sec" type="button">Quét trang này</button>
+      </div>
+      <div id="scanStatus" class="status">Mở mục Học tập → Cá nhân → alibaba trên hanzii.net rồi bấm Quét.</div>
+    </section>
+
+    <section id="previewCard" class="card hidden">
+      <div class="preview-head">
+        <strong>Danh sách quét được (<span id="wordCount">0</span> từ)</strong>
+        <button id="btnDownloadJson" class="link-btn" type="button">Tải JSON dự phòng</button>
+      </div>
+      <ul id="wordPreview" class="word-list"></ul>
+      <button id="btnSync" class="btn btn-pri" type="button">Đồng bộ lên kho Alibaba &amp; Gemini Doc</button>
+    </section>
+
+    <details class="card settings">
+      <summary>Cài đặt cầu nối kho dữ liệu (Apps Script URL &amp; mã PIN)</summary>
+      <label class="lbl" for="bridgeUrl">Đường dẫn Web App (Google Apps Script)</label>
+      <input id="bridgeUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+      <label class="lbl" for="bridgePin">Mã PIN bảo vệ (nếu có)</label>
+      <input id="bridgePin" type="password" placeholder="Nhập mã PIN..." />
+      <button id="btnSaveCfg" class="btn btn-sec" type="button">Lưu cài đặt</button>
+    </details>
+  </main>
+
+  <footer class="ftr">v1.0.0-batch1 • Không lưu mật khẩu Hanzii</footer>
+  <script src="popup.js"></script>
+</body>
+</html>

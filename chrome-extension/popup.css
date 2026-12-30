@@ -1,0 +1,86 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  width: 360px;
+  font-family: Arial, Helvetica, sans-serif;
+  background: #F1F5F9;
+  color: #0F172A;
+  font-size: 13px;
+}
+.hdr {
+  background: #0F2540;
+  color: #FFFFFF;
+  padding: 12px 14px;
+}
+.hdr-title { font-size: 15px; font-weight: 700; }
+.hdr-sub { font-size: 11px; color: #CBD5E1; margin-top: 2px; }
+.wrap { padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+.card {
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 8px;
+  padding: 10px;
+}
+.hidden { display: none; }
+.lbl { display: block; font-size: 12px; font-weight: 700; margin-bottom: 4px; color: #334155; }
+.row { display: flex; gap: 6px; }
+input[type="text"], input[type="url"], input[type="password"] {
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid #94A3B8;
+  border-radius: 6px;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.row input { margin-bottom: 0; flex: 1; }
+.btn {
+  border: none;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-pri { width: 100%; background: #1D4ED8; color: #FFFFFF; margin-top: 8px; }
+.btn-pri:hover { background: #1E40AF; }
+.btn-sec { background: #E2E8F0; color: #0F172A; white-space: nowrap; }
+.btn-sec:hover { background: #CBD5E1; }
+.link-btn {
+  background: transparent;
+  border: none;
+  color: #1D4ED8;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+.status {
+  margin-top: 7px;
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.45;
+}
+.status.ok { color: #047857; font-weight: 700; }
+.status.err { color: #B91C1C; font-weight: 700; }
+.preview-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.word-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid #E2E8F0;
+  border-radius: 6px;
+}
+.word-list li {
+  padding: 5px 8px;
+  border-bottom: 1px solid #F1F5F9;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.word-list li:last-child { border-bottom: none; }
+.w-hanzi { font-weight: 700; color: #0F2540; }
+.w-meta { color: #475569; font-size: 11.5px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+.settings summary { cursor: pointer; font-weight: 700; color: #1E293B; margin-bottom: 6px; }
+.ftr { text-align: center; font-size: 11px; color: #64748B; padding: 4px 0 10px 0; }
