@@ -1,5 +1,6 @@
 /**
- * Tier 1 (0-Token) — Vocab Schema, Multi-Format Hanzii Parser & Zero-Wipe Additive Merger
+ * Tier 1 (0-Token) — Vocab Schema, Multi-Format Hanzii CSV/TSV/JSON Parser & Zero-Wipe Additive Merger
+ * Supports Hanzii Dict CSV exports (UTF-8/BOM, comma/semicolon/tab, leading STT col, HTML tags, Sino-Vietnamese [HÁN VIỆT]).
  * Primary Key: `hanzi_key` (trimmed, NFKC-normalized Simplified Hanzi).
  */
 
@@ -53,6 +54,7 @@ export function containsHanzi(text) {
 export function normalizeHanziKey(raw) {
   const s = String(raw || '')
     .normalize('NFKC')
+    .replace(/<[^>]+>/g, '')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\s+/g, '')
     .trim();
@@ -72,10 +74,33 @@ export function stripPinyinTones(pinyin) {
 export function cleanText(value, maxLen = 500) {
   const s = String(value ?? '')
     .normalize('NFKC')
+    .replace(/<br\s*\/?>/gi, '; ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\r\n/g, '\n')
+    .replace(/\s{2,}/g, ' ')
     .trim();
   return s.length > maxLen ? s.slice(0, maxLen).trim() : s;
+}
+
+/**
+ * Splits Hanzii combined pinyin + Sino-Vietnamese format:
+ * e.g., "gōngyìngshāng [ CUNG ỨNG THƯƠNG ]" -> { pinyin: "gōngyìngshāng", sino_vi: "CUNG ỨNG THƯƠNG" }
+ */
+export function splitPinyinAndSino(rawPinyin, explicitSino = '') {
+  let py = cleanText(rawPinyin, 220);
+  let sino = cleanText(explicitSino, 160).replace(/^\[|\]$/g, '').trim();
+
+  const bracketMatch = py.match(/\[\s*([^\]]+)\s*\]/);
+  if (bracketMatch) {
+    if (!sino) sino = bracketMatch[1].trim();
+    py = py.replace(bracketMatch[0], '').trim();
+  }
+  return { pinyin: py, sino_vi: sino ? sino.toUpperCase() : '' };
 }
 
 function toFiniteNumber(val, fallback) {
@@ -94,8 +119,10 @@ export function normalizeVocabEntry(raw, options = {}) {
     raw.hanzi ??
     raw.word ??
     raw.simplified ??
+    raw.chinese ??
     raw.term ??
     raw.hanzi_key ??
+    raw.cn ??
     raw.tu ??
     raw['Từ'] ??
     raw['Từ vựng'] ??
@@ -105,23 +132,32 @@ export function normalizeVocabEntry(raw, options = {}) {
   const hanzi = normalizeHanziKey(hanziRaw);
   if (!hanzi || !containsHanzi(hanzi)) return null;
 
-  const traditional = normalizeHanziKey(raw.traditional ?? raw.trad ?? raw['Phồn thể'] ?? '');
-  const pinyin = cleanText(raw.pinyin ?? raw.phonetic ?? raw.pronunciation ?? raw['Phiên âm'] ?? '', 200);
+  const traditional = normalizeHanziKey(raw.traditional ?? raw.trad ?? raw.tw ?? raw['Phồn thể'] ?? '');
+  const rawPy = raw.pinyin ?? raw.phonetic ?? raw.pronunciation ?? raw.py ?? raw['Phiên âm'] ?? '';
+  const rawSino = raw.sino_vi ?? raw.cn_vi ?? raw.han_viet ?? raw.sino ?? raw.hv ?? raw['Hán Việt'] ?? raw['Âm Hán Việt'] ?? '';
+  const { pinyin, sino_vi } = splitPinyinAndSino(rawPy, rawSino);
   const pinyinPlain = cleanText(raw.pinyin_plain || stripPinyinTones(pinyin), 200);
+
   const meaningVi = cleanText(
     raw.meaning_vi ??
       raw.meaning ??
       raw.mean ??
       raw.definition ??
       raw.translation ??
+      raw.explain ??
+      raw.vi ??
       raw.nghia ??
       raw['Nghĩa'] ??
       raw['Nghĩa tiếng Việt'] ??
+      raw['Giải thích'] ??
       '',
     600
   );
-  const pos = cleanText(raw.pos ?? raw.kind ?? raw.part_of_speech ?? raw['Từ loại'] ?? '', 60);
-  const exampleCn = cleanText(raw.example_cn ?? raw.example ?? raw['Ví dụ'] ?? '', 400);
+  // Keep sino_vi cleanly in pos if pos is empty & sheet schema has 21 fixed columns, while preserving sino_vi property
+  const posRaw = cleanText(raw.pos ?? raw.kind ?? raw.part_of_speech ?? raw.type ?? raw['Từ loại'] ?? '', 80);
+  const pos = posRaw || (sino_vi ? `[${sino_vi}]` : '');
+
+  const exampleCn = cleanText(raw.example_cn ?? raw.example ?? raw.sentence ?? raw['Ví dụ'] ?? '', 400);
   const exampleVi = cleanText(raw.example_vi ?? raw.example_meaning ?? raw['Dịch ví dụ'] ?? '', 400);
   const notebook = cleanText(raw.notebook ?? raw.folder ?? defaultNotebook, 64) || defaultNotebook;
   const source = cleanText(raw.source || defaultSource, 40) || defaultSource;
@@ -138,12 +174,19 @@ export function normalizeVocabEntry(raw, options = {}) {
   const lastReviewedAt = cleanText(raw.last_reviewed_at || '', 40);
   const masteryScore = Math.max(0, Math.min(100, Math.round(toFiniteNumber(raw.mastery_score, 0))));
 
+  // Recover sino_vi from pos if loaded from 21-col Google Sheet where pos holds "[HÁN VIỆT]"
+  let resolvedSino = sino_vi;
+  if (!resolvedSino && /^\[[^\]]+\]$/.test(pos)) {
+    resolvedSino = pos.slice(1, -1).trim().toUpperCase();
+  }
+
   return {
     hanzi_key: hanzi,
     hanzi,
     traditional: traditional && traditional !== hanzi ? traditional : '',
     pinyin,
     pinyin_plain: pinyinPlain,
+    sino_vi: resolvedSino,
     meaning_vi: meaningVi,
     pos,
     example_cn: exampleCn,
@@ -178,7 +221,7 @@ export function sheetRowToEntry(row, headers = VOCAB_SHEET_HEADERS) {
 }
 
 /**
- * RFC-4180 compliant CSV/TSV parser supporting quoted commas & newlines.
+ * RFC-4180 compliant CSV/TSV/Semicolon parser supporting quoted delimiters & multiline cells.
  */
 export function parseDelimitedRows(text, delimiter = ',') {
   const src = String(text || '').replace(/^\uFEFF/, '');
@@ -225,12 +268,13 @@ export function parseDelimitedRows(text, delimiter = ',') {
 }
 
 const HEADER_ALIASES = {
-  hanzi: ['hanzi', 'hanzi_key', 'word', 'simplified', 'term', 'tu', 'từ', 'từ vựng', 'chữ hán', '词', '词语', '汉字'],
-  traditional: ['traditional', 'trad', 'phồn thể', '繁体'],
-  pinyin: ['pinyin', 'phonetic', 'pronunciation', 'phiên âm', '拼音'],
-  meaning_vi: ['meaning_vi', 'meaning', 'mean', 'definition', 'translation', 'nghĩa', 'nghĩa tiếng việt', 'ý nghĩa', '释义'],
-  pos: ['pos', 'kind', 'part_of_speech', 'từ loại', '词性'],
-  example_cn: ['example_cn', 'example', 'ví dụ', '例句'],
+  hanzi: ['hanzi', 'hanzi_key', 'word', 'simplified', 'chinese', 'term', 'cn', 'tu', 'từ', 'từ vựng', 'chữ hán', '词', '词语', '汉字', '单词'],
+  traditional: ['traditional', 'trad', 'tw', 'phồn thể', '繁体'],
+  pinyin: ['pinyin', 'phonetic', 'pronunciation', 'py', 'phiên âm', '拼音'],
+  sino_vi: ['sino_vi', 'cn_vi', 'han_viet', 'hán việt', 'âm hán việt', 'sino', 'hv', 'hanviet'],
+  meaning_vi: ['meaning_vi', 'meaning', 'mean', 'definition', 'translation', 'explain', 'vi', 'nghĩa', 'nghĩa tiếng việt', 'ý nghĩa', 'giải thích', '释义', 'note', 'ghi chú'],
+  pos: ['pos', 'kind', 'type', 'part_of_speech', 'từ loại', '词性'],
+  example_cn: ['example_cn', 'example', 'sentence', 'ví dụ', 'vd', '例句'],
   example_vi: ['example_vi', 'example_meaning', 'dịch ví dụ'],
   notebook: ['notebook', 'folder', 'list', 'sổ tay', 'mục'],
 };
@@ -251,11 +295,44 @@ function mapHeaderRow(cells) {
   return hits >= 1 && mapped.hanzi !== undefined ? mapped : null;
 }
 
+function detectDelimiter(text) {
+  const sampleLines = text.split(/\r?\n/).filter((l) => l.trim()).slice(0, 5);
+  const first = sampleLines[0] || '';
+  const tabs = (first.match(/\t/g) || []).length;
+  const commas = (first.match(/,/g) || []).length;
+  const semis = (first.match(/;/g) || []).length;
+  if (tabs >= 1 && tabs >= commas && tabs >= semis) return '\t';
+  if (semis >= 1 && semis > commas) return ';';
+  if (commas >= 1) return ',';
+  return null;
+}
+
+function detectHanziColumn(rows) {
+  const counts = {};
+  const maxRows = Math.min(rows.length, 20);
+  for (let r = 0; r < maxRows; r += 1) {
+    const cells = rows[r];
+    for (let c = 0; c < Math.min(cells.length, 6); c += 1) {
+      if (containsHanzi(cells[c]) && cleanText(cells[c], 40).length <= 24) {
+        counts[c] = (counts[c] || 0) + 1;
+      }
+    }
+  }
+  let bestCol = -1;
+  let bestCount = 0;
+  for (const [col, cnt] of Object.entries(counts)) {
+    if (cnt > bestCount) {
+      bestCount = cnt;
+      bestCol = Number(col);
+    }
+  }
+  return bestCount > 0 ? bestCol : -1;
+}
+
 function parsePlainLine(line) {
   const trimmed = cleanText(line, 500);
   if (!trimmed) return null;
 
-  // Pattern 1: Tab / pipe / dash separated: "采购 - cǎigòu - thu mua"
   const parts = trimmed
     .split(/\t|\s+\|\s+|\s+[–—-]\s+/)
     .map((p) => p.trim())
@@ -263,9 +340,8 @@ function parsePlainLine(line) {
 
   if (parts.length >= 2 && containsHanzi(parts[0])) {
     if (parts.length === 2) {
-      // Decide whether second part is pinyin or Vietnamese meaning
       const second = parts[1];
-      const looksPinyin = /^[a-zA-Zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü\s'’1-5]+$/.test(second);
+      const looksPinyin = /^[a-zA-Zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü\s'’1-5\[\]]+$/.test(second);
       return {
         hanzi: parts[0],
         pinyin: looksPinyin ? second : '',
@@ -279,7 +355,6 @@ function parsePlainLine(line) {
     };
   }
 
-  // Pattern 2: "采购 (cǎigòu): thu mua" or "采购 [cǎigòu] thu mua"
   const m = trimmed.match(/^([^\s(\[【]+)\s*[\(\[【]([^)\]】]+)[\)\]】]\s*[:：\-–—]?\s*(.*)$/);
   if (m && containsHanzi(m[1])) {
     return {
@@ -289,7 +364,6 @@ function parsePlainLine(line) {
     };
   }
 
-  // Pattern 3: "采购: thu mua" or "采购：thu mua"
   const colonIdx = trimmed.search(/[:：]/);
   if (colonIdx > 0) {
     const left = trimmed.slice(0, colonIdx).trim();
@@ -299,7 +373,6 @@ function parsePlainLine(line) {
     }
   }
 
-  // Pattern 4: Bare Hanzi word
   const bare = normalizeHanziKey(trimmed);
   if (bare && containsHanzi(bare) && bare.length <= 20) {
     return { hanzi: bare, pinyin: '', meaning_vi: '' };
@@ -309,7 +382,7 @@ function parsePlainLine(line) {
 }
 
 /**
- * Universal Tier-1 parser for Hanzii CSV, JSON, TSV, or Mobile quick-paste text.
+ * Universal Tier-1 parser for Hanzii CSV (comma/semicolon/tab, header or headerless, STT column, Sino-Vi), JSON, or Mobile quick-paste.
  */
 export function parseImportPayload(input, options = {}) {
   const notebook = options.notebook || DEFAULT_NOTEBOOK;
@@ -341,13 +414,9 @@ export function parseImportPayload(input, options = {}) {
       }
     }
 
-    // 2. Detect TSV vs CSV vs Plain Text
-    const firstLine = text.split(/\r?\n/)[0] || '';
-    const hasTabs = firstLine.includes('\t');
-    const commaCount = (firstLine.match(/,/g) || []).length;
-
-    if (hasTabs || commaCount >= 1) {
-      const delim = hasTabs ? '\t' : ',';
+    // 2. Detect CSV (`,`), Semicolon CSV (`;`), or TSV (`\t`)
+    const delim = detectDelimiter(text);
+    if (delim) {
       const rows = parseDelimitedRows(text, delim);
       if (rows.length > 0) {
         const headerMap = mapHeaderRow(rows[0]);
@@ -361,25 +430,29 @@ export function parseImportPayload(input, options = {}) {
             rawItems.push(obj);
           }
           const normalized = _dedupAndNormalize(rawItems, { notebook, source, nowIso }, rejected);
-          return { entries: normalized, rejected, detected_format: hasTabs ? 'tsv_header' : 'csv_header' };
+          const fmt = delim === '\t' ? 'tsv_header' : delim === ';' ? 'csv_semicolon_header' : 'csv_header';
+          return { entries: normalized, rejected, detected_format: fmt };
         }
-        // Headerless CSV/TSV where column 0 has Hanzi
-        if (rows.some((r) => r.length >= 2 && containsHanzi(r[0]))) {
+
+        // Headerless CSV/TSV (even if col 0 is STT "1, 2, 3"!)
+        const hCol = detectHanziColumn(rows);
+        if (hCol >= 0) {
           for (const cells of rows) {
-            if (!containsHanzi(cells[0])) {
+            if (!containsHanzi(cells[hCol])) {
               rejected.push({ raw: cells.join(delim), reason: 'no_hanzi' });
               continue;
             }
             rawItems.push({
-              hanzi: cells[0],
-              pinyin: cells[1] ?? '',
-              meaning_vi: cells[2] ?? '',
-              example_cn: cells[3] ?? '',
-              example_vi: cells[4] ?? '',
+              hanzi: cells[hCol],
+              pinyin: cells[hCol + 1] ?? '',
+              meaning_vi: cells[hCol + 2] ?? '',
+              example_cn: cells[hCol + 3] ?? '',
+              example_vi: cells[hCol + 4] ?? '',
             });
           }
           const normalized = _dedupAndNormalize(rawItems, { notebook, source, nowIso }, rejected);
-          return { entries: normalized, rejected, detected_format: hasTabs ? 'tsv_raw' : 'csv_raw' };
+          const fmt = delim === '\t' ? 'tsv_raw' : delim === ';' ? 'csv_semicolon_raw' : 'csv_raw';
+          return { entries: normalized, rejected, detected_format: fmt };
         }
       }
     }
@@ -419,6 +492,7 @@ function _dedupAndNormalize(rawItems, opts, rejected) {
         traditional: prev.traditional || entry.traditional,
         pinyin: prev.pinyin || entry.pinyin,
         pinyin_plain: prev.pinyin_plain || entry.pinyin_plain,
+        sino_vi: prev.sino_vi || entry.sino_vi,
         meaning_vi: prev.meaning_vi || entry.meaning_vi,
         pos: prev.pos || entry.pos,
         example_cn: prev.example_cn || entry.example_cn,
@@ -427,6 +501,31 @@ function _dedupAndNormalize(rawItems, opts, rejected) {
     }
   }
   return Array.from(map.values());
+}
+
+/**
+ * Exports vocabulary back to clean UTF-8 BOM Hanzii-compatible CSV.
+ */
+export function exportVocabToHanziiCsv(vocabList) {
+  const esc = (v) => {
+    const s = String(v ?? '');
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const header = ['word', 'pinyin', 'han_viet', 'mean', 'example_cn', 'example_vi', 'mastery_score'];
+  const lines = [header.join(',')];
+  for (const w of vocabList || []) {
+    if (!w || w.status === 'archived') continue;
+    lines.push([
+      esc(w.hanzi),
+      esc(w.pinyin),
+      esc(w.sino_vi || ''),
+      esc(w.meaning_vi),
+      esc(w.example_cn || ''),
+      esc(w.example_vi || ''),
+      esc(w.mastery_score ?? 0),
+    ].join(','));
+  }
+  return '\uFEFF' + lines.join('\r\n');
 }
 
 /**
@@ -478,10 +577,10 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
       continue;
     }
 
-    // Preserve 100% SRS & history; only enrich descriptive metadata when incoming has non-empty values
     const nextTraditional = inc.traditional || prev.traditional;
     const nextPinyin = inc.pinyin || prev.pinyin;
     const nextPinyinPlain = nextPinyin ? stripPinyinTones(nextPinyin) : prev.pinyin_plain;
+    const nextSino = inc.sino_vi || prev.sino_vi;
     const nextMeaning = inc.meaning_vi || prev.meaning_vi;
     const nextPos = inc.pos || prev.pos;
     const nextExCn = inc.example_cn || prev.example_cn;
@@ -491,6 +590,7 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
     const changed =
       nextTraditional !== prev.traditional ||
       nextPinyin !== prev.pinyin ||
+      nextSino !== prev.sino_vi ||
       nextMeaning !== prev.meaning_vi ||
       nextPos !== prev.pos ||
       nextExCn !== prev.example_cn ||
@@ -503,6 +603,7 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
         traditional: nextTraditional,
         pinyin: nextPinyin,
         pinyin_plain: nextPinyinPlain,
+        sino_vi: nextSino,
         meaning_vi: nextMeaning,
         pos: nextPos,
         example_cn: nextExCn,

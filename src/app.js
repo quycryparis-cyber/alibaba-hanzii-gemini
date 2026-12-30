@@ -1,5 +1,6 @@
 import {
   DEFAULT_NOTEBOOK,
+  exportVocabToHanziiCsv,
   parseImportPayload,
 } from './core/vocab_schema.js';
 import {
@@ -39,6 +40,7 @@ import {
 } from './services/writing_board.js';
 
 const $ = (id) => document.getElementById(id);
+const PAGE_SIZE = 24;
 
 const state = {
   settings: loadSettings(),
@@ -52,8 +54,15 @@ const state = {
   writingWordIdx: 0,
   writingCharIdx: 0,
   writingBoard: null,
-  speakingHistory: [],
   activeMic: null,
+  // Hanzii Dictionary View State
+  vocabFilter: 'all',
+  viewMode: 'grid', // 'grid' | 'list'
+  page: 1,
+  autoplayTimer: null,
+  autoplayIndex: -1,
+  pendingCsvEntries: [],
+  pendingCsvSource: 'hanzii_csv_upload',
 };
 
 let toastTimer = null;
@@ -63,7 +72,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 3800);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 4000);
 }
 
 function activeNotebookWords() {
@@ -78,6 +87,8 @@ function refreshHeaderAndStats() {
   const nb = state.settings.notebook || DEFAULT_NOTEBOOK;
   $('pillNotebookCount').textContent = `${words.length} từ • ${nb}`;
   $('vocabTotalLabel').textContent = String(words.length);
+  if ($('notebookTitleHeading')) $('notebookTitleHeading').textContent = nb;
+  if ($('promoWordCount')) $('promoWordCount').textContent = String(words.length);
 
   state.bundle = buildGeminiContextBundle(words, {
     notebook: nb,
@@ -87,19 +98,20 @@ function refreshHeaderAndStats() {
 
   if (words.length === 0) {
     $('tier2Summary').textContent = 'Tầng 2: Sổ tay chưa có từ';
-    $('emptyStudyBanner').classList.remove('hidden');
-    $('exerciseWorkspace').classList.add('hidden');
+    $('emptyStudyBanner')?.classList.remove('hidden');
+    $('emptyVocabBanner')?.classList.remove('hidden');
+    $('exerciseWorkspace')?.classList.add('hidden');
   } else {
     const bc = state.bundle.bucket_counts;
     $('tier2Summary').textContent =
       `Tầng 2 chọn ${state.bundle.selected_count}/${words.length} từ (${bc.NEW_RECENT} mới, ${bc.WEAK_OR_LAPSED} hay quên) • ~${state.bundle.estimated_tokens} tok`;
-    $('emptyStudyBanner').classList.add('hidden');
+    $('emptyStudyBanner')?.classList.add('hidden');
+    $('emptyVocabBanner')?.classList.add('hidden');
     if (state.exercises) {
-      $('exerciseWorkspace').classList.remove('hidden');
+      $('exerciseWorkspace')?.classList.remove('hidden');
     }
   }
 
-  // Keep Gemini Gem live preview synced
   if ($('gemPreviewDoc')) {
     $('gemPreviewDoc').value = renderGeminiDriveDoc(words, { notebook: nb });
   }
@@ -110,6 +122,7 @@ function refreshHeaderAndStats() {
 
 /* ---------------- NAVIGATION ---------------- */
 function switchTab(tabName) {
+  stopAutoplay();
   document.querySelectorAll('.tab-panel').forEach((p) => {
     p.classList.toggle('active', p.id === `tab-${tabName}`);
   });
@@ -141,10 +154,299 @@ async function applyWordReview(hanziKey, rating) {
   saveLocalVocab(state.vocab);
   refreshHeaderAndStats();
 
-  // Fire-and-forget cloud sync if Bridge URL is configured
   if (state.settings.bridgeUrl) {
     pushReviewsToCloud([updated], null, state.settings).catch(() => {});
   }
+}
+
+/* ---------------- HANZII CSV LIVE CONVERTER ---------------- */
+function decodeFileBytesSmart(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  // Detect UTF-16LE / UTF-16BE BOM (Excel Unicode Text exports)
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes);
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+function stageCsvTextForPreview(rawText, sourceLabel = 'hanzii_csv_upload') {
+  const parsed = parseImportPayload(rawText, {
+    notebook: state.settings.notebook || DEFAULT_NOTEBOOK,
+    source: sourceLabel,
+  });
+
+  if (parsed.entries.length === 0) {
+    showToast('Chưa đọc được từ tiếng Trung nào từ tệp này. Kiểm tra lại tệp CSV Hanzii nhé!');
+    return;
+  }
+
+  const existingKeys = new Set(activeNotebookWords().map((w) => w.hanzi_key));
+  const newCount = parsed.entries.filter((e) => !existingKeys.has(e.hanzi_key)).length;
+  const dupCount = parsed.entries.length - newCount;
+
+  state.pendingCsvEntries = parsed.entries;
+  state.pendingCsvSource = sourceLabel;
+
+  $('csvPreviewSummary').textContent =
+    `Đã đọc ${parsed.entries.length} từ (${newCount} từ mới, ${dupCount} từ cập nhật/trùng) • Định dạng: ${parsed.detected_format}`;
+
+  const ul = $('csvPreviewList');
+  ul.innerHTML = '';
+  parsed.entries.slice(0, 8).forEach((w) => {
+    const li = document.createElement('li');
+    const left = document.createElement('strong');
+    left.textContent = w.hanzi + (w.pinyin ? ` (${w.pinyin})` : '');
+    const right = document.createElement('span');
+    right.textContent = w.meaning_vi || '(chưa có nghĩa)';
+    li.appendChild(left);
+    li.appendChild(right);
+    ul.appendChild(li);
+  });
+  if (parsed.entries.length > 8) {
+    const more = document.createElement('li');
+    more.textContent = `... và ${parsed.entries.length - 8} từ khác sẵn sàng chuyển đổi`;
+    ul.appendChild(more);
+  }
+  $('csvPreviewBox').classList.remove('hidden');
+  showToast(`Đã đọc xong ${parsed.entries.length} từ từ tệp Hanzii — bấm "Convert lên Web & Đồng bộ ngay"!`);
+}
+
+async function handleCsvFileSelected(file) {
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const text = decodeFileBytesSmart(buf);
+    stageCsvTextForPreview(text, `hanzii_csv:${file.name}`);
+  } catch (err) {
+    showToast('Lỗi đọc tệp CSV: ' + (err?.message || String(err)));
+  }
+}
+
+async function confirmCsvConvertAndSync() {
+  if (!state.pendingCsvEntries.length) return;
+  const btn = $('btnConfirmCsvConvert');
+  btn.disabled = true;
+  btn.textContent = 'Đang chuyển đổi & đồng bộ...';
+  try {
+    const res = await upsertWordsEverywhere(state.pendingCsvEntries, state.settings, state.pendingCsvSource);
+    if (res.local.ok) {
+      state.vocab = res.local.merged;
+      state.pendingCsvEntries = [];
+      state.page = 1;
+      $('csvPreviewBox').classList.add('hidden');
+      if ($('bulkImportText')) $('bulkImportText').value = '';
+      if ($('notebookUpdatedLabel')) {
+        $('notebookUpdatedLabel').textContent = `Cập nhật ${new Date().toLocaleDateString('vi-VN')}`;
+      }
+      refreshHeaderAndStats();
+      renderVocabList();
+      const cloudMsg = res.cloud?.ok
+        ? ' + đã tự đồng bộ lên Google Sheet & Gemini Doc!'
+        : ' (đã lưu trên web).';
+      showToast(
+        `Convert thành công! Thêm mới: ${res.local.stats.added}, cập nhật: ${res.local.stats.updated}, tổng sổ: ${res.local.stats.total_active} từ${cloudMsg}`
+      );
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Convert lên Web & Đồng bộ ngay';
+  }
+}
+
+/* ---------------- HANZII DICTIONARY CARD / LIST + PAGINATION + AUTOPLAY ---------------- */
+function getFilteredVocab() {
+  const query = ($('vocabSearchInput')?.value || '').trim().toLowerCase();
+  const filter = state.vocabFilter || 'all';
+  const nowMs = Date.now();
+
+  return activeNotebookWords().filter((w) => {
+    if (filter !== 'all' && classifyWordBucket(w, nowMs) !== filter) return false;
+    if (!query) return true;
+    return (
+      w.hanzi.toLowerCase().includes(query) ||
+      (w.pinyin || '').toLowerCase().includes(query) ||
+      (w.pinyin_plain || '').toLowerCase().includes(query) ||
+      (w.sino_vi || '').toLowerCase().includes(query) ||
+      (w.meaning_vi || '').toLowerCase().includes(query)
+    );
+  });
+}
+
+function stopAutoplay() {
+  if (state.autoplayTimer) {
+    clearTimeout(state.autoplayTimer);
+    state.autoplayTimer = null;
+  }
+  state.autoplayIndex = -1;
+  document.querySelectorAll('.hz-card.playing').forEach((el) => el.classList.remove('playing'));
+  const btn = $('btnAutoplayPage');
+  if (btn) btn.textContent = 'Phát tự động';
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+function toggleAutoplayCurrentPage() {
+  if (state.autoplayIndex >= 0) {
+    stopAutoplay();
+    return;
+  }
+  const cards = Array.from(document.querySelectorAll('#vocabTableList .hz-card'));
+  if (!cards.length) {
+    showToast('Trang hiện tại chưa có từ để phát.');
+    return;
+  }
+  const btn = $('btnAutoplayPage');
+  if (btn) btn.textContent = 'Dừng phát tự động';
+
+  const playNext = (idx) => {
+    document.querySelectorAll('.hz-card.playing').forEach((el) => el.classList.remove('playing'));
+    if (idx >= cards.length) {
+      stopAutoplay();
+      return;
+    }
+    state.autoplayIndex = idx;
+    const card = cards[idx];
+    card.classList.add('playing');
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const hanzi = card.dataset.hanzi || '';
+    speakChinese(hanzi, 0.9);
+    state.autoplayTimer = setTimeout(() => playNext(idx + 1), 2200);
+  };
+  playNext(0);
+}
+
+function renderVocabList() {
+  stopAutoplay();
+  const listEl = $('vocabTableList');
+  listEl.innerHTML = '';
+  listEl.classList.toggle('list-mode', state.viewMode === 'list');
+
+  const allFiltered = getFilteredVocab();
+  const totalPages = Math.max(1, Math.ceil(allFiltered.length / PAGE_SIZE));
+  state.page = Math.max(1, Math.min(state.page, totalPages));
+
+  const start = (state.page - 1) * PAGE_SIZE;
+  const pageWords = allFiltered.slice(start, start + PAGE_SIZE);
+
+  $('pagerInfo').textContent = `Trang ${state.page} / ${totalPages}`;
+  $('btnPagePrev').disabled = state.page <= 1;
+  $('btnPageNext').disabled = state.page >= totalPages;
+  $('vocabPaginationBar').classList.toggle('hidden', allFiltered.length === 0);
+
+  if (pageWords.length === 0) {
+    if (activeNotebookWords().length > 0) {
+      listEl.innerHTML = '<p class="muted" style="grid-column:1/-1;text-align:center;padding:18px;">Không tìm thấy từ vựng khớp từ khóa hoặc bộ lọc hiện tại.</p>';
+    }
+    return;
+  }
+
+  const nowMs = Date.now();
+  const bucketLabels = {
+    NEW_RECENT: { text: 'Mới thêm', cls: 'pill-jade' },
+    WEAK_OR_LAPSED: { text: 'Hay quên', cls: 'pill-warn' },
+    DUE_NOW: { text: 'Đến hạn ôn', cls: 'pill-ink' },
+    MAINTENANCE: { text: 'Đã thuộc', cls: 'pill-blue-soft' },
+  };
+
+  pageWords.forEach((w) => {
+    const b = classifyWordBucket(w, nowMs);
+    const meta = bucketLabels[b] || bucketLabels.NEW_RECENT;
+    const card = document.createElement('article');
+    card.className = 'hz-card';
+    card.dataset.hanzi = w.hanzi;
+
+    const thumb = document.createElement('div');
+    thumb.className = 'hz-thumb';
+    const thumbChar = document.createElement('div');
+    thumbChar.className = 'hz-thumb-char';
+    thumbChar.textContent = w.hanzi.length <= 2 ? w.hanzi : w.hanzi.slice(0, 2);
+    const bar = document.createElement('div');
+    bar.className = 'hz-thumb-bar';
+    const fill = document.createElement('span');
+    fill.style.width = `${w.mastery_score || 0}%`;
+    bar.appendChild(fill);
+    thumb.appendChild(thumbChar);
+    thumb.appendChild(bar);
+
+    const body = document.createElement('div');
+    body.className = 'hz-body';
+
+    const head = document.createElement('div');
+    head.className = 'hz-head';
+    const wordEl = document.createElement('div');
+    wordEl.className = 'hz-word';
+    wordEl.textContent = w.hanzi;
+    const spkBtn = document.createElement('button');
+    spkBtn.type = 'button';
+    spkBtn.className = 'hz-speaker';
+    spkBtn.textContent = 'Nghe';
+    spkBtn.addEventListener('click', () => speakChinese(w.hanzi, 0.9));
+    head.appendChild(wordEl);
+    head.appendChild(spkBtn);
+
+    const pyLine = document.createElement('div');
+    pyLine.className = 'hz-py-line';
+    pyLine.textContent = w.pinyin || '';
+    if (w.sino_vi) {
+      const sinoSpan = document.createElement('span');
+      sinoSpan.className = 'hz-sino';
+      sinoSpan.textContent = `[ ${w.sino_vi} ]`;
+      pyLine.appendChild(sinoSpan);
+    }
+
+    const meanEl = document.createElement('div');
+    meanEl.className = 'hz-meaning';
+    meanEl.textContent = w.meaning_vi || '(Chưa có nghĩa tiếng Việt)';
+
+    body.appendChild(head);
+    if (w.pinyin || w.sino_vi) body.appendChild(pyLine);
+    body.appendChild(meanEl);
+
+    if (w.example_cn) {
+      const exEl = document.createElement('div');
+      exEl.className = 'hz-example';
+      exEl.textContent = w.example_cn + (w.example_vi ? ` — ${w.example_vi}` : '');
+      body.appendChild(exEl);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'hz-foot';
+    const tag = document.createElement('span');
+    tag.className = `pill ${meta.cls}`;
+    tag.textContent = `${meta.text} • ${w.mastery_score || 0}%`;
+
+    const writeBtn = document.createElement('button');
+    writeBtn.type = 'button';
+    writeBtn.className = 'hz-mini-btn';
+    writeBtn.textContent = 'Tập viết nét >';
+    writeBtn.addEventListener('click', () => {
+      state.writingTasks = [{
+        target_hanzi: w.hanzi,
+        pinyin: w.pinyin,
+        meaning_vi: w.meaning_vi,
+        prompt_vi: `${w.meaning_vi || w.hanzi} (${w.pinyin || ''})`,
+      }];
+      state.writingWordIdx = 0;
+      state.writingCharIdx = 0;
+      $('exerciseWorkspace').classList.remove('hidden');
+      switchTab('study');
+      switchSkill('writing');
+      renderWritingChars();
+      mountCurrentWritingChar();
+    });
+
+    foot.appendChild(tag);
+    foot.appendChild(writeBtn);
+    body.appendChild(foot);
+
+    card.appendChild(thumb);
+    card.appendChild(body);
+    listEl.appendChild(card);
+  });
 }
 
 /* ---------------- SKILL 1: VOCAB QUIZ ---------------- */
@@ -351,7 +653,6 @@ function renderSpeakingSetup() {
   const logEl = $('speakingChatLog');
   twEl.innerHTML = '';
   logEl.innerHTML = '';
-  state.speakingHistory = [];
 
   if (!rp) {
     scenEl.textContent = 'Bấm "Ra bài tập ngay" để tạo tình huống luyện nói cùng Gemini.';
@@ -431,10 +732,10 @@ function appendSpeakingBubble(role, msg) {
 }
 
 /* ---------------- GENERATE EXERCISES ---------------- */
-async function handleGenerateExercises() {
+async function handleGenerateExercises(targetSkill = 'vocab') {
   const words = activeNotebookWords();
   if (words.length === 0) {
-    showToast('Sổ tay "alibaba" chưa có từ nào — hãy nạp từ mẫu hoặc thêm từ mới trước nhé!');
+    showToast('Sổ tay "alibaba" chưa có từ nào — chị hãy nạp file CSV từ Hanzii hoặc nạp 8 từ mẫu nhé!');
     return;
   }
 
@@ -457,104 +758,11 @@ async function handleGenerateExercises() {
     renderFlashcard();
     renderWritingSetup();
     renderSpeakingSetup();
-    switchSkill('vocab');
+    switchSkill(targetSkill);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Ra bài tập ngay';
   }
-}
-
-/* ---------------- VOCAB LIST TAB ---------------- */
-function renderVocabList() {
-  const listEl = $('vocabTableList');
-  listEl.innerHTML = '';
-  const query = ($('vocabSearchInput')?.value || '').trim().toLowerCase();
-  const filter = $('vocabFilterSelect')?.value || 'all';
-  const nowMs = Date.now();
-
-  const words = activeNotebookWords().filter((w) => {
-    if (filter !== 'all' && classifyWordBucket(w, nowMs) !== filter) return false;
-    if (!query) return true;
-    return (
-      w.hanzi.toLowerCase().includes(query) ||
-      w.pinyin.toLowerCase().includes(query) ||
-      w.pinyin_plain.toLowerCase().includes(query) ||
-      w.meaning_vi.toLowerCase().includes(query)
-    );
-  });
-
-  if (words.length === 0) {
-    listEl.innerHTML = '<p class="muted">Không có từ vựng nào khớp bộ lọc hiện tại.</p>';
-    return;
-  }
-
-  const bucketLabels = {
-    NEW_RECENT: { text: 'Mới thêm', cls: 'pill-jade' },
-    WEAK_OR_LAPSED: { text: 'Hay quên', cls: 'pill-warn' },
-    DUE_NOW: { text: 'Đến hạn ôn', cls: 'pill-ink' },
-    MAINTENANCE: { text: 'Đã thuộc', cls: 'pill-jade' },
-  };
-
-  words.forEach((w) => {
-    const b = classifyWordBucket(w, nowMs);
-    const meta = bucketLabels[b] || bucketLabels.NEW_RECENT;
-
-    const row = document.createElement('div');
-    row.className = 'vocab-row';
-
-    const main = document.createElement('div');
-    main.className = 'v-main';
-    main.innerHTML = `
-      <div class="v-top">
-        <span class="v-hanzi"></span>
-        <span class="v-pinyin"></span>
-        <span class="pill ${meta.cls}">${meta.text}</span>
-      </div>
-      <div class="v-meaning"></div>
-      <div class="v-bar-wrap">
-        <div class="v-bar"><span style="width:${w.mastery_score || 0}%"></span></div>
-        <span class="muted small">Thuộc ${w.mastery_score || 0}%</span>
-      </div>
-    `;
-    main.querySelector('.v-hanzi').textContent = w.hanzi;
-    main.querySelector('.v-pinyin').textContent = w.pinyin || '';
-    main.querySelector('.v-meaning').textContent = w.meaning_vi || '(Chưa có nghĩa)';
-
-    const acts = document.createElement('div');
-    acts.className = 'v-actions';
-
-    const btnHear = document.createElement('button');
-    btnHear.type = 'button';
-    btnHear.className = 'icon-btn';
-    btnHear.textContent = 'Nghe';
-    btnHear.addEventListener('click', () => speakChinese(w.hanzi, 0.9));
-
-    const btnWrite = document.createElement('button');
-    btnWrite.type = 'button';
-    btnWrite.className = 'icon-btn';
-    btnWrite.textContent = 'Viết';
-    btnWrite.addEventListener('click', () => {
-      state.writingTasks = [{
-        target_hanzi: w.hanzi,
-        pinyin: w.pinyin,
-        meaning_vi: w.meaning_vi,
-        prompt_vi: `${w.meaning_vi || w.hanzi} (${w.pinyin || ''})`,
-      }];
-      state.writingWordIdx = 0;
-      state.writingCharIdx = 0;
-      $('exerciseWorkspace').classList.remove('hidden');
-      switchTab('study');
-      switchSkill('writing');
-      renderWritingChars();
-      mountCurrentWritingChar();
-    });
-
-    acts.appendChild(btnHear);
-    acts.appendChild(btnWrite);
-    row.appendChild(main);
-    row.appendChild(acts);
-    listEl.appendChild(row);
-  });
 }
 
 /* ---------------- SETTINGS & VERSION BADGE ---------------- */
@@ -580,6 +788,17 @@ async function loadVersionBadge() {
   }
 }
 
+async function loadStarterDemoWords() {
+  const res = await upsertWordsEverywhere(STARTER_ALIBABA_WORDS, state.settings, 'starter_demo');
+  if (res.local.ok) {
+    state.vocab = res.local.merged;
+    state.page = 1;
+    refreshHeaderAndStats();
+    renderVocabList();
+    showToast(`Đã nạp ${res.local.stats.added} từ mẫu Alibaba!`);
+  }
+}
+
 /* ---------------- BIND EVENTS ---------------- */
 function bindEvents() {
   document.querySelectorAll('[data-tab]').forEach((btn) => {
@@ -591,21 +810,129 @@ function bindEvents() {
   document.querySelectorAll('.chip').forEach((chip) => {
     chip.addEventListener('click', () => {
       $('studyPromptInput').value = chip.dataset.prompt || '';
-      handleGenerateExercises();
+      handleGenerateExercises('vocab');
     });
   });
 
-  $('btnGenerateExercises').addEventListener('click', handleGenerateExercises);
-  $('btnGoVocab').addEventListener('click', () => switchTab('vocab'));
-  $('btnLoadStarter').addEventListener('click', async () => {
-    const res = await upsertWordsEverywhere(STARTER_ALIBABA_WORDS, state.settings, 'starter_demo');
-    if (res.local.ok) {
-      state.vocab = res.local.merged;
-      refreshHeaderAndStats();
-      showToast(`Đã nạp ${res.local.stats.added} từ mẫu Alibaba — bấm "Ra bài tập ngay"!`);
-      handleGenerateExercises();
-    }
+  // Hanzii Sidebar 2x2 Practice Tiles & Promo Banner
+  document.querySelectorAll('[data-jump-skill]').forEach((tile) => {
+    tile.addEventListener('click', async () => {
+      const sk = tile.dataset.jumpSkill || 'vocab';
+      if (activeNotebookWords().length === 0) {
+        showToast('Hãy nạp file CSV từ Hanzii hoặc nạp 8 từ mẫu trước khi luyện nhé!');
+        return;
+      }
+      switchTab('study');
+      if (!state.exercises) {
+        await handleGenerateExercises(sk);
+      } else {
+        $('exerciseWorkspace').classList.remove('hidden');
+        switchSkill(sk);
+      }
+    });
   });
+
+  $('btnPromoStartGemini')?.addEventListener('click', () => {
+    switchTab('study');
+    handleGenerateExercises('vocab');
+  });
+
+  // Hanzii Dictionary Toolbar: Filters, View Mode, Pagination, Autoplay
+  document.querySelectorAll('.f-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      state.vocabFilter = pill.dataset.filter || 'all';
+      state.page = 1;
+      document.querySelectorAll('.f-pill').forEach((b) => b.classList.toggle('active', b === pill));
+      renderVocabList();
+    });
+  });
+
+  $('btnViewGrid').addEventListener('click', () => {
+    state.viewMode = 'grid';
+    $('btnViewGrid').classList.add('active');
+    $('btnViewList').classList.remove('active');
+    renderVocabList();
+  });
+  $('btnViewList').addEventListener('click', () => {
+    state.viewMode = 'list';
+    $('btnViewList').classList.add('active');
+    $('btnViewGrid').classList.remove('active');
+    renderVocabList();
+  });
+
+  $('btnPagePrev').addEventListener('click', () => {
+    if (state.page > 1) { state.page -= 1; renderVocabList(); }
+  });
+  $('btnPageNext').addEventListener('click', () => {
+    state.page += 1;
+    renderVocabList();
+  });
+  $('btnAutoplayPage').addEventListener('click', toggleAutoplayCurrentPage);
+  $('vocabSearchInput').addEventListener('input', () => {
+    state.page = 1;
+    renderVocabList();
+  });
+
+  // 1-Click CSV Upload + Drag & Drop Converter
+  const triggerCsvPicker = () => {
+    $('csvQuickFileInput').value = '';
+    $('csvQuickFileInput').click();
+  };
+  $('btnTriggerCsvTop').addEventListener('click', triggerCsvPicker);
+  $('btnChooseCsvSidebar').addEventListener('click', triggerCsvPicker);
+  $('btnEmptyUploadCsv').addEventListener('click', triggerCsvPicker);
+  $('csvQuickFileInput').addEventListener('change', (ev) => {
+    handleCsvFileSelected(ev.target.files?.[0]);
+  });
+
+  const dropzone = $('csvDropzone');
+  ['dragenter', 'dragover'].forEach((evtName) => {
+    dropzone.addEventListener(evtName, (ev) => {
+      ev.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach((evtName) => {
+    dropzone.addEventListener(evtName, (ev) => {
+      ev.preventDefault();
+      dropzone.classList.remove('dragover');
+    });
+  });
+  dropzone.addEventListener('drop', (ev) => {
+    const file = ev.dataTransfer?.files?.[0];
+    if (file) handleCsvFileSelected(file);
+  });
+
+  $('btnConfirmCsvConvert').addEventListener('click', confirmCsvConvertAndSync);
+  $('btnCancelCsvPreview').addEventListener('click', () => {
+    state.pendingCsvEntries = [];
+    $('csvPreviewBox').classList.add('hidden');
+  });
+
+  $('btnRunBulkImport').addEventListener('click', () => {
+    const raw = $('bulkImportText').value.trim();
+    if (!raw) {
+      showToast('Hãy dán nội dung CSV hoặc danh sách từ vựng trước nhé.');
+      return;
+    }
+    stageCsvTextForPreview(raw, 'hanzii_paste');
+  });
+
+  // Quick Add Drawer
+  $('btnToggleQuickAdd').addEventListener('click', () => {
+    $('quickAddDrawer').classList.toggle('hidden');
+  });
+  $('btnCloseQuickAdd').addEventListener('click', () => {
+    $('quickAddDrawer').classList.add('hidden');
+  });
+
+  $('btnLoadStarterVocab').addEventListener('click', loadStarterDemoWords);
+  $('btnLoadStarter').addEventListener('click', async () => {
+    await loadStarterDemoWords();
+    handleGenerateExercises('vocab');
+  });
+  $('btnGoVocab').addEventListener('click', () => switchTab('vocab'));
+  $('btnGenerateExercises').addEventListener('click', () => handleGenerateExercises('vocab'));
 
   // Flashcards
   $('flashcardBox').addEventListener('click', flipFlashcard);
@@ -698,6 +1025,7 @@ function bindEvents() {
       [{
         hanzi,
         pinyin: $('inpPinyin').value.trim(),
+        sino_vi: $('inpSinoVi')?.value.trim() || '',
         meaning_vi: $('inpMeaning').value.trim(),
         example_cn: $('inpExample').value.trim(),
       }],
@@ -739,38 +1067,17 @@ function bindEvents() {
     }
   });
 
-  // Bulk Import (Text or File CSV/JSON)
-  $('bulkFileInput').addEventListener('change', async (ev) => {
-    const file = ev.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    $('bulkImportText').value = text;
-    showToast(`Đã nạp tệp "${file.name}" — bấm "Nhập & Gộp chống trùng" để lưu.`);
+  // Export CSV (Hanzii-compatible UTF-8 BOM) & JSON Backup
+  $('btnExportCsv').addEventListener('click', () => {
+    const csv = exportVocabToHanziiCsv(activeNotebookWords());
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hanzii_alibaba_${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   });
-
-  $('btnRunBulkImport').addEventListener('click', async () => {
-    const raw = $('bulkImportText').value.trim();
-    if (!raw) {
-      showToast('Hãy dán danh sách hoặc chọn tệp CSV/JSON trước nhé.');
-      return;
-    }
-    const parsed = parseImportPayload(raw, { notebook: state.settings.notebook, source: 'bulk_import' });
-    if (parsed.entries.length === 0) {
-      showToast('Không nhận diện được từ tiếng Trung hợp lệ nào.');
-      return;
-    }
-    const res = await upsertWordsEverywhere(parsed.entries, state.settings, 'bulk_import');
-    if (res.local.ok) {
-      state.vocab = res.local.merged;
-      $('bulkImportText').value = '';
-      refreshHeaderAndStats();
-      renderVocabList();
-      showToast(`Nhập xong! Thêm mới: ${res.local.stats.added}, cập nhật: ${res.local.stats.updated}, tổng: ${res.local.stats.total_active} từ.`);
-    }
-  });
-
-  $('vocabSearchInput').addEventListener('input', renderVocabList);
-  $('vocabFilterSelect').addEventListener('change', renderVocabList);
 
   $('btnExportBackup').addEventListener('click', () => {
     const blob = new Blob(
@@ -817,6 +1124,7 @@ function bindEvents() {
       notebook: $('cfgNotebook').value.trim() || DEFAULT_NOTEBOOK,
     });
     refreshHeaderAndStats();
+    renderVocabList();
     $('settingsStatus').textContent = 'Đã lưu cài đặt trên thiết bị này.';
     showToast('Đã lưu cài đặt thành công!');
   });
@@ -888,7 +1196,6 @@ function init() {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Auto-pull latest vocabulary from Cloud Sheet so Desktop <-> Mobile stay synced seamlessly
   if (state.settings.bridgeUrl && location.protocol.startsWith('http')) {
     pullFromCloud(state.settings)
       .then((res) => {
