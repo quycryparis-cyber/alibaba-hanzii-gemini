@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hanzii Alibaba -> Gemini Sync (1-Cham)",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Dong bo 1 cham so tay tu vung 'alibaba' tu hanzii.net len kho du lieu chung Alibaba Hanzii x Gemini (0 luu mat khau).",
   "permissions": [
     "activeTab",

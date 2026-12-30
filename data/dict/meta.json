@@ -1,0 +1,20 @@
+{
+  "version": "2.0.0",
+  "total_entries": 72000,
+  "vi_coverage_entries": 71969,
+  "search_index_entries": 48000,
+  "curated_rich_entries": 30,
+  "radicals_count": 214,
+  "radical_chars_count": 13116,
+  "shard_count": 32,
+  "total_bytes": 40752252,
+  "sources": [
+    "SiqYin/zhongviet-translate-web (zhvi.js)",
+    "ph0ngp/CVDICT (CVDICT.u8, CC BY-SA 4.0)",
+    "drkameleon/complete-hsk-vocabulary (complete.min.json)",
+    "skishore/makemeahanzi (dictionary.txt)",
+    "phucbm/xue-hanzi (kVietnamese.json)",
+    "phucbm/xue-hanzi (sinoViet-overrides.json)"
+  ],
+  "generated_at": "2026-12-30T14:34:07Z"
+}

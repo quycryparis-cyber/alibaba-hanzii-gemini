@@ -1,36 +1,43 @@
 <!doctype html>
-<html lang="vi">
+<html lang="vi" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#1F3A60" />
+  <meta name="theme-color" content="#0F1115" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Sổ tay từ vựng alibaba — Từ điển Hanzii × AI Gemini</title>
+  <title>Alibaba Hanzii × Gemini — Từ điển Trung–Việt &amp; Gia sư AI</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./src/styles.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
 </head>
 <body>
+  <!-- DESKTOP / COMPACT TOP HEADER -->
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
-        <span class="brand-seal" aria-hidden="true">阿</span>
-        <div>
-          <h1 class="brand-title">Alibaba Hanzii × Gemini</h1>
-          <p class="brand-sub">Từ điển sổ tay cá nhân • Đồng bộ CSV &amp; AI Gemini</p>
+      <button id="btnBrandHome" class="brand brand-btn" type="button" title="Về trang Từ điển">
+        <span class="brand-avatar-sm" id="topAvatar" aria-hidden="true">🥑</span>
+        <div class="brand-copy">
+          <h1 class="brand-title">Alibaba Hanzii × AI</h1>
+          <p class="brand-sub"><span id="topUserName">Bơ</span> • <span id="topDictCount">50.000+ từ Trung–Việt</span></p>
         </div>
-      </div>
+      </button>
+
       <nav class="nav-top-inline" aria-label="Điều hướng chính">
-        <button class="nav-pill active" data-tab="vocab" type="button">Sổ tay từ điển</button>
-        <button class="nav-pill" data-tab="study" type="button">Học 4 Kỹ Năng</button>
-        <button class="nav-pill" data-tab="gem" type="button">Gemini Gem</button>
-        <button class="nav-pill" data-tab="settings" type="button">Cài đặt</button>
+        <button class="nav-pill active" data-tab="dict" type="button">Từ điển</button>
+        <button class="nav-pill" data-tab="translate" type="button">Dịch &amp; Hỏi AI</button>
+        <button class="nav-pill" data-tab="homework" type="button">Bài tập</button>
+        <button class="nav-pill" data-tab="study" type="button">Học tập</button>
+        <button class="nav-pill" data-tab="notebook" type="button">Sổ tay alibaba</button>
       </nav>
+
       <div class="topbar-stats">
-        <span id="pillNotebookCount" class="pill pill-blue-soft">0 từ • alibaba</span>
-        <button id="btnTopSync" class="btn btn-navy-sm" type="button">Đồng bộ</button>
+        <span id="pillNotebookCount" class="pill pill-indigo">0 từ • alibaba</span>
+        <button id="btnTopSync" class="btn btn-surface-sm" type="button" title="Đồng bộ 2 chiều Google Sheet &amp; Gemini Doc">Đồng bộ</button>
+        <button id="btnOpenSettings" class="icon-circle-btn" type="button" aria-label="Cài đặt" title="Cài đặt &amp; Giao diện">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
       </div>
     </div>
   </header>
@@ -38,13 +45,824 @@
   <main class="container">
     <div id="globalToast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <!-- TAB 1 (DEFAULT): HANZII-STYLE NOTEBOOK DICTIONARY + 1-CLICK CSV CONVERTER -->
-    <section id="tab-vocab" class="tab-panel active">
+    <!-- ================================================================
+         TAB 1 (DEFAULT): TỪ ĐIỂN (HOME DASHBOARD + FULL WORD DETAIL VIEW)
+         ================================================================ -->
+    <section id="tab-dict" class="tab-panel active">
+      <!-- SUB-VIEW A: HANZII DARK HOME DASHBOARD -->
+      <div id="dictHomeView" class="dict-home">
+        <!-- Greeting Row (Screenshot 3) -->
+        <div class="home-greeting">
+          <button id="btnEditProfile" class="greeting-profile" type="button" title="Bấm để đổi tên hiển thị">
+            <span class="avatar-ring">
+              <span class="avatar-crown" aria-hidden="true">👑</span>
+              <span id="homeAvatar" class="avatar-emoji">🥑</span>
+            </span>
+            <div class="greeting-text">
+              <div class="greeting-name-row">
+                <span id="homeUserName" class="greeting-name">Bơ</span>
+                <span class="edit-hint">✎</span>
+              </div>
+              <span id="dictStatusPill" class="dict-status-pill">50.000+ từ Trung–Việt</span>
+            </div>
+          </button>
+
+          <div class="home-greeting-right">
+            <div class="panda-motif" aria-hidden="true" title="Alibaba Hanzii Panda">
+              <svg width="58" height="44" viewBox="0 0 64 48" fill="none" xmlns="http://www.w3.org/2000/svg" role="presentation">
+                <!-- Bamboo stalk & leaves on right -->
+                <path d="M51 44V8" stroke="#34D399" stroke-width="3" stroke-linecap="round"/>
+                <path d="M49 20H53M49 32H53" stroke="#065F46" stroke-width="1.6" stroke-linecap="round"/>
+                <path d="M51 15C56 11 60 11 62 13C59 16 55 17 51 15Z" fill="#4ADE80"/>
+                <path d="M51 24C46 21 43 20 41 22C43 25 47 26 51 24Z" fill="#22C55E"/>
+                <path d="M51 11C47 7 44 6 42 8C44 11 47 12 51 11Z" fill="#86EFAC"/>
+                <!-- Panda ears -->
+                <circle cx="15" cy="14" r="6.5" fill="#1F2430" stroke="#475569" stroke-width="1.4"/>
+                <circle cx="37" cy="14" r="6.5" fill="#1F2430" stroke="#475569" stroke-width="1.4"/>
+                <!-- Panda body -->
+                <path d="M13 44C13 36 18 32 26 32C34 32 39 36 39 44" fill="#1F2430" stroke="#475569" stroke-width="1.3"/>
+                <!-- Panda head -->
+                <ellipse cx="26" cy="24" rx="15" ry="13" fill="#F1F5F9"/>
+                <!-- Eye patches -->
+                <ellipse cx="20" cy="23.5" rx="4.2" ry="3.3" transform="rotate(-18 20 23.5)" fill="#181B22"/>
+                <ellipse cx="32" cy="23.5" rx="4.2" ry="3.3" transform="rotate(18 32 23.5)" fill="#181B22"/>
+                <!-- Eye highlights -->
+                <circle cx="20.6" cy="22.8" r="1.2" fill="#FFFFFF"/>
+                <circle cx="31.4" cy="22.8" r="1.2" fill="#FFFFFF"/>
+                <!-- Cheeks -->
+                <ellipse cx="15.5" cy="27.5" rx="2.3" ry="1.3" fill="#F472B6" fill-opacity="0.45"/>
+                <ellipse cx="36.5" cy="27.5" rx="2.3" ry="1.3" fill="#F472B6" fill-opacity="0.45"/>
+                <!-- Nose & smile -->
+                <ellipse cx="26" cy="27" rx="2.4" ry="1.6" fill="#181B22"/>
+                <path d="M23.6 29.8C24.5 31 25.5 31 26 29.6C26.5 31 27.5 31 28.4 29.8" stroke="#181B22" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+                <!-- Paw holding bamboo -->
+                <ellipse cx="45" cy="34" rx="5.2" ry="3.8" transform="rotate(-12 45 34)" fill="#1F2430" stroke="#475569" stroke-width="1.2"/>
+              </svg>
+            </div>
+            <button id="btnHomeSettings" class="icon-circle-btn mobile-only-gear" type="button" aria-label="Mở cài đặt">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Prominent Bilingual Search Card + 5 Indigo Quick Actions (Screenshot 3) -->
+        <div class="hz-search-hero">
+          <div class="search-input-wrap">
+            <span class="search-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </span>
+            <input
+              id="homeSearchInput"
+              class="hero-search-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Tìm kiếm chữ Hán, Pinyin, Hán Việt hoặc Tiếng Việt..."
+            />
+            <button id="btnHomeSearchClear" class="search-clear-btn hidden" type="button" aria-label="Xóa">×</button>
+            <button id="homeLangToggle" class="lang-toggle-pill" type="button" title="Chuyển ưu tiên tìm Trung / Việt">
+              <span class="lt-opt" data-mode="cn">cn</span>
+              <span class="lt-opt" data-mode="vi">vi</span>
+            </button>
+
+            <!-- Live Bilingual Autocomplete Dropdown -->
+            <div id="homeAutocomplete" class="autocomplete-dropdown hidden" role="listbox"></div>
+          </div>
+
+          <div class="hz-quick-actions" role="group" aria-label="Công cụ tra cứu nhanh">
+            <button id="btnQuickCsv" class="qa-pill" type="button">
+              <span class="qa-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              </span>
+              <span class="qa-label">CSV/Ảnh</span>
+            </button>
+            <button id="btnQuickVoice" class="qa-pill" type="button">
+              <span class="qa-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              </span>
+              <span class="qa-label">Giọng nói</span>
+            </button>
+            <button id="btnQuickHandwrite" class="qa-pill" type="button">
+              <span class="qa-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+              </span>
+              <span class="qa-label">Viết tay</span>
+            </button>
+            <button id="btnQuickRadicals" class="qa-pill" type="button">
+              <span class="qa-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02z"/></svg>
+              </span>
+              <span class="qa-label">Bộ thủ</span>
+            </button>
+            <button id="btnQuickAlibaba" class="qa-pill" type="button">
+              <span class="qa-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              </span>
+              <span class="qa-label">Sổ alibaba</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Hanzii-Style Feature Highlight Promo Banner -->
+        <div class="hz-feature-banner">
+          <div class="hz-fb-copy">
+            <div class="hz-fb-kicker">✨ SẴN SÀNG A–Z • 0ms KHÔNG CHỜ ĐỢI</div>
+            <h2 class="hz-fb-title">Từ điển 72.000 từ &amp; Bài tập có sẵn A–Z từng từ</h2>
+            <p class="hz-fb-sub">Mỗi từ đều có sẵn câu mẫu, trắc nghiệm, xếp câu, dịch Việt→Trung &amp; 7 chủ đề văn hóa — bấm là học ngay!</p>
+          </div>
+          <div class="hz-fb-actions">
+            <button id="btnBannerWordPractice" class="btn btn-coral-sm" type="button">📝 Làm bài từng từ</button>
+            <button id="btnBannerCulture" class="btn btn-indigo-sm" type="button">🏮 7 bài đọc văn hóa</button>
+          </div>
+        </div>
+
+        <!-- Daily Reminder Due Banner (Auto appears when reminder is due) -->
+        <div id="homeReminderBanner" class="reminder-banner hidden" role="alert">
+          <div class="reminder-banner-body">
+            <span class="reminder-bell" aria-hidden="true">🔔</span>
+            <div>
+              <strong>Đến giờ học tiếng Trung rồi!</strong>
+              <p id="homeReminderMsg" class="muted-sm">Ôn từ sổ tay alibaba &amp; làm bài tập tiếng Trung</p>
+            </div>
+          </div>
+          <div class="reminder-banner-actions">
+            <button id="btnReminderGoHomework" class="btn btn-coral-sm" type="button">Làm bài ngay</button>
+            <button id="btnReminderDismiss" class="btn btn-surface-sm" type="button">Để sau</button>
+          </div>
+        </div>
+
+        <!-- Quick Popular Word Chips (1-tap rich Hanzii detail) -->
+        <div class="popular-strip" aria-label="Từ tra nhanh phổ biến">
+          <span class="popular-label">Tra nhanh:</span>
+          <button class="pop-chip" data-lookup="肚子" type="button"><strong>肚子</strong> <span>bụng</span></button>
+          <button class="pop-chip" data-lookup="缝" type="button"><strong>缝</strong> <span>kẽ hở / khâu</span></button>
+          <button class="pop-chip" data-lookup="阿里巴巴" type="button"><strong>阿里巴巴</strong> <span>Alibaba</span></button>
+          <button class="pop-chip" data-lookup="供应商" type="button"><strong>供应商</strong> <span>nhà cung cấp</span></button>
+          <button class="pop-chip" data-lookup="采购" type="button"><strong>采购</strong> <span>thu mua</span></button>
+          <button class="pop-chip" data-lookup="学习" type="button"><strong>学习</strong> <span>học tập</span></button>
+          <button class="pop-chip" data-lookup="文化" type="button"><strong>文化</strong> <span>văn hóa</span></button>
+        </div>
+
+        <!-- Desktop 2-Column Home Dashboard Grid -->
+        <div class="home-sections-grid">
+          <!-- Section: Bài học AI ✨ -->
+          <div class="home-section">
+            <h2 class="section-heading">Bài học AI <span class="sparkle-icon">✨</span></h2>
+            <div class="ai-lesson-grid">
+              <button id="cardAiHomework" class="ai-lesson-card" type="button">
+                <span class="ai-lesson-icon icon-blue" aria-hidden="true">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>
+                </span>
+                <h3>Tạo bài tập &amp; Văn hóa</h3>
+                <p>Chủ đề Trung Quốc &amp; thế giới, tự luận + trắc nghiệm</p>
+              </button>
+
+              <button id="cardAiAlibaba" class="ai-lesson-card" type="button">
+                <span class="ai-lesson-icon icon-coral" aria-hidden="true">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+                </span>
+                <h3>Học theo sổ alibaba</h3>
+                <p>Luyện 4 kỹ năng chống quên từ với Gemini</p>
+              </button>
+            </div>
+          </div>
+
+          <!-- Section: Cá nhân — Mỗi ngày một bước (Screenshot 3 Streak Card) -->
+          <div class="home-section">
+            <h2 class="section-heading">Cá nhân</h2>
+            <div class="streak-card">
+              <div class="streak-top">
+                <div class="streak-flame-wrap" aria-hidden="true">
+                  <span class="flame-emoji">🔥</span>
+                  <span id="homeStreakFlameNum" class="flame-num">0</span>
+                </div>
+                <div class="streak-info">
+                  <div class="streak-title">Mỗi ngày một bước</div>
+                  <div class="streak-meta-row">
+                    <button id="btnHomeReminder" class="streak-pill-btn" type="button">🔔 Nhắc làm bài</button>
+                    <button id="btnHomeRestoreStreak" class="streak-pill-btn streak-restore-btn" type="button" title="Khôi phục chuỗi ngày học hôm qua">↺ Khôi phục</button>
+                    <span id="homeStreakText" class="streak-count-text">chuỗi 0 ngày</span>
+                  </div>
+                </div>
+                <button id="btnQuickIcs" class="streak-gift-btn" type="button" title="Tải lịch nhắc hằng ngày (.ics) về điện thoại">
+                  📅
+                </button>
+              </div>
+
+              <div id="homeStreakDays" class="streak-days-row" aria-label="Tiến độ 7 ngày trong tuần">
+                <!-- Rendered by JS: T2 T3 T4 T5 T6 T7 CN -->
+              </div>
+            </div>
+          </div>
+
+          <!-- Section: Tiện ích (Matching Screenshot 3) -->
+          <div class="home-section">
+            <h2 class="section-heading">Tiện ích</h2>
+            <div class="utilities-grid">
+              <button id="utilWordPractice" class="utility-card" type="button">
+                <span class="util-icon util-orange" aria-hidden="true">📝</span>
+                <div class="util-copy">
+                  <strong>Bài tập từng từ</strong>
+                  <span>Trắc nghiệm, xếp câu, dịch</span>
+                </div>
+              </button>
+              <button id="utilCultureTopics" class="utility-card" type="button">
+                <span class="util-icon util-coral" aria-hidden="true">🏮</span>
+                <div class="util-copy">
+                  <strong>7 chủ đề Văn hóa</strong>
+                  <span>Bài đọc &amp; bài tập sẵn 0ms</span>
+                </div>
+              </button>
+              <button id="utilRadicals" class="utility-card" type="button">
+                <span class="util-icon util-indigo" aria-hidden="true">🧩</span>
+                <div class="util-copy">
+                  <strong>214 Bộ thủ</strong>
+                  <span>Tra nhanh theo số nét</span>
+                </div>
+              </button>
+              <button id="utilHandwriting" class="utility-card" type="button">
+                <span class="util-icon util-purple" aria-hidden="true">✍️</span>
+                <div class="util-copy">
+                  <strong>Tập viết nét</strong>
+                  <span>Hướng dẫn từng nét Hán tự</span>
+                </div>
+              </button>
+              <button id="utilTranslate" class="utility-card" type="button">
+                <span class="util-icon util-jade" aria-hidden="true">🌐</span>
+                <div class="util-copy">
+                  <strong>Dịch Việt ⇄ Trung</strong>
+                  <span>Phân tích từ &amp; Gia sư AI</span>
+                </div>
+              </button>
+              <button id="utilImportCsv" class="utility-card" type="button">
+                <span class="util-icon util-amber" aria-hidden="true">📥</span>
+                <div class="util-copy">
+                  <strong>Nạp CSV Hanzii</strong>
+                  <span>Đồng bộ sổ alibaba 0-Token</span>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Section: Từ vựng & Bài tập có sẵn (12 Curated Words Ready Immediately) -->
+          <div id="homeWordShowcaseSection" class="home-section">
+            <div class="section-heading-row">
+              <h2 class="section-heading" style="margin:0;">Từ vựng &amp; Bài tập có sẵn</h2>
+              <span class="pill pill-jade">Bấm học ngay A–Z</span>
+            </div>
+            <div id="homeWordShowcaseGrid" class="showcase-words-grid"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW B: HANZII FULL WORD DETAIL VIEW (Screenshots 1 & 2) -->
+      <div id="dictDetailView" class="dict-detail hidden">
+        <!-- Sticky Top Search Bar (< Q [word] × [cn|vi]) -->
+        <div class="detail-topbar">
+          <button id="btnDetailBack" class="detail-back-btn" type="button" aria-label="Quay lại">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div class="detail-search-box">
+            <span class="search-icon-sm" aria-hidden="true">🔍</span>
+            <input id="detailSearchInput" class="detail-search-input" type="text" autocomplete="off" placeholder="Tra từ khác..." />
+            <button id="btnDetailSearchClear" class="search-clear-btn" type="button" aria-label="Xóa">×</button>
+            <button id="detailLangToggle" class="lang-toggle-pill sm" type="button">
+              <span class="lt-opt" data-mode="cn">cn</span>
+              <span class="lt-opt" data-mode="vi">vi</span>
+            </button>
+            <div id="detailAutocomplete" class="autocomplete-dropdown hidden" role="listbox"></div>
+          </div>
+        </div>
+
+        <!-- 6 Sub-tabs: Từ vựng | Hán tự | Ngữ pháp | Mẫu câu | Kết hợp | Bài tập -->
+        <div class="detail-subtabs" role="tablist">
+          <button class="dsub-tab active" data-dtab="vocab" type="button">Từ vựng</button>
+          <button class="dsub-tab" data-dtab="hanzi" type="button">Hán tự</button>
+          <button class="dsub-tab" data-dtab="grammar" type="button">Ngữ pháp</button>
+          <button class="dsub-tab" data-dtab="examples" type="button">Mẫu câu</button>
+          <button class="dsub-tab" data-dtab="combos" type="button">Kết hợp</button>
+          <button class="dsub-tab" data-dtab="practice" type="button">Bài tập</button>
+        </div>
+
+        <!-- Polyphone Switcher Pills (dùzi / dǔzi, fèng / féng) -->
+        <div id="detailPolyphones" class="polyphone-row"></div>
+
+        <!-- Headword Hero Block (Matching Screenshots 1 & 2) -->
+        <div class="detail-head-card">
+          <div class="detail-head-row">
+            <div class="headword-left">
+              <h2 id="detailWord" class="headword-hanzi">—</h2>
+              <span class="verified-badge" title="Từ điển chuẩn Trung–Việt">✓</span>
+              <span id="detailTradBadge" class="trad-badge hidden"></span>
+            </div>
+            <div class="headword-right">
+              <button id="btnDetailAudio" class="hw-icon-btn" type="button" title="Nghe phát âm">🔊</button>
+              <button id="btnDetailBookmark" class="hw-icon-btn bookmark-btn" type="button" title="Lưu vào sổ tay alibaba">
+                <span class="bm-icon">🔖</span>
+                <span id="detailBookmarkBadge" class="bm-badge hidden">✓</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="detail-phonetic-row">
+            <div id="detailPhonetic" class="phonetic-line"></div>
+            <button id="btnDetailAiEnrich" class="ai-sparkle-btn" type="button" title="Dùng Gemini phân tích sâu từ này">
+              <span>✨ AI</span>
+            </button>
+          </div>
+
+          <div class="detail-action-pills">
+            <button id="btnDetailPronounce" class="action-chip-pill" type="button">
+              <span class="acp-dot purple">🎤</span> Phát âm
+            </button>
+            <button id="btnDetailCulture" class="action-chip-pill" type="button">
+              <span class="acp-dot coral">🌏</span> Văn hóa
+            </button>
+            <button id="btnDetailJumpExamples" class="action-chip-pill" type="button">
+              <span class="acp-dot blue">💬</span> Mẫu câu
+            </button>
+            <button id="btnDetailJumpPractice" class="action-chip-pill" type="button">
+              <span class="acp-dot orange">📝</span> Bài tập
+            </button>
+          </div>
+        </div>
+
+        <!-- Sub-tab Pane 1: Từ vựng -->
+        <div id="dpane-vocab" class="dpane active">
+          <!-- Radicals + HSK/TOCFL Badges -->
+          <div class="detail-meta-block">
+            <div id="detailRadicalsLine" class="meta-line"></div>
+            <div id="detailLevelsLine" class="meta-line levels-line"></div>
+          </div>
+
+          <!-- Collapsible POS Definition Blocks -->
+          <div id="detailPosDefs" class="detail-sections"></div>
+
+          <!-- Lượng từ (Interactive Measure Words + Live Phrase Preview) -->
+          <div id="detailMeasureWords" class="detail-section-wrap hidden"></div>
+
+          <!-- Từ cận nghĩa (Synonyms) -->
+          <div id="detailSynonyms" class="detail-section-wrap hidden"></div>
+
+          <!-- Từ ghép (Compounds horizontal cards) -->
+          <div id="detailCompounds" class="detail-section-wrap hidden"></div>
+
+          <!-- Phân biệt X ⇄ Y -->
+          <div id="detailDiff" class="detail-section-wrap hidden"></div>
+
+          <!-- Hình ảnh (Minh họa / Chiết tự SVG Card, Matching Hanzii Screenshot 2) -->
+          <div id="detailVisualCard" class="detail-section-wrap"></div>
+
+          <!-- AI Enrichment / Cultural Snippet Output -->
+          <div id="detailAiBox" class="detail-ai-box hidden"></div>
+
+          <!-- Popularity & Lookup Counter -->
+          <div id="detailPopularity" class="detail-popularity"></div>
+
+          <!-- Góp ý / Ghi chú cá nhân -->
+          <div id="detailNotesSection" class="detail-section-wrap">
+            <div class="sec-toggle-head">
+              <span class="sec-caret">▾</span>
+              <h3>Góp ý / Ghi chú cá nhân</h3>
+            </div>
+            <div id="detailNotesList" class="notes-list"></div>
+            <form id="detailNoteForm" class="note-input-row">
+              <input id="detailNoteInput" type="text" placeholder="Thêm ghi chú hoặc mẹo nhớ riêng cho từ này..." />
+              <button class="note-send-btn" type="submit" aria-label="Gửi ghi chú">➤</button>
+            </form>
+          </div>
+
+          <!-- Inline Practice Banner + Warm-up Question (Matching Hanzii Screenshot 2) -->
+          <div id="detailInlinePracticeBanner" class="detail-inline-practice"></div>
+
+          <!-- Bottom Related Compound Words List (like 裁缝 in Screenshot 2) -->
+          <div id="detailRelatedList" class="detail-related-list"></div>
+        </div>
+
+        <!-- Sub-tab Pane 2: Hán tự (Hanzi Writer + Radical Decomposition) -->
+        <div id="dpane-hanzi" class="dpane">
+          <div class="card">
+            <div class="pane-head">
+              <h3>Tập viết nét &amp; Chiết tự Hán tự</h3>
+              <span id="detailHanziInfo" class="pill pill-indigo">—</span>
+            </div>
+            <div id="detailHanziCharPills" class="char-pills"></div>
+            <div class="writing-stage">
+              <div id="detailHanziBoard" class="hanzi-board"></div>
+              <div id="detailHanziStatus" class="writing-status">Chạm vào khung chữ để tập viết từng nét theo đúng thứ tự.</div>
+            </div>
+            <div class="btn-row center-row">
+              <button id="btnDetailHwAnimate" class="btn btn-surface" type="button">Xem nét mẫu</button>
+              <button id="btnDetailHwQuiz" class="btn btn-coral" type="button">Tập viết</button>
+              <button id="btnDetailHwOutline" class="btn btn-surface" type="button">Ẩn/Hiện bóng chữ</button>
+              <button id="btnDetailHwSpeak" class="btn btn-surface" type="button">Nghe đọc</button>
+            </div>
+          </div>
+          <div id="detailCharBreakdown" class="breakdown-grid"></div>
+        </div>
+
+        <!-- Sub-tab Pane 3: Ngữ pháp -->
+        <div id="dpane-grammar" class="dpane">
+          <div id="detailGrammarContent" class="card"></div>
+        </div>
+
+        <!-- Sub-tab Pane 4: Mẫu câu -->
+        <div id="dpane-examples" class="dpane">
+          <div id="detailExamplesContent" class="card"></div>
+        </div>
+
+        <!-- Sub-tab Pane 5: Kết hợp -->
+        <div id="dpane-combos" class="dpane">
+          <div id="detailCombosContent" class="card"></div>
+        </div>
+
+        <!-- Sub-tab Pane 6: Bài tập (Pre-built A-Z Per-Word Workbook) -->
+        <div id="dpane-practice" class="dpane"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         TAB 2: DỊCH & HỎI AI (2-WAY TRANSLATOR + FREE-FORM AI TUTOR)
+         ================================================================ -->
+    <section id="tab-translate" class="tab-panel">
+      <div class="translate-layout">
+        <!-- Left: 2-Way VI ⇄ ZH Translator -->
+        <div class="card">
+          <div class="pane-head">
+            <div>
+              <span class="kicker">DỊCH THÔNG MINH 2 CHIỀU</span>
+              <h2>Dịch Việt ⇄ Trung kèm phân tích từ</h2>
+            </div>
+            <div class="seg-control" id="transDirControl">
+              <button class="seg-btn active" data-dir="auto" type="button">Tự động</button>
+              <button class="seg-btn" data-dir="vi2zh" type="button">Việt → Trung</button>
+              <button class="seg-btn" data-dir="zh2vi" type="button">Trung → Việt</button>
+            </div>
+          </div>
+
+          <textarea id="transInput" rows="4" placeholder="Nhập câu tiếng Việt hoặc tiếng Trung cần dịch... (VD: Tôi muốn tìm nhà cung cấp uy tín trên Alibaba)"></textarea>
+          <div class="btn-row">
+            <button id="btnRunTranslate" class="btn btn-indigo" type="button">Dịch ngay ✨</button>
+            <button id="btnTransVoice" class="btn btn-surface" type="button">🎤 Nói tiếng Trung</button>
+            <button id="btnTransClear" class="btn btn-surface" type="button">Xóa</button>
+          </div>
+
+          <div id="transResultCard" class="trans-result hidden">
+            <div class="trans-result-head">
+              <span class="pill pill-indigo">Bản dịch</span>
+              <div class="btn-row-tight">
+                <button id="btnTransSpeak" class="btn btn-surface-sm" type="button">🔊 Nghe</button>
+                <button id="btnTransCopy" class="btn btn-surface-sm" type="button">Copy</button>
+              </div>
+            </div>
+            <div id="transOutputMain" class="trans-main-text"></div>
+            <div id="transOutputPinyin" class="trans-pinyin"></div>
+            <div id="transOutputLiteral" class="trans-literal"></div>
+            <div id="transOutputNote" class="trans-note"></div>
+
+            <div class="trans-chips-block">
+              <div class="field-label">Từ vựng nổi bật (chạm để tra từ điển Hanzii):</div>
+              <div id="transWordChips" class="word-chips-wrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Ask AI Tutor Free-form -->
+        <div class="card">
+          <div class="pane-head">
+            <div>
+              <span class="kicker">GIA SƯ GEMINI 1-1</span>
+              <h2>Hỏi đáp Ngữ pháp &amp; Sửa câu</h2>
+            </div>
+          </div>
+
+          <div class="quick-chips">
+            <button class="chip tutor-quick-chip" data-ask="Phân biệt giúp tôi cách dùng 肚子 và 胃 kèm ví dụ thực tế" type="button">Phân biệt 肚子 vs 胃</button>
+            <button class="chip tutor-quick-chip" data-ask="Sửa câu tiếng Trung cho tự nhiên: 我想在阿里巴巴买很多样品看看质量" type="button">Sửa câu giao tiếp</button>
+            <button class="chip tutor-quick-chip" data-ask="Giải thích cấu trúc 把 và cho 3 câu ví dụ dễ nhớ" type="button">Ngữ pháp chữ 把</button>
+          </div>
+
+          <div id="tutorChatLog" class="chat-log tutor-log">
+            <div class="bubble ai">
+              <div class="bubble-vi">Chào chị! Chị cứ hỏi bất cứ câu ngữ pháp, phân biệt từ đồng nghĩa, hay gửi câu tiếng Trung để em sửa tự nhiên như người bản xứ nhé.</div>
+            </div>
+          </div>
+
+          <div class="prompt-row">
+            <input id="tutorAskInput" type="text" placeholder="Hỏi Gia sư AI (VD: Khi nào dùng 个, khi nào dùng 道?)..." />
+            <button id="btnAskTutor" class="btn btn-coral" type="button">Gửi câu hỏi</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         TAB 3: BÀI TẬP (AI HOMEWORK STUDIO — MC + VI→ZH + VĂN HÓA)
+         ================================================================ -->
+    <section id="tab-homework" class="tab-panel">
+      <div class="card hw-hero-card">
+        <div class="hero-head">
+          <div>
+            <span class="kicker">AI HOMEWORK STUDIO • CÓ SẴN 7 CHỦ ĐỀ VĂN HÓA + BÀI TẬP TỪNG TỪ</span>
+            <h2>Bài tập Tiếng Trung &amp; Văn hóa Độc lạ</h2>
+          </div>
+          <span id="hwStatusBadge" class="pill pill-jade">Sẵn sàng làm ngay 0ms</span>
+        </div>
+
+        <!-- Quick Horizontal 7 Pre-Built Cultural Topics Shelf (0ms Instant Switch) -->
+        <div class="hw-shelf-wrap">
+          <div class="field-label" style="margin-top:0;">Chọn nhanh 7 bộ bài tập Văn hóa có sẵn (bấm là làm ngay):</div>
+          <div id="hwTopicShelf" class="hw-topic-shelf" role="group" aria-label="7 chủ đề văn hóa có sẵn"></div>
+        </div>
+
+        <div class="grid-3">
+          <div>
+            <label class="field-label" for="hwSourceSelect">Nguồn từ vựng</label>
+            <select id="hwSourceSelect">
+              <option value="alibaba">Sổ tay alibaba (ưu tiên từ mới &amp; hay quên)</option>
+              <option value="culture">Chủ đề văn hóa mở rộng</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="hwTopicSelect">Chủ đề văn hóa Trung Quốc &amp; Thế giới</label>
+            <select id="hwTopicSelect"></select>
+          </div>
+          <div>
+            <label class="field-label" for="hwDifficultySelect">Trình độ mục tiêu</label>
+            <select id="hwDifficultySelect">
+              <option value="HSK 3-4">HSK 3–4 (Trung cấp thực dụng)</option>
+              <option value="HSK 5-6">HSK 5–6 (Nâng cao &amp; Đọc sâu)</option>
+              <option value="Thương mại Alibaba">Thương mại Alibaba (Đặt hàng &amp; Đàm phán)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="hwCustomTopicWrap" class="hidden" style="margin-top:8px;">
+          <label class="field-label" for="hwCustomTopic">Nhập chủ đề văn hóa / cuộc sống bất kỳ</label>
+          <input id="hwCustomTopic" type="text" placeholder="VD: Trà sữa Trung Quốc, Làng cổ Phượng Hoàng, Văn hóa tặng quà..." />
+        </div>
+
+        <div class="btn-row">
+          <button id="btnBuildHomework" class="btn btn-coral" type="button">✨ Tạo Bộ Bài Tập Về Nhà Đủ Dạng</button>
+          <button id="btnHwMarkDone" class="btn btn-surface" type="button">🔥 Đánh dấu hoàn thành hôm nay</button>
+        </div>
+
+        <div id="hwNotice" class="notice-bar hidden"></div>
+      </div>
+
+      <!-- Compact Per-Word Practice Picker (Alibaba + Curated Words -> Direct Practice Sub-tab) -->
+      <div id="hwWordPickerCard" class="card hw-word-picker-card">
+        <div class="pane-head" style="margin-bottom:8px;">
+          <div>
+            <span class="kicker">LUYỆN SÂU TỪNG TỪ VỰNG</span>
+            <h3 style="margin:2px 0 0 0;">Chọn nhanh Bài tập theo từng từ vựng (có sẵn A–Z)</h3>
+          </div>
+          <span class="pill pill-orange">4 Trắc nghiệm · 2 Xếp câu · 2 Dịch</span>
+        </div>
+        <div id="hwWordPickerList" class="hw-word-picker-list"></div>
+      </div>
+
+      <!-- Generated Homework Pack Container (Auto-hydrated on init!) -->
+      <div id="hwWorkspace">
+        <!-- 1. Trắc nghiệm Từ vựng & Lượng từ -->
+        <div class="card">
+          <div class="pane-head">
+            <h3>1. Trắc nghiệm Từ vựng &amp; Lượng từ</h3>
+            <span id="hwMcScore" class="pill pill-indigo">0 / 0 đúng</span>
+          </div>
+          <div id="hwMcList" class="quiz-list"></div>
+        </div>
+
+        <!-- 2. Tự luận: Dịch câu Tiếng Việt -> Tiếng Trung -->
+        <div class="card">
+          <div class="pane-head">
+            <h3>2. Tự luận: Dịch câu Tiếng Việt → Tiếng Trung</h3>
+            <span class="pill pill-coral">Gemini chấm điểm /10</span>
+          </div>
+          <p class="muted-sm">Viết hoặc bấm Micro để nói câu dịch tiếng Trung, sau đó bấm <strong>Gemini chấm bài dịch</strong> để nhận điểm và bản dịch tự nhiên như người bản xứ.</p>
+          <div id="hwTransList" class="trans-task-list"></div>
+        </div>
+
+        <!-- 2B. Xếp từ thành câu (Interactive Chip Ordering) -->
+        <div id="hwWordOrderCard" class="card">
+          <div class="pane-head">
+            <h3>2B. Xếp từ thành câu hoàn chỉnh</h3>
+            <span id="hwWordOrderScore" class="pill pill-jade">Chạm thẻ từ để ghép câu</span>
+          </div>
+          <p class="muted-sm">Chạm lần lượt các mảnh từ bên dưới để ghép thành câu tiếng Trung chuẩn ngữ pháp, sau đó bấm <strong>Kiểm tra câu</strong>.</p>
+          <div id="hwWordOrderList" class="wo-list"></div>
+        </div>
+
+        <!-- 3. Đoạn văn Văn hóa Độc lạ Trung Quốc & Thế giới -->
+        <div class="card">
+          <div class="pane-head">
+            <div>
+              <span id="hwCultureRegion" class="kicker">VĂN HÓA ĐỘC LẠ</span>
+              <h3 id="hwCultureTitleCn">Đoạn văn đọc hiểu</h3>
+              <p id="hwCultureTitleVi" class="muted-sm"></p>
+            </div>
+            <div class="btn-row-tight">
+              <button id="btnCultureSpeak" class="btn btn-surface-sm" type="button">🔊 Nghe đoạn văn</button>
+              <button id="btnToggleCulturePinyin" class="btn btn-surface-sm" type="button">Hiện Pinyin</button>
+              <button id="btnToggleCultureVi" class="btn btn-surface-sm" type="button">Hiện Dịch Việt</button>
+            </div>
+          </div>
+
+          <p class="muted-sm">Mẹo: Chạm vào bất kỳ <strong>từ màu đỏ san hô</strong> nào trong đoạn văn để tra ngay nghĩa &amp; ví dụ Hanzii!</p>
+          <div id="hwCulturePassageCn" class="culture-passage-cn"></div>
+          <div id="hwCulturePassagePy" class="culture-passage-py hidden"></div>
+          <div id="hwCulturePassageVi" class="culture-passage-vi hidden"></div>
+
+          <div id="hwCultureMcList" class="quiz-list" style="margin-top:14px;"></div>
+
+          <div id="hwCultureEssayBox" class="culture-essay-box hidden">
+            <h4>Câu hỏi Tự luận mở rộng</h4>
+            <p id="hwCultureEssayQ" class="essay-q"></p>
+            <details class="paste-fallback">
+              <summary>Xem gợi ý trả lời</summary>
+              <p id="hwCultureEssayHint" class="muted-sm"></p>
+            </details>
+            <textarea id="hwCultureEssayInput" rows="3" placeholder="Viết vài câu tiếng Trung nêu cảm nghĩ của chị..."></textarea>
+            <div class="btn-row">
+              <button id="btnGradeCultureEssay" class="btn btn-indigo" type="button">Gemini nhận xét bài viết</button>
+            </div>
+            <div id="hwCultureEssayResult" class="grade-result hidden"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         TAB 4: HỌC TẬP (4 KỸ NĂNG TỪ SỔ ALIBABA + SRS + NHẮC LỊCH)
+         ================================================================ -->
+    <section id="tab-study" class="tab-panel">
+      <!-- Streak & Daily Reminder Strip -->
+      <div class="card study-streak-strip">
+        <div class="study-streak-left">
+          <div class="streak-title">🔥 Chuỗi học tập: <strong id="studyStreakCount">0 ngày</strong></div>
+          <div id="studyReminderSummary" class="muted-sm">Nhắc học hằng ngày lúc 20:00</div>
+        </div>
+        <div id="studyStreakDays" class="streak-days-mini"></div>
+        <div class="btn-row-tight">
+          <button id="btnStudyDownloadIcs" class="btn btn-surface-sm" type="button">📅 Tải lịch nhắc .ics</button>
+          <button id="btnStudyReminderCfg" class="btn btn-indigo-sm" type="button">Cài giờ nhắc</button>
+        </div>
+      </div>
+
+      <!-- 4-Skill Generator Hero (Preserved 100% from v1.1.0) -->
+      <div class="card hero-card">
+        <div class="hero-head">
+          <div>
+            <span class="kicker">GIA SƯ GEMINI • CHỐNG QUÊN TỪ</span>
+            <h2>Luyện 4 Kỹ Năng từ sổ tay "alibaba"</h2>
+          </div>
+          <div id="tier2Summary" class="tier2-badge">Tầng 2: Chưa có từ</div>
+        </div>
+
+        <label class="field-label" for="studyPromptInput">Câu lệnh cho AI Gemini (có thể bấm nhanh hoặc tự sửa)</label>
+        <div class="prompt-row">
+          <input
+            id="studyPromptInput"
+            type="text"
+            value="Hãy ra bài tập để tôi luyện từ vựng, nói, nhớ, viết tiếng Trung từ sổ tay alibaba"
+            placeholder="Nhập yêu cầu bài tập cho Gemini..."
+          />
+          <button id="btnGenerateExercises" class="btn btn-coral" type="button">Ra bài tập ngay</button>
+        </div>
+
+        <div class="quick-chips">
+          <button class="chip study-prompt-chip" data-prompt="Hãy ra bài tập tổng hợp 4 kỹ năng từ vựng, nói, nhớ, viết cho các từ mới thêm và hay quên trong sổ alibaba" type="button">Đủ 4 kỹ năng</button>
+          <button class="chip study-prompt-chip" data-prompt="Tập trung luyện nói hội thoại thương mại thực tế dùng các từ trong sổ tay alibaba" type="button">Luyện nói giao tiếp</button>
+          <button class="chip study-prompt-chip" data-prompt="Ra bài tập nhớ mặt chữ và luyện viết nét cho những từ tôi hay quên nhất" type="button">Ôn từ hay quên</button>
+        </div>
+
+        <div id="studyNotice" class="notice-bar hidden"></div>
+      </div>
+
+      <div id="emptyStudyBanner" class="card empty-card hidden">
+        <h3>Sổ tay "alibaba" chưa có từ vựng nào</h3>
+        <p class="muted-sm">Chị hãy nạp tệp <strong>CSV từ Hanzii</strong> ở tab <strong>Sổ tay alibaba</strong>, bấm 🔖 lưu từ khi tra từ điển, hoặc nạp thử 8 từ mẫu Alibaba.</p>
+        <div class="btn-row">
+          <button id="btnLoadStarter" class="btn btn-coral" type="button">Nạp 8 từ mẫu Alibaba để thử ngay</button>
+          <button id="btnGoVocab" class="btn btn-surface" type="button">Mở Sổ tay alibaba</button>
+        </div>
+      </div>
+
+      <!-- 4-SKILL PRACTICE WORKSPACE -->
+      <div id="exerciseWorkspace" class="hidden">
+        <div class="skill-tabs" role="tablist">
+          <button class="skill-tab active" data-skill="vocab" type="button">1. Từ vựng</button>
+          <button class="skill-tab" data-skill="memory" type="button">2. Nhớ (SRS)</button>
+          <button class="skill-tab" data-skill="writing" type="button">3. Viết nét</button>
+          <button class="skill-tab" data-skill="speaking" type="button">4. Luyện nói</button>
+        </div>
+
+        <!-- Skill 1: Vocab Quiz -->
+        <div id="skill-vocab" class="skill-pane active">
+          <div class="card">
+            <div class="pane-head">
+              <h3 id="exTitle">Bài tập Từ vựng</h3>
+              <span id="quizScoreBadge" class="pill pill-indigo">0 / 0 đúng</span>
+            </div>
+            <p id="exFocusSummary" class="muted-sm"></p>
+            <div id="quizList" class="quiz-list"></div>
+          </div>
+        </div>
+
+        <!-- Skill 2: Memory SRS Flashcards -->
+        <div id="skill-memory" class="skill-pane">
+          <div class="card flashcard-shell">
+            <div class="pane-head">
+              <h3>Thẻ lật Ghi nhớ thông minh (SM-2)</h3>
+              <span id="fcCounter" class="pill pill-indigo">0 / 0</span>
+            </div>
+            <div id="flashcardBox" class="flashcard" tabindex="0" role="button" aria-label="Bấm để lật thẻ">
+              <div id="fcFront" class="fc-front">
+                <div id="fcHanzi" class="fc-hanzi">—</div>
+                <div class="fc-hint">Chạm vào thẻ để xem Pinyin, Nghĩa &amp; Mẹo nhớ</div>
+              </div>
+              <div id="fcBack" class="fc-back hidden">
+                <div id="fcPinyin" class="fc-pinyin"></div>
+                <div id="fcMeaning" class="fc-meaning"></div>
+                <div id="fcMnemonic" class="fc-mnemonic"></div>
+              </div>
+            </div>
+            <div class="btn-row center-row">
+              <button id="btnFcSpeak" class="btn btn-surface" type="button">🔊 Nghe phát âm</button>
+              <button id="btnFcFlip" class="btn btn-surface" type="button">Lật thẻ</button>
+            </div>
+            <div class="srs-ratings">
+              <button class="btn-rate rate-0" data-rate="0" type="button">Quên<span>Ôn lại ngay</span></button>
+              <button class="btn-rate rate-1" data-rate="1" type="button">Khó<span>Ôn sớm</span></button>
+              <button class="btn-rate rate-2" data-rate="2" type="button">Nhớ<span>Đúng nhịp</span></button>
+              <button class="btn-rate rate-3" data-rate="3" type="button">Rất thuộc<span>Giãn xa</span></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Skill 3: Stroke Order Writing Board (Hanzi Writer) -->
+        <div id="skill-writing" class="skill-pane">
+          <div class="card writing-shell">
+            <div class="pane-head">
+              <h3>Tập viết từng nét chữ Hán</h3>
+              <span id="writingWordInfo" class="pill pill-jade">—</span>
+            </div>
+            <div id="writingWordSelector" class="word-pills"></div>
+            <div id="writingCharSelector" class="char-pills"></div>
+            <div class="writing-stage">
+              <div id="writingPromptText" class="writing-prompt"></div>
+              <div id="hanziBoard" class="hanzi-board"></div>
+              <div id="writingStatus" class="writing-status">Chọn chữ để bắt đầu tập viết.</div>
+            </div>
+            <div class="btn-row center-row">
+              <button id="btnWriteAnimate" class="btn btn-surface" type="button">Xem nét mẫu</button>
+              <button id="btnWriteQuiz" class="btn btn-coral" type="button">Tập viết lại</button>
+              <button id="btnWriteOutline" class="btn btn-surface" type="button">Ẩn / Hiện bóng chữ</button>
+              <button id="btnWriteSpeak" class="btn btn-surface" type="button">🔊 Nghe đọc</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Skill 4: Speaking & Gemini Roleplay -->
+        <div id="skill-speaking" class="skill-pane">
+          <div class="card speaking-shell">
+            <div class="pane-head">
+              <h3>Luyện Nói &amp; Hội Thoại cùng Gemini</h3>
+              <label class="rate-ctl">
+                Tốc độ đọc:
+                <select id="speechRateSelect">
+                  <option value="0.75">Chậm (0.75x)</option>
+                  <option value="0.92" selected>Vừa (0.92x)</option>
+                  <option value="1.05">Tự nhiên (1.05x)</option>
+                </select>
+              </label>
+            </div>
+            <div id="speakingScenario" class="scenario-box"></div>
+            <div id="speakingTargetWords" class="word-pills"></div>
+            <div id="speakingChatLog" class="chat-log"></div>
+
+            <div class="speaking-controls">
+              <textarea id="speakingInput" rows="2" placeholder="Bấm nút Nói tiếng Trung bên dưới hoặc gõ câu trả lời tiếng Trung của chị..."></textarea>
+              <div class="btn-row">
+                <button id="btnMicSpeak" class="btn btn-coral" type="button">🎤 Nhấn để nói tiếng Trung</button>
+                <button id="btnSendSpeaking" class="btn btn-indigo" type="button">Gửi Gemini chấm nói</button>
+              </div>
+              <div id="micStatus" class="muted-sm"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         TAB 5: SỔ TAY ALIBABA (100% PRESERVED v1.1.0 + GEMINI GEM DOC)
+         ================================================================ -->
+    <section id="tab-notebook" class="tab-panel">
       <!-- Hanzii Sub-header Action Bar -->
       <div class="hanzii-subbar">
         <div class="subbar-left">
-          <button id="btnTriggerCsvTop" class="btn btn-navy-pill" type="button">Nạp file CSV từ Hanzii</button>
-          <button id="btnToggleQuickAdd" class="btn btn-white-pill" type="button">+ Thêm 1 từ</button>
+          <button id="btnTriggerCsvTop" class="btn btn-indigo-pill" type="button">Nạp file CSV từ Hanzii</button>
+          <button id="btnToggleQuickAdd" class="btn btn-surface-pill" type="button">+ Thêm 1 từ</button>
         </div>
         <div class="subbar-center">
           <h2 class="notebook-title" id="notebookTitleHeading">alibaba</h2>
@@ -53,19 +871,19 @@
           </div>
         </div>
         <div class="subbar-right">
-          <button id="btnExportCsv" class="btn btn-white-pill" type="button">Xuất CSV</button>
-          <button id="btnExportBackup" class="btn btn-white-pill" type="button">Sao lưu JSON</button>
+          <button id="btnExportCsv" class="btn btn-surface-pill" type="button">Xuất CSV</button>
+          <button id="btnExportBackup" class="btn btn-surface-pill" type="button">Sao lưu JSON</button>
         </div>
       </div>
 
-      <!-- Hidden universal CSV file input shared by Top button & Sidebar Dropzone -->
+      <!-- Hidden universal CSV file input -->
       <input id="csvQuickFileInput" class="hidden" type="file" accept=".csv,.tsv,.txt,.json,text/csv,text/plain" />
 
       <!-- Collapsible Quick Add 1 Word Panel -->
       <div id="quickAddDrawer" class="card hidden">
         <div class="pane-head">
           <h3>Thêm nhanh 1 từ mới vào sổ "alibaba"</h3>
-          <button id="btnCloseQuickAdd" class="icon-btn" type="button">Đóng</button>
+          <button id="btnCloseQuickAdd" class="btn btn-surface-sm" type="button">Đóng</button>
         </div>
         <form id="quickAddForm" class="quick-form">
           <div class="grid-3">
@@ -93,15 +911,15 @@
             </div>
           </div>
           <div class="btn-row">
-            <button class="btn btn-primary" type="submit">Lưu vào sổ "alibaba"</button>
-            <button id="btnAiEnrich" class="btn btn-secondary" type="button">Gemini tự điền Pinyin &amp; Nghĩa</button>
+            <button class="btn btn-coral" type="submit">Lưu vào sổ "alibaba"</button>
+            <button id="btnAiEnrich" class="btn btn-indigo" type="button">✨ Gemini tự điền Pinyin &amp; Nghĩa</button>
           </div>
         </form>
       </div>
 
-      <!-- Hanzii 2-Column Main Layout (<app-detail-note> faithful design) -->
+      <!-- Hanzii 2-Column Main Layout -->
       <div class="hanzii-grid">
-        <!-- LEFT COLUMN (~68%): Dictionary Card Grid / List + Autoplay + Pagination -->
+        <!-- LEFT COLUMN: Dictionary Card Grid / List + Autoplay + Pagination -->
         <div class="hanzii-main-col">
           <div class="hanzii-panel">
             <div class="panel-toolbar">
@@ -112,27 +930,24 @@
                 <button class="f-pill" data-filter="MAINTENANCE" type="button">Đã thuộc</button>
               </div>
               <div class="view-toggle" role="group" aria-label="Chế độ hiển thị">
-                <button id="btnViewGrid" class="vt-btn active" type="button" title="Dạng lưới thẻ Hanzii">Thẻ 2 cột</button>
-                <button id="btnViewList" class="vt-btn" type="button" title="Dạng danh sách">Danh sách</button>
+                <button id="btnViewGrid" class="vt-btn active" type="button">Thẻ 2 cột</button>
+                <button id="btnViewList" class="vt-btn" type="button">Danh sách</button>
               </div>
             </div>
 
-            <!-- Empty state CTA when notebook has 0 words -->
             <div id="emptyVocabBanner" class="empty-hanzii hidden">
               <h3>Chưa có từ vựng nào trong sổ "alibaba"</h3>
-              <p>Chị hãy bấm <strong>Nạp file CSV từ Hanzii</strong> để chuyển đổi ngay toàn bộ sổ từ vựng sang giao diện từ điển web, hoặc nạp thử 8 từ mẫu Alibaba để xem trước.</p>
+              <p class="muted-sm">Chị hãy bấm <strong>Nạp file CSV từ Hanzii</strong> để chuyển đổi ngay toàn bộ sổ từ vựng sang web, bấm 🔖 khi tra từ điển, hoặc nạp thử 8 từ mẫu Alibaba.</p>
               <div class="btn-row center-row">
-                <button id="btnEmptyUploadCsv" class="btn btn-primary" type="button">Chọn file CSV từ Hanzii ngay</button>
-                <button id="btnLoadStarterVocab" class="btn btn-secondary" type="button">Nạp 8 từ mẫu Alibaba</button>
+                <button id="btnEmptyUploadCsv" class="btn btn-coral" type="button">Chọn file CSV từ Hanzii ngay</button>
+                <button id="btnLoadStarterVocab" class="btn btn-surface" type="button">Nạp 8 từ mẫu Alibaba</button>
               </div>
             </div>
 
-            <!-- Vocabulary Cards / List Container -->
             <div id="vocabTableList" class="hanzii-cards-grid"></div>
 
-            <!-- Hanzii Bottom Bar: Autoplay + Pagination -->
             <div id="vocabPaginationBar" class="hanzii-bottombar">
-              <button id="btnAutoplayPage" class="btn btn-white-pill" type="button">Phát tự động</button>
+              <button id="btnAutoplayPage" class="btn btn-surface-pill" type="button">🔊 Phát tự động</button>
               <div class="pager-controls">
                 <button id="btnPagePrev" class="pager-btn" type="button" aria-label="Trang trước">&lt;</button>
                 <span id="pagerInfo" class="pager-info">Trang 1 / 1</span>
@@ -140,42 +955,63 @@
               </div>
             </div>
           </div>
+
+          <!-- Gemini Gem Live Sync Card (Preserved 100% from v1.1.0) -->
+          <div class="card" style="margin-top:16px;">
+            <span class="kicker">CẦU NỐI 2-TRONG-1 • APP GEMINI CHÍNH CHỦ</span>
+            <h3>Đồng bộ sống với Gemini Gem qua Google Drive</h3>
+            <p class="muted-sm">
+              Mỗi khi chị nạp file CSV từ Hanzii hoặc bấm 🔖 lưu từ mới, hệ thống tự cập nhật tệp Google Doc <strong>Alibaba_Gemini_Live_Vocab</strong>.
+            </p>
+            <div class="btn-row">
+              <a id="linkGeminiDoc" class="btn btn-indigo" href="https://docs.google.com/document/d/1Xbk-K7298WVJjtRrkHNms5F8soP2PfrrbbJppLczAu8/edit" target="_blank" rel="noopener">Mở tệp Google Doc Gemini Live</a>
+              <button id="btnCopyGemPrompt" class="btn btn-surface" type="button">Copy Prompt Gemini Gem</button>
+              <button id="btnCopyTodayWords" class="btn btn-surface" type="button">Copy 15 từ ưu tiên</button>
+            </div>
+            <details class="paste-fallback" style="margin-top:12px;">
+              <summary>Xem trước nội dung đồng bộ Google Doc &amp; Hướng dẫn gắn Gem</summary>
+              <div class="guide-box">
+                <ol>
+                  <li>Mở <strong>gemini.google.com</strong> → <strong>Gem</strong> → <strong>Tạo Gem mới</strong>.</li>
+                  <li>Dán Prompt vừa copy vào mục <em>Hướng dẫn (Instructions)</em>.</li>
+                  <li>Mục <em>Kiến thức (Knowledge)</em> → <strong>Thêm từ Google Drive</strong> → chọn tệp <strong>Alibaba_Gemini_Live_Vocab</strong>.</li>
+                </ol>
+              </div>
+              <textarea id="gemPreviewDoc" rows="8" readonly></textarea>
+            </details>
+          </div>
         </div>
 
-        <!-- RIGHT SIDEBAR (~32%): Search + CSV Dropzone Converter + 2x2 Practice Tiles + AI Banner -->
+        <!-- RIGHT SIDEBAR: Search + CSV Dropzone + 2x2 Practice Tiles + Promo -->
         <aside class="hanzii-sidebar">
-          <!-- 1. Hanzii Rounded Search Input -->
           <div class="sidebar-search-wrap">
-            <input id="vocabSearchInput" class="hanzii-search" type="search" placeholder="Tìm kiếm chữ Hán, Pinyin, Hán Việt, nghĩa..." />
+            <input id="vocabSearchInput" class="hanzii-search" type="search" placeholder="Lọc trong sổ alibaba..." />
           </div>
 
-          <!-- 2. 1-Click Hanzii CSV Dropzone & Live Converter -->
           <div id="csvDropzone" class="csv-drop-card">
             <div class="csv-drop-head">
               <span class="kicker">CHUYỂN ĐỔI FILE HANZII CSV</span>
               <span class="pill pill-jade">0-Token</span>
             </div>
             <p class="csv-drop-desc">Chọn hoặc kéo thả tệp <strong>.CSV</strong> xuất từ Hanzii để chuyển đổi trực tiếp thành từ điển web &amp; đồng bộ Gemini.</p>
-            <button id="btnChooseCsvSidebar" class="btn btn-navy-full" type="button">Chọn tệp CSV từ Hanzii</button>
+            <button id="btnChooseCsvSidebar" class="btn btn-indigo full-w" type="button">Chọn tệp CSV từ Hanzii</button>
 
-            <!-- Live Conversion Preview Box -->
             <div id="csvPreviewBox" class="csv-preview hidden">
               <div id="csvPreviewSummary" class="csv-preview-summary"></div>
               <ul id="csvPreviewList" class="csv-preview-list"></ul>
               <div class="btn-row">
-                <button id="btnConfirmCsvConvert" class="btn btn-vermilion full-w" type="button">Convert lên Web &amp; Đồng bộ ngay</button>
-                <button id="btnCancelCsvPreview" class="btn btn-secondary full-w" type="button">Hủy chọn</button>
+                <button id="btnConfirmCsvConvert" class="btn btn-coral full-w" type="button">Convert lên Web &amp; Đồng bộ ngay</button>
+                <button id="btnCancelCsvPreview" class="btn btn-surface full-w" type="button">Hủy chọn</button>
               </div>
             </div>
 
             <details class="paste-fallback">
               <summary>Hoặc dán trực tiếp nội dung CSV / danh sách từ</summary>
               <textarea id="bulkImportText" rows="3" placeholder="word,pinyin,mean&#10;采购,cǎigòu,thu mua"></textarea>
-              <button id="btnRunBulkImport" class="btn btn-secondary full-w" type="button">Phân tích &amp; Xem trước</button>
+              <button id="btnRunBulkImport" class="btn btn-surface full-w" type="button">Phân tích &amp; Xem trước</button>
             </details>
           </div>
 
-          <!-- 3. Hanzii 2x2 Practice Mode Grid -->
           <div class="hanzii-practice-grid">
             <button class="practice-tile tile-blue" data-jump-skill="vocab" type="button">
               <span class="tile-tag">AI Quiz</span>
@@ -199,253 +1035,244 @@
             </button>
           </div>
 
-          <!-- 4. Hanzii Dark Navy Promo Card -> Gemini 4-Skill Generator -->
           <div class="hanzii-promo-card">
             <div class="promo-top">
               <span class="promo-title">Gia sư Gemini AI</span>
-              <span class="badge-new">Mới</span>
+              <span class="badge-new">v2.0</span>
             </div>
             <p class="promo-meta"><span id="promoWordCount">0</span> từ trong sổ alibaba • Tự ưu tiên từ mới &amp; hay quên</p>
-            <button id="btnPromoStartGemini" class="btn btn-vermilion full-w" type="button">Ra bài tập 4 kỹ năng &gt;</button>
+            <button id="btnPromoStartGemini" class="btn btn-coral full-w" type="button">Ra bài tập 4 kỹ năng &gt;</button>
           </div>
         </aside>
       </div>
     </section>
+  </main>
 
-    <!-- TAB 2: STUDY 4 SKILLS WITH GEMINI -->
-    <section id="tab-study" class="tab-panel">
-      <div class="card hero-card">
-        <div class="hero-head">
-          <div>
-            <span class="kicker">GIA SƯ GEMINI • CHỐNG QUÊN TỪ</span>
-            <h2>Ra bài tập tự động từ sổ tay "alibaba"</h2>
-          </div>
-          <div id="tier2Summary" class="tier2-badge">Tầng 2: Chưa có từ</div>
-        </div>
+  <!-- ================================================================
+       MOBILE FIXED 5-TAB BOTTOM BAR (Matching Screenshot 3)
+       ================================================================ -->
+  <nav class="nav-mobile" aria-label="Điều hướng điện thoại">
+    <button class="mob-btn active" data-tab="dict" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+      <span>Từ điển</span>
+    </button>
+    <button class="mob-btn" data-tab="translate" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 8l6 6"/><path d="M4 14l6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="M22 22l-5-10-5 10"/><path d="M14 18h6"/></svg>
+      <span>Dịch AI</span>
+    </button>
+    <button class="mob-btn" data-tab="homework" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/></svg>
+      <span>Bài tập</span>
+    </button>
+    <button class="mob-btn" data-tab="study" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+      <span>Học tập</span>
+    </button>
+    <button class="mob-btn" data-tab="notebook" type="button">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+      <span>alibaba</span>
+    </button>
+  </nav>
 
-        <label class="field-label" for="studyPromptInput">Câu lệnh cho AI Gemini (có thể bấm nhanh hoặc tự sửa)</label>
-        <div class="prompt-row">
-          <input
-            id="studyPromptInput"
-            type="text"
-            value="Hãy ra bài tập để tôi luyện từ vựng, nói, nhớ, viết tiếng Trung từ sổ tay alibaba"
-            placeholder="Nhập yêu cầu bài tập cho Gemini..."
-          />
-          <button id="btnGenerateExercises" class="btn btn-primary" type="button">Ra bài tập ngay</button>
-        </div>
-
-        <div class="quick-chips">
-          <button class="chip" data-prompt="Hãy ra bài tập tổng hợp 4 kỹ năng từ vựng, nói, nhớ, viết cho các từ mới thêm và hay quên trong sổ alibaba" type="button">Đủ 4 kỹ năng</button>
-          <button class="chip" data-prompt="Tập trung luyện nói hội thoại thương mại thực tế dùng các từ trong sổ tay alibaba" type="button">Luyện nói giao tiếp</button>
-          <button class="chip" data-prompt="Ra bài tập nhớ mặt chữ và luyện viết nét cho những từ tôi hay quên nhất" type="button">Ôn từ hay quên</button>
-        </div>
-
-        <div id="studyNotice" class="notice-bar hidden"></div>
+  <!-- ================================================================
+       MODAL 1: SETTINGS & APPEARANCE / REMINDER / CLOUD / GEMINI
+       ================================================================ -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">⚙️ Cài đặt &amp; Cá nhân hóa</h2>
+        <button class="modal-close-btn" data-close-modal="settingsModal" type="button" aria-label="Đóng">×</button>
       </div>
-
-      <div id="emptyStudyBanner" class="card empty-card hidden">
-        <h3>Sổ tay "alibaba" chưa có từ vựng nào</h3>
-        <p>Chị hãy nạp tệp <strong>CSV từ Hanzii</strong> ở tab <strong>Sổ tay từ điển</strong>, hoặc bấm nút bên dưới để nạp thử 8 từ mẫu Alibaba.</p>
-        <div class="btn-row">
-          <button id="btnLoadStarter" class="btn btn-primary" type="button">Nạp 8 từ mẫu Alibaba để thử ngay</button>
-          <button id="btnGoVocab" class="btn btn-secondary" type="button">Mở Sổ tay từ điển</button>
-        </div>
-      </div>
-
-      <!-- 4-SKILL PRACTICE WORKSPACE -->
-      <div id="exerciseWorkspace" class="hidden">
-        <div class="skill-tabs" role="tablist">
-          <button class="skill-tab active" data-skill="vocab" type="button">1. Từ vựng</button>
-          <button class="skill-tab" data-skill="memory" type="button">2. Nhớ (SRS)</button>
-          <button class="skill-tab" data-skill="writing" type="button">3. Viết nét</button>
-          <button class="skill-tab" data-skill="speaking" type="button">4. Luyện nói</button>
-        </div>
-
-        <!-- Skill 1: Vocab Quiz -->
-        <div id="skill-vocab" class="skill-pane active">
-          <div class="card">
-            <div class="pane-head">
-              <h3 id="exTitle">Bài tập Từ vựng</h3>
-              <span id="quizScoreBadge" class="pill pill-ink">0 / 0 đúng</span>
-            </div>
-            <p id="exFocusSummary" class="muted"></p>
-            <div id="quizList" class="quiz-list"></div>
-          </div>
-        </div>
-
-        <!-- Skill 2: Memory SRS Flashcards -->
-        <div id="skill-memory" class="skill-pane">
-          <div class="card flashcard-shell">
-            <div class="pane-head">
-              <h3>Thẻ lật Ghi nhớ thông minh (SM-2)</h3>
-              <span id="fcCounter" class="pill pill-ink">0 / 0</span>
-            </div>
-            <div id="flashcardBox" class="flashcard" tabindex="0" role="button" aria-label="Bấm để lật thẻ">
-              <div id="fcFront" class="fc-front">
-                <div id="fcHanzi" class="fc-hanzi">—</div>
-                <div class="fc-hint">Chạm vào thẻ để xem Pinyin, Nghĩa &amp; Mẹo nhớ</div>
-              </div>
-              <div id="fcBack" class="fc-back hidden">
-                <div id="fcPinyin" class="fc-pinyin"></div>
-                <div id="fcMeaning" class="fc-meaning"></div>
-                <div id="fcMnemonic" class="fc-mnemonic"></div>
-              </div>
-            </div>
-            <div class="btn-row center-row">
-              <button id="btnFcSpeak" class="btn btn-secondary" type="button">Nghe phát âm</button>
-              <button id="btnFcFlip" class="btn btn-secondary" type="button">Lật thẻ</button>
-            </div>
-            <div class="srs-ratings">
-              <button class="btn-rate rate-0" data-rate="0" type="button">Quên<span>Ôn lại ngay</span></button>
-              <button class="btn-rate rate-1" data-rate="1" type="button">Khó<span>Ôn sớm</span></button>
-              <button class="btn-rate rate-2" data-rate="2" type="button">Nhớ<span>Đúng nhịp</span></button>
-              <button class="btn-rate rate-3" data-rate="3" type="button">Rất thuộc<span>Giãn xa</span></button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Skill 3: Stroke Order Writing Board (Hanzi Writer) -->
-        <div id="skill-writing" class="skill-pane">
-          <div class="card writing-shell">
-            <div class="pane-head">
-              <h3>Tập viết từng nét chữ Hán</h3>
-              <span id="writingWordInfo" class="pill pill-jade">—</span>
-            </div>
-            <div id="writingWordSelector" class="word-pills"></div>
-            <div id="writingCharSelector" class="char-pills"></div>
-            <div class="writing-stage">
-              <div id="writingPromptText" class="writing-prompt"></div>
-              <div id="hanziBoard" class="hanzi-board"></div>
-              <div id="writingStatus" class="writing-status">Chọn chữ để bắt đầu tập viết.</div>
-            </div>
-            <div class="btn-row center-row">
-              <button id="btnWriteAnimate" class="btn btn-secondary" type="button">Xem nét mẫu</button>
-              <button id="btnWriteQuiz" class="btn btn-primary" type="button">Tập viết lại</button>
-              <button id="btnWriteOutline" class="btn btn-secondary" type="button">Ẩn / Hiện bóng chữ</button>
-              <button id="btnWriteSpeak" class="btn btn-secondary" type="button">Nghe đọc</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Skill 4: Speaking & Gemini Roleplay -->
-        <div id="skill-speaking" class="skill-pane">
-          <div class="card speaking-shell">
-            <div class="pane-head">
-              <h3>Luyện Nói &amp; Hội Thoại cùng Gemini</h3>
-              <label class="rate-ctl">
-                Tốc độ đọc:
-                <select id="speechRateSelect">
-                  <option value="0.75">Chậm (0.75x)</option>
-                  <option value="0.92" selected>Vừa (0.92x)</option>
-                  <option value="1.05">Tự nhiên (1.05x)</option>
-                </select>
-              </label>
-            </div>
-            <div id="speakingScenario" class="scenario-box"></div>
-            <div id="speakingTargetWords" class="word-pills"></div>
-            <div id="speakingChatLog" class="chat-log"></div>
-
-            <div class="speaking-controls">
-              <textarea id="speakingInput" rows="2" placeholder="Bấm nút Nói tiếng Trung bên dưới hoặc gõ câu trả lời tiếng Trung của chị..."></textarea>
-              <div class="btn-row">
-                <button id="btnMicSpeak" class="btn btn-vermilion" type="button">Nhấn để nói tiếng Trung</button>
-                <button id="btnSendSpeaking" class="btn btn-primary" type="button">Gửi Gemini chấm nói</button>
-              </div>
-              <div id="micStatus" class="muted small"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 3: GEMINI GEM LIVE SYNC -->
-    <section id="tab-gem" class="tab-panel">
-      <div class="card">
-        <span class="kicker">CẦU NỐI 2-TRONG-1 • APP GEMINI CHÍNH CHỦ</span>
-        <h2>Đồng bộ sống với Gemini Gem qua Google Drive</h2>
-        <p class="muted">
-          Mỗi khi chị nạp file CSV từ Hanzii hoặc thêm từ mới, hệ thống tự động cập nhật tệp Google Doc <strong>Alibaba_Gemini_Live_Vocab</strong> (đã phân sẵn 3 nhóm: Từ mới thêm, Từ hay quên, Toàn bộ sổ tay).
-        </p>
-        <div class="btn-row">
-          <a id="linkGeminiDoc" class="btn btn-primary" href="https://docs.google.com/document/d/1Xbk-K7298WVJjtRrkHNms5F8soP2PfrrbbJppLczAu8/edit" target="_blank" rel="noopener">Mở tệp Google Doc Gemini Live</a>
-          <button id="btnCopyGemPrompt" class="btn btn-secondary" type="button">Copy Prompt chuẩn cho Gemini Gem</button>
-          <button id="btnCopyTodayWords" class="btn btn-secondary" type="button">Copy 15 từ ưu tiên hôm nay</button>
-        </div>
-
-        <div class="guide-box">
-          <h4>Cách gắn 1 lần duy nhất vào Gemini Gem (dùng được cả Gemini Live trên điện thoại)</h4>
-          <ol>
-            <li>Mở <strong>gemini.google.com</strong> → mục <strong>Gem</strong> → <strong>Tạo Gem mới</strong> (đặt tên ví dụ: <em>Gia sư Alibaba của Hướng</em>).</li>
-            <li>Bấm nút <strong>Copy Prompt chuẩn cho Gemini Gem</strong> ở trên rồi dán vào ô <em>Hướng dẫn (Instructions)</em>.</li>
-            <li>Ở mục <em>Kiến thức (Knowledge)</em> → chọn <strong>Thêm từ Google Drive</strong> → chọn tệp <strong>Alibaba_Gemini_Live_Vocab</strong>.</li>
-            <li>Lưu Gem. Từ giờ mỗi lần chị mở app Gemini và nói <em>"Ra bài tập từ sổ alibaba"</em>, Gem tự đọc bản cập nhật mới nhất!</li>
-          </ol>
-        </div>
-
-        <label class="field-label" for="gemPreviewDoc">Xem trước nội dung đồng bộ sang Google Doc (cập nhật tức thời từ sổ hiện tại)</label>
-        <textarea id="gemPreviewDoc" rows="10" readonly></textarea>
-      </div>
-    </section>
-
-    <!-- TAB 4: SETTINGS & SYNC -->
-    <section id="tab-settings" class="tab-panel">
-      <div class="card">
-        <h2>Cài đặt Gemini API (Miễn phí) &amp; Đồng bộ Đám mây</h2>
-        <p class="muted small">Mọi khóa API và mã PIN chỉ lưu cục bộ trên trình duyệt của chị, không bao giờ gửi ra máy chủ bên thứ ba.</p>
-
+      <div class="modal-body">
         <form id="settingsForm" class="quick-form">
-          <label class="field-label" for="cfgGeminiKey">Gemini API Key miễn phí (lấy tại aistudio.google.com trong 1 phút)</label>
-          <input id="cfgGeminiKey" type="password" autocomplete="off" placeholder="AIza..." />
-
-          <div class="grid-2">
-            <div>
-              <label class="field-label" for="cfgGeminiModel">Model Gemini ưu tiên</label>
-              <select id="cfgGeminiModel">
-                <option value="gemini-2.5-flash">gemini-2.5-flash (Khuyến nghị — cân bằng)</option>
-                <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Siêu nhanh, nhẹ)</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="cfgBatchSize">Số từ mỗi buổi luyện (Chống quên)</label>
-              <input id="cfgBatchSize" type="number" min="5" max="30" value="12" />
+          <!-- Profile & Theme -->
+          <div class="settings-group">
+            <h3>Hồ sơ &amp; Giao diện</h3>
+            <div class="grid-3">
+              <div>
+                <label class="field-label" for="cfgUserName">Tên hiển thị</label>
+                <input id="cfgUserName" type="text" placeholder="VD: Bơ" value="Bơ" />
+              </div>
+              <div>
+                <label class="field-label" for="cfgUserAvatar">Biểu tượng Avatar</label>
+                <select id="cfgUserAvatar">
+                  <option value="🥑">🥑 Quả bơ</option>
+                  <option value="🐼">🐼 Gấu trúc</option>
+                  <option value="🌸">🌸 Hoa đào</option>
+                  <option value="🍵">🍵 Trà đạo</option>
+                  <option value="✨">✨ Ngôi sao</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="cfgTheme">Giao diện (Theme)</label>
+                <select id="cfgTheme">
+                  <option value="dark">Tối (Hanzii Dark — Mặc định)</option>
+                  <option value="light">Sáng (Light Mode)</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          <label class="field-label" for="cfgBridgeUrl">Đường dẫn Google Apps Script Cloud Bridge (Đã nối sẵn mặc định)</label>
-          <input id="cfgBridgeUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
-
-          <div class="grid-2">
-            <div>
-              <label class="field-label" for="cfgBridgePin">Mã PIN đồng bộ (nếu đã đặt trong Apps Script)</label>
-              <input id="cfgBridgePin" type="password" autocomplete="off" placeholder="Để trống nếu chưa đặt PIN" />
+          <!-- Daily Reminder -->
+          <div class="settings-group">
+            <h3>Nhắc nhở làm bài hằng ngày</h3>
+            <div class="grid-3">
+              <div>
+                <label class="field-label" for="cfgReminderEnabled">Bật nhắc nhở</label>
+                <select id="cfgReminderEnabled">
+                  <option value="true">Đang bật</option>
+                  <option value="false">Tạm tắt</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="cfgReminderTime">Giờ nhắc hằng ngày</label>
+                <input id="cfgReminderTime" type="time" value="20:00" />
+              </div>
+              <div>
+                <label class="field-label">Lịch điện thoại iOS/Android</label>
+                <button id="btnModalDownloadIcs" class="btn btn-indigo full-w" type="button">📅 Tải lịch .ics</button>
+              </div>
             </div>
-            <div>
-              <label class="field-label" for="cfgNotebook">Tên sổ tay Hanzii mặc định</label>
-              <input id="cfgNotebook" type="text" value="alibaba" />
+            <label class="field-label" for="cfgReminderLabel">Nội dung lời nhắc</label>
+            <input id="cfgReminderLabel" type="text" value="Ôn từ sổ tay alibaba &amp; làm bài tập tiếng Trung" />
+          </div>
+
+          <!-- Gemini API & Cloud Sync -->
+          <div class="settings-group">
+            <h3>Gemini API (Miễn phí) &amp; Đồng bộ Cloud</h3>
+            <p class="muted-sm">Khóa API và mã PIN chỉ lưu cục bộ trên máy của chị.</p>
+
+            <label class="field-label" for="cfgGeminiKey">Gemini API Key miễn phí (aistudio.google.com)</label>
+            <input id="cfgGeminiKey" type="password" autocomplete="off" placeholder="AIza..." />
+
+            <div class="grid-2">
+              <div>
+                <label class="field-label" for="cfgGeminiModel">Model Gemini ưu tiên</label>
+                <select id="cfgGeminiModel">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash (Khuyến nghị)</option>
+                  <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Siêu nhanh)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="cfgBatchSize">Số từ mỗi buổi luyện</label>
+                <input id="cfgBatchSize" type="number" min="5" max="30" value="12" />
+              </div>
+            </div>
+
+            <label class="field-label" for="cfgBridgeUrl">Google Apps Script Cloud Bridge URL</label>
+            <input id="cfgBridgeUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+
+            <div class="grid-2">
+              <div>
+                <label class="field-label" for="cfgBridgePin">Mã PIN đồng bộ (nếu có)</label>
+                <input id="cfgBridgePin" type="password" autocomplete="off" placeholder="Để trống nếu chưa đặt PIN" />
+              </div>
+              <div>
+                <label class="field-label" for="cfgNotebook">Tên sổ tay Hanzii mặc định</label>
+                <input id="cfgNotebook" type="text" value="alibaba" />
+              </div>
             </div>
           </div>
 
           <div class="btn-row">
-            <button class="btn btn-primary" type="submit">Lưu cài đặt</button>
-            <button id="btnTestBridge" class="btn btn-secondary" type="button">Kiểm tra kết nối Cloud</button>
-            <button id="btnSyncNow" class="btn btn-secondary" type="button">Đồng bộ 2 chiều ngay</button>
-            <a class="btn btn-secondary" href="./releases/hanzii-alibaba-extension-v1.1.0.zip" download>Tải Tiện ích Chrome kéo Hanzii (.zip)</a>
+            <button class="btn btn-coral" type="submit">Lưu toàn bộ cài đặt</button>
+            <button id="btnTestBridge" class="btn btn-surface" type="button">Kiểm tra Cloud</button>
+            <button id="btnSyncNow" class="btn btn-surface" type="button">Đồng bộ 2 chiều</button>
+            <a class="btn btn-surface" href="./releases/hanzii-alibaba-extension-v2.0.0.zip" download>Tải Extension Chrome (.zip)</a>
           </div>
-          <div id="settingsStatus" class="muted small"></div>
+          <div id="settingsStatus" class="muted-sm" style="margin-top:8px;"></div>
         </form>
       </div>
-    </section>
-  </main>
+    </div>
+  </div>
 
-  <nav class="nav-mobile" aria-label="Điều hướng điện thoại">
-    <button class="mob-btn active" data-tab="vocab" type="button"><span>Từ điển</span></button>
-    <button class="mob-btn" data-tab="study" type="button"><span>Học 4 KN</span></button>
-    <button class="mob-btn" data-tab="gem" type="button"><span>Gem Drive</span></button>
-    <button class="mob-btn" data-tab="settings" type="button"><span>Cài đặt</span></button>
-  </nav>
+  <!-- ================================================================
+       MODAL 2: 214 KANGXI RADICALS BROWSER
+       ================================================================ -->
+  <div id="radicalsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="radicalsModalTitle">
+    <div class="modal-panel modal-lg">
+      <div class="modal-header">
+        <h2 id="radicalsModalTitle">🧩 Tra cứu theo 214 Bộ thủ Khang Hy</h2>
+        <button class="modal-close-btn" data-close-modal="radicalsModal" type="button" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="radical-toolbar">
+          <input id="radicalSearchInput" type="text" placeholder="Tìm bộ thủ theo Hán Việt, nghĩa Việt hoặc chữ Hán (VD: nhục, thủy, 肉)..." />
+          <div class="filter-pills" id="radicalStrokeFilter">
+            <button class="f-pill active" data-strokes="all" type="button">Tất cả</button>
+            <button class="f-pill" data-strokes="1-3" type="button">1–3 nét</button>
+            <button class="f-pill" data-strokes="4-6" type="button">4–6 nét</button>
+            <button class="f-pill" data-strokes="7-9" type="button">7–9 nét</button>
+            <button class="f-pill" data-strokes="10+" type="button">10+ nét</button>
+          </div>
+        </div>
 
-  <!-- Mandatory Bottom-Left Version Badge (pointer-events: none, hidden on print, never overlaps nav) -->
-  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v1.1.0</div>
+        <div id="radicalGrid" class="radical-grid"></div>
+
+        <div id="radicalResultsBox" class="radical-results hidden">
+          <div class="pane-head">
+            <h3 id="radicalResultsTitle">Từ chứa bộ thủ</h3>
+            <button id="btnClearRadicalSelect" class="btn btn-surface-sm" type="button">Quay lại lưới bộ thủ</button>
+          </div>
+          <div id="radicalResultsList" class="radical-words-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       MODAL 3: HANDWRITING / STROKE PRACTICE & SEARCH
+       ================================================================ -->
+  <div id="handwritingModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="hwModalTitle">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="hwModalTitle">✍️ Viết tay &amp; Luyện nét chữ Hán</h2>
+        <button class="modal-close-btn" data-close-modal="handwritingModal" type="button" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="prompt-row" style="margin-bottom:12px;">
+          <input id="hwModalInput" type="text" placeholder="Nhập chữ Hán để tập viết &amp; tra (VD: 肚子, 缝, 采购)..." value="肚子" />
+          <button id="btnHwModalLoad" class="btn btn-indigo" type="button">Nạp chữ</button>
+          <button id="btnHwModalLookup" class="btn btn-coral" type="button">Tra từ điển</button>
+        </div>
+        <div id="hwModalCharPills" class="char-pills"></div>
+        <div class="writing-stage">
+          <div id="hwModalBoard" class="hanzi-board"></div>
+          <div id="hwModalStatus" class="writing-status">Vẽ từng nét chữ Hán trực tiếp bằng chuột hoặc ngón tay.</div>
+        </div>
+        <div class="btn-row center-row">
+          <button id="btnHwModalAnimate" class="btn btn-surface" type="button">Xem nét mẫu</button>
+          <button id="btnHwModalQuiz" class="btn btn-coral" type="button">Tập viết lại</button>
+          <button id="btnHwModalOutline" class="btn btn-surface" type="button">Ẩn/Hiện bóng chữ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
+       MODAL 4: QUICK PRONUNCIATION PRACTICE FOR CURRENT WORD
+       ================================================================ -->
+  <div id="pronounceModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pronounceModalTitle">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="pronounceModalTitle">🎤 Luyện phát âm từ vựng</h2>
+        <button class="modal-close-btn" data-close-modal="pronounceModal" type="button" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body" style="text-align:center;">
+        <div id="pronWord" class="headword-hanzi" style="font-size:40px;margin-bottom:4px;">—</div>
+        <div id="pronPinyin" class="phonetic-line" style="margin-bottom:14px;"></div>
+        <div class="btn-row center-row">
+          <button id="btnPronListen" class="btn btn-surface" type="button">🔊 Nghe mẫu</button>
+          <button id="btnPronSlow" class="btn btn-surface" type="button">🐢 Nghe chậm (0.7x)</button>
+          <button id="btnPronRecord" class="btn btn-coral" type="button">🎤 Bấm để đọc theo</button>
+        </div>
+        <div id="pronResultBox" class="pron-result hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mandatory Bottom-Left Version Badge (pointer-events: none, hidden on print, zero nav overlap) -->
+  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v2.0.0</div>
 
   <script type="module" src="./src/app.js"></script>
 </body>

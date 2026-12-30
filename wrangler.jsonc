@@ -1,0 +1,6 @@
+{
+  // Cloudflare Pages deployment config (< 10 GB static asset limit)
+  "name": "alibaba-hanzii-gemini",
+  "compatibility_date": "2026-12-30",
+  "pages_build_output_dir": "."
+}
