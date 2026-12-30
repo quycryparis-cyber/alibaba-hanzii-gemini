@@ -9,7 +9,6 @@
 
 import { extractJsonFromAiText } from '../core/gemini_guard.js';
 import { searchBilingual } from './dict_engine.js';
-import { buildWordPracticePack } from './word_studio_engine.js';
 
 const MODEL_FALLBACK_CHAIN = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 const HANZI_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
@@ -457,6 +456,40 @@ async function callGeminiJson(apiKey, preferredModel, promptText, temperature = 
   throw lastErr || new Error('Gemini API không phản hồi');
 }
 
+function shuffleWordOrderTokens(tokens, seedStr) {
+  const arr = tokens.slice();
+  if (arr.length <= 1) return arr;
+  let seed = 0x811c9dc5;
+  const s = String(seedStr || '');
+  for (let i = 0; i < s.length; i += 1) {
+    seed ^= s.charCodeAt(i);
+    seed = Math.imul(seed, 0x01000193) >>> 0;
+  }
+  const origJoined = arr.join('');
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const j = seed % (i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  if (arr.join('') !== origJoined) return arr;
+
+  const rotated = tokens.slice(1).concat(tokens[0]);
+  if (rotated.join('') !== origJoined) return rotated;
+
+  const swapped = tokens.slice();
+  for (let i = 0; i < swapped.length - 1; i += 1) {
+    if (swapped[i] !== swapped[i + 1]) {
+      const tmp = swapped[i];
+      swapped[i] = swapped[i + 1];
+      swapped[i + 1] = tmp;
+      return swapped;
+    }
+  }
+  return rotated;
+}
+
 function buildOfflineHomeworkPack({ wordList, topicObj, difficulty }) {
   const activeWords = wordList.length > 0 ? wordList : DEFAULT_FALLBACK_WORDS;
   const meaningsPool = activeWords.map((w) => w.meaning_vi || w.pinyin || w.hanzi).filter(Boolean);
@@ -614,31 +647,53 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty }) {
     highlighted_words: highlightedWords,
   };
 
-  // 4. Ready-to-play Sentence Ordering Puzzles (3 puzzles from active target words)
-  const wordOrderPuzzles = [];
-  for (let i = 0; i < Math.min(3, activeWords.length); i += 1) {
-    const wItem = activeWords[i];
-    const refTask = viToZhTasks[i];
-    const studioPack = buildWordPracticePack({
-      w: wItem.hanzi,
-      py: wItem.pinyin,
-      vi: wItem.meaning_vi,
-      examples: [
-        ...(wItem.example_cn
-          ? [{ cn: wItem.example_cn, py: '', vi: wItem.example_vi || wItem.meaning_vi }]
-          : []),
-        ...(refTask
-          ? [{ cn: refTask.reference_cn, py: refTask.reference_pinyin, vi: refTask.vietnamese_prompt }]
-          : []),
-      ],
-    });
-    if (studioPack.word_order_puzzles && studioPack.word_order_puzzles[0]) {
-      wordOrderPuzzles.push({
-        ...studioPack.word_order_puzzles[0],
-        id: `hw_wop_${i + 1}`,
-      });
-    }
-  }
+  // 4. Ready-to-play Sentence Ordering Puzzles (natural, grammatically valid Chinese phrase chunks)
+  const wordOrderTemplates = [
+    {
+      word: w0,
+      tokens: ['今天', '我在', '工作中', '使用了', w0.hanzi],
+      target_cn: `今天我在工作中使用了${w0.hanzi}。`,
+      target_py: viToZhTasks[0].reference_pinyin,
+      meaning_vi: viToZhTasks[0].vietnamese_prompt,
+    },
+    {
+      word: w1,
+      tokens: ['请在', '星期五之前', '发给我', '最新的', w1.hanzi, '信息'],
+      target_cn: `请在星期五之前发给我最新的${w1.hanzi}信息。`,
+      target_py: viToZhTasks[1].reference_pinyin,
+      meaning_vi: viToZhTasks[1].vietnamese_prompt,
+    },
+    {
+      word: w2,
+      tokens: ['决定之前，', '我们应该', '仔细检查', w2.hanzi, '再沟通'],
+      target_cn: `决定之前，我们应该仔细检查${w2.hanzi}再沟通。`,
+      target_py: viToZhTasks[2].reference_pinyin,
+      meaning_vi: viToZhTasks[2].vietnamese_prompt,
+    },
+    {
+      word: w3,
+      tokens: ['通过了解', '中国文化和', '练习', w3.hanzi, '我的中文', '越来越好了'],
+      target_cn: `通过了解中国文化和练习${w3.hanzi}，我的中文越来越好了！`,
+      target_py: viToZhTasks[3].reference_pinyin,
+      meaning_vi: viToZhTasks[3].vietnamese_prompt,
+    },
+  ];
+
+  const wordOrderPuzzles = wordOrderTemplates.map((tpl, idx) => {
+    const tokensAnswer = tpl.tokens.slice();
+    return {
+      id: `hw_wop_${idx + 1}`,
+      target_hanzi: tpl.word.hanzi,
+      target_cn: tpl.target_cn,
+      target_py: tpl.target_py,
+      meaning_vi: tpl.meaning_vi,
+      tokens_answer: tokensAnswer,
+      tokens_shuffled: shuffleWordOrderTokens(
+        tokensAnswer,
+        `hw_wop:${topicObj.id}:${idx}:${tpl.word.hanzi}`
+      ),
+    };
+  });
 
   return {
     id: `hw_offline_${Date.now()}`,

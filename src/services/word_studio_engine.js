@@ -18,6 +18,7 @@ import { getDictionarySamplePool, getSingleCharPinyin } from './dict_engine.js';
 const HANZI_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const PUNCT_STRIP_RE = /[，。！？、；：""''「」『』《》〈〉（）()【】\[\]—…·,\.!?;:'"\s]/g;
 const CLAUSE_SPLIT_RE = /[，。！？、；：""''「」『』《》〈〉（）()【】\[\]—…·,\.!?;:'"]+/;
+const RAW_META_GLOSS_RE = /biến thể|cách viết|viết tắt|xem |chữ cũ|họ \(|dị thể|\[.*\]/i;
 
 // Tone mark lookup tables for deterministic, realistic Pinyin tone distractors
 const TONE_GROUPS = [
@@ -299,10 +300,43 @@ function cleanMeaningVi(rawVi) {
   return deduped.join('; ') || raw || 'từ vựng tiếng Trung';
 }
 
+function stripUnbalancedParens(str) {
+  let out = String(str || '').trim();
+  const openIdx = out.lastIndexOf('(');
+  if (openIdx !== -1 && out.indexOf(')', openIdx) === -1) {
+    out = out.slice(0, openIdx).replace(/[,;:\-–—\s]+$/, '').trim();
+  }
+  const openCnIdx = out.lastIndexOf('（');
+  if (openCnIdx !== -1 && out.indexOf('）', openCnIdx) === -1) {
+    out = out.slice(0, openCnIdx).replace(/[,;:\-–—\s]+$/, '').trim();
+  }
+  return out;
+}
+
 function shortMeaningVi(rawVi) {
   const cleaned = cleanMeaningVi(rawVi);
-  const first = cleaned.split(/[;；,]/)[0].trim();
-  return truncateText(first || cleaned, 44);
+  const first = stripUnbalancedParens(cleaned.split(/[;；,]/)[0].trim());
+  return stripUnbalancedParens(truncateText(first || cleaned, 44));
+}
+
+function cleanNaturalDistractorVi(rawVi) {
+  const raw = String(rawVi || '').trim();
+  if (!raw || RAW_META_GLOSS_RE.test(raw)) return '';
+  const cleaned = cleanMeaningVi(raw);
+  // Drop parenthetical glosses and multi-sense tails so every distractor is crisp & natural
+  let first = cleaned.split(/[;；(（]/)[0].trim();
+  if (first.includes(',')) {
+    const parts = first.split(',').map((p) => p.trim()).filter(Boolean);
+    first = parts.length >= 2 && (parts[0].length + parts[1].length + 2) <= 36
+      ? `${parts[0]}, ${parts[1]}`
+      : (parts[0] || first);
+  }
+  first = stripUnbalancedParens(first)
+    .replace(/[()（）\[\]]/g, '')
+    .replace(/[:：,\-–—\s]+$/, '')
+    .trim();
+  if (!first || first.length < 2) return '';
+  return stripUnbalancedParens(truncateText(first, 40));
 }
 
 function normalizeWordInput(wordObj) {
@@ -828,7 +862,7 @@ function buildMcQuizzesForWord(wordObj, examples, pool) {
   for (const cand of orderedPool) {
     if (q1Distractors.length >= 3) break;
     if (!cand || cand.w === w || !cand.vi) continue;
-    const candVi = shortMeaningVi(cand.vi);
+    const candVi = cleanNaturalDistractorVi(cand.vi);
     const norm = candVi.toLowerCase();
     if (!candVi || q1SeenNorm.has(norm) || norm.includes(shortVi.toLowerCase()) || shortVi.toLowerCase().includes(norm)) {
       continue;
@@ -1698,6 +1732,9 @@ function buildVisualCard(wordObj, breakdown) {
   const gradId = `g_${hashString(w).toString(36)}`;
   const heroFontSize = w.length <= 2 ? 56 : w.length === 3 ? 44 : 34;
 
+  const catBadgeW = Math.round(Math.min(260, Math.max(110, cat.category_vi.length * 7.2 + 28)));
+  const catBadgeCenterX = 170 + Math.round(catBadgeW / 2);
+
   // 1. Illustration SVG (640 x 240)
   const illustrationSvg = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="100%" role="img" aria-label="${escapeXml(`Minh họa từ ${w}`)}">`,
@@ -1713,8 +1750,8 @@ function buildVisualCard(wordObj, breakdown) {
     // Top badges
     `<rect x="24" y="20" width="136" height="26" rx="13" fill="#ffffff" fill-opacity="0.14"/>`,
     `<text x="92" y="37" text-anchor="middle" fill="#ffffff" font-size="12" font-family="system-ui, -apple-system, sans-serif" font-weight="700">Alibaba Hanzii</text>`,
-    `<rect x="170" y="20" width="${Math.min(250, Math.max(120, cat.category_vi.length * 7.6 + 24))}" height="26" rx="13" fill="${cat.accent}" fill-opacity="0.24" stroke="${cat.accent}" stroke-opacity="0.5"/>`,
-    `<text x="184" y="37" fill="${cat.accentSoft}" font-size="12" font-family="system-ui, -apple-system, sans-serif" font-weight="600">${escapeXml(cat.category_vi)}</text>`,
+    `<rect x="170" y="20" width="${catBadgeW}" height="26" rx="13" fill="${cat.accent}" fill-opacity="0.24" stroke="${cat.accent}" stroke-opacity="0.5"/>`,
+    `<text x="${catBadgeCenterX}" y="37" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="system-ui, -apple-system, sans-serif" font-weight="600">${escapeXml(cat.category_vi)}</text>`,
     // Hero Hanzi + Pinyin + Hán Việt + Vietnamese gloss
     `<text x="28" y="114" fill="#ffffff" font-size="${heroFontSize}" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-weight="700">${escapeXml(w)}</text>`,
     `<text x="28" y="148" fill="${cat.accentSoft}" font-size="20" font-family="system-ui, -apple-system, sans-serif" font-weight="600">${escapeXml(py)}${hv ? `  ·  ${escapeXml(hv)}` : ''}</text>`,

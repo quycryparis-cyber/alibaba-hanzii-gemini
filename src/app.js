@@ -2230,6 +2230,7 @@ function hydrateHomeworkTopics() {
       });
       shelf.appendChild(pill);
     });
+    shelf.scrollLeft = 0;
   }
 }
 
@@ -2268,8 +2269,17 @@ function renderHwWordPicker() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `hw-word-pill${item.fromAlibaba ? ' from-alibaba' : ''}`;
-    const shortVi = String(item.vi || '').split(/[;；,]/)[0].trim();
-    btn.innerHTML = `<strong>${escapeHtml(item.w)}</strong><span>${escapeHtml(shortVi || item.py || 'Luyện ngay')}</span>`;
+    const rawShort = String(item.vi || '')
+      .split(/[;；(（]/)[0]
+      .replace(/[()（）\[\]]/g, '')
+      .trim();
+    const shortBase = rawShort.length > 22 && rawShort.includes(',')
+      ? rawShort.split(',')[0].trim()
+      : rawShort;
+    const shortMeaning = shortBase.length > 22
+      ? `${shortBase.slice(0, 21).trim()}…`
+      : shortBase;
+    btn.innerHTML = `<strong>${escapeHtml(item.w)}</strong><span>${escapeHtml(shortMeaning || item.py || 'Luyện ngay')}</span>`;
     btn.title = `Mở trọn bộ bài tập A–Z cho từ "${item.w}"`;
     btn.addEventListener('click', () =>
       openWordDetail(item.w, { returnTab: 'homework', initialSubtab: 'practice' })
