@@ -164,6 +164,24 @@ export function generateOfflineFallbackExercises(bundle) {
         distractors.push(cand);
       }
     }
+    const FALLBACK_DISTRACTORS_VI = [
+      'công việc; làm việc',
+      'bạn bè; đồng nghiệp',
+      'thời gian; lịch trình',
+      'du lịch; tham quan',
+      'chất lượng; tiêu chuẩn',
+      'giao tiếp; trò chuyện',
+      'mua sắm; đặt hàng',
+      'gia đình; người thân',
+    ];
+    let fbIdx = idx;
+    while (distractors.length < 3 && fbIdx < idx + FALLBACK_DISTRACTORS_VI.length * 2) {
+      const cand = FALLBACK_DISTRACTORS_VI[fbIdx % FALLBACK_DISTRACTORS_VI.length];
+      fbIdx += 1;
+      if (cand !== correct && !distractors.includes(cand)) {
+        distractors.push(cand);
+      }
+    }
     while (distractors.length < 3) {
       distractors.push(`Phương án khác ${distractors.length + 1}`);
     }

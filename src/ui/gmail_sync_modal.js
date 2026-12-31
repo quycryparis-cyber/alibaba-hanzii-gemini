@@ -153,7 +153,8 @@ export function createGmailSyncModalController(hostAdapter = {}) {
     const currentIdentity = getOrCreateUserIdentity();
     const isEditing = Boolean(existingEmail);
 
-    const overlay = el(doc, 'div', 'nb-note-modal-overlay gmail-sync-modal-overlay topic-detail-overlay');
+    const overlay = el(doc, 'div', 'nb-note-modal-overlay gmail-sync-modal gmail-sync-modal-overlay topic-detail-overlay');
+    overlay.id = 'gmailSyncModal';
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-label', 'Đồng bộ Sổ tay đám mây');
@@ -164,9 +165,9 @@ export function createGmailSyncModalController(hostAdapter = {}) {
       }
     });
 
-    const box = el(doc, 'div', 'nb-note-modal gmail-sync-modal card');
+    const box = el(doc, 'div', 'nb-note-modal gmail-sync-dialog card');
     box.style.maxWidth = '440px';
-    box.style.width = '92%';
+    box.style.width = '100%';
     box.style.padding = '20px';
 
     const head = el(doc, 'div', 'hsk-exam-card-top');
@@ -272,7 +273,11 @@ export function createGmailSyncModalController(hostAdapter = {}) {
     recoveryToggle.type = 'button';
     recoveryToggle.style.width = '100%';
     recoveryToggle.style.textAlign = 'left';
-    recoveryToggle.style.fontSize = '0.84rem';
+    recoveryToggle.style.fontSize = '0.82rem';
+    recoveryToggle.style.whiteSpace = 'normal';
+    recoveryToggle.style.lineHeight = '1.35';
+    recoveryToggle.style.height = 'auto';
+    recoveryToggle.style.padding = '8px 12px';
 
     const recoveryBody = el(doc, 'div', 'gmail-sync-recovery-body');
     recoveryBody.style.display = 'none';
@@ -442,7 +447,7 @@ export function openCreateNotebookModal(onCreated, opts = {}) {
   if (!doc) return null;
 
   let closed = false;
-  const overlay = el(doc, 'div', 'nb-note-modal-overlay create-nb-modal-overlay topic-detail-overlay');
+  const overlay = el(doc, 'div', 'nb-note-modal-overlay gmail-sync-modal create-nb-modal-overlay topic-detail-overlay');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
   overlay.setAttribute('aria-label', 'Tạo sổ tay mới');
@@ -468,9 +473,9 @@ export function openCreateNotebookModal(onCreated, opts = {}) {
     }
   });
 
-  const box = el(doc, 'div', 'nb-note-modal create-nb-modal card');
+  const box = el(doc, 'div', 'nb-note-modal gmail-sync-dialog create-nb-modal card');
   box.style.maxWidth = '430px';
-  box.style.width = '92%';
+  box.style.width = '100%';
   box.style.padding = '20px';
 
   const head = el(doc, 'div', 'hsk-exam-card-top');

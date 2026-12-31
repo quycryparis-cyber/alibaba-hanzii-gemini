@@ -3516,24 +3516,36 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       renderCurrentView();
       startExamTimer();
 
-      // Detect neural Chinese voices asynchronously without blocking exam entry
-      pickChineseNeuralVoices(800)
-        .then((voices) => {
-          if (destroyed || seq !== openSeq || state.view !== 'exam') return;
-          if (voices && voices.hasDistinctPair && voices.female && voices.male) {
-            state.voiceInfo = {
-              hasDistinctPair: true,
-              femaleName: sanitizeVoiceShortName(voices.female.name, 'Xiaoxiao'),
-              maleName: sanitizeVoiceShortName(voices.male.name, 'Yunxi'),
-            };
-          } else {
-            state.voiceInfo = { hasDistinctPair: false, femaleName: 'Xiaoxiao', maleName: 'Yunxi' };
-          }
-          syncListeningPlayerDom();
-        })
-        .catch(() => {
-          // Keep default dual-voice label
-        });
+      // When Cloudflare Edge Neural TTS proxy is configured (default online mode),
+      // HSK listening ALWAYS uses Microsoft Edge Neural Xiaoxiao (F) + Yunxi (M) — never local SAPI Kangkang.
+      const activeProxy = String(resolveExamTtsProxyUrl() || '').trim();
+      if (activeProxy) {
+        state.voiceInfo = {
+          hasDistinctPair: true,
+          femaleName: 'Xiaoxiao',
+          maleName: 'Yunxi',
+        };
+        syncListeningPlayerDom();
+      } else {
+        // Offline-only fallback: detect local Chinese voices asynchronously without blocking exam entry
+        pickChineseNeuralVoices(800)
+          .then((voices) => {
+            if (destroyed || seq !== openSeq || state.view !== 'exam') return;
+            if (voices && voices.hasDistinctPair && voices.female && voices.male) {
+              state.voiceInfo = {
+                hasDistinctPair: true,
+                femaleName: sanitizeVoiceShortName(voices.female.name, 'Xiaoxiao'),
+                maleName: sanitizeVoiceShortName(voices.male.name, 'Yunxi'),
+              };
+            } else {
+              state.voiceInfo = { hasDistinctPair: false, femaleName: 'Xiaoxiao', maleName: 'Yunxi' };
+            }
+            syncListeningPlayerDom();
+          })
+          .catch(() => {
+            // Keep default dual-voice label
+          });
+      }
     } catch {
       if (destroyed || seq !== openSeq) return;
       state.offlineError = { error: 'OFFLINE_CORPUS_NOT_CACHED', level };
