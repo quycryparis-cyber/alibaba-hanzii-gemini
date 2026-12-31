@@ -1,7 +1,7 @@
 /**
- * Tier 1 (0-Token) — HanCidian v5.0.0 Notebook Studio UI
- * 3-View-Mode Personal & HSK 3.0 / TOCFL Level Vocabulary Studio
- * Pure ES Module · 0 external dependencies · decoupled via hostAdapter (no app bootstrap dependency).
+ * Tier 1 (0-Token) — HanCidian v7.0.0 Notebook Studio UI
+ * Multi-Notebook Personal & HSK 3.0 / TOCFL Level Vocabulary Studio
+ * Pure ES Module · 0 external dependencies · decoupled via hostAdapter.
  *
  * Exports:
  *  - `NOTEBOOK_PAGE_SIZE` (24)
@@ -12,16 +12,20 @@
  *  - `getLevelNotebookWords(levelId)`
  *  - `buildSvgVisualCardDataUri(wordObj)`
  *  - `renderNotebookStudio(mountEl, hostAdapter = {})`
- *      -> `{ openNotebook(notebookId), refresh(), getActiveNotebookId(), setViewMode(mode), destroy() }`
+ *      -> `{ openNotebook(notebookId), refresh(), getActiveNotebookId(), setViewMode(mode), promptGmailSyncIfNeeded(), destroy() }`
  */
 
 import {
+  DEFAULT_NOTEBOOK,
   DEFAULT_NOTEBOOK_LABEL,
   normalizeHanziKey,
   stripPinyinTones,
 } from '../core/vocab_schema.js';
 import {
-  getOrCreateUserIdentity,
+  deleteCustomNotebook,
+  getSavedUserEmail,
+  hasConfirmedUserEmail,
+  loadCustomNotebooks,
   loadLocalVocab,
   loadSettings,
   removeWordEverywhere,
@@ -46,15 +50,23 @@ import {
   toggleHideVietnamese,
 } from '../services/display_prefs.js';
 import {
+  cancelSpeech as cancelEngineSpeech,
+} from '../services/speech_engine.js';
+import {
   fetchWebImagesForWord,
   isAllowedWebImageUrl,
 } from '../services/web_image_loader.js';
 import {
   buildVisualCard,
 } from '../services/word_studio_engine.js';
+import {
+  createGmailSyncModalController,
+  openCreateNotebookModal,
+} from './gmail_sync_modal.js';
 
 export const NOTEBOOK_PAGE_SIZE = 24;
 export const MY_NOTEBOOK_ID = 'my_notebook';
+export const CUSTOM_NOTEBOOK_PREFIX = 'custom:';
 export const VIEW_MODE_STORAGE_KEY = 'hancidian_notebook_view_mode_v5';
 
 export const HSK_NOTEBOOK_IDS = Object.freeze([
@@ -174,15 +186,38 @@ function cleanShortVi(rawVi) {
   return truncateText(s || String(rawVi).trim(), 68);
 }
 
+export function isCustomNotebookId(notebookId) {
+  const s = String(notebookId || '').trim();
+  return s.startsWith(CUSTOM_NOTEBOOK_PREFIX) && s.length > CUSTOM_NOTEBOOK_PREFIX.length;
+}
+
+export function extractCustomNotebookId(notebookId) {
+  const s = String(notebookId || '').trim();
+  return isCustomNotebookId(s) ? s.slice(CUSTOM_NOTEBOOK_PREFIX.length).trim() : '';
+}
+
+function wordBelongsToCustomNotebook(item, customId) {
+  if (!item || !customId) return false;
+  if (Array.isArray(item.notebooks) && item.notebooks.includes(customId)) return true;
+  if (item.notebook === customId) return true;
+  return false;
+}
+
 /**
  * Normalizes any notebook identifier into canonical form:
  *  - `'my_notebook'`
+ *  - `'custom:<id>'`
  *  - `'HSK 1'` .. `'HSK 6'`, `'HSK 7-9'`
  *  - `'TOCFL 1'` .. `'TOCFL 6'`
  */
 export function normalizeNotebookId(rawId) {
   const raw = String(rawId ?? '').trim();
   if (!raw) return MY_NOTEBOOK_ID;
+
+  if (raw.startsWith(CUSTOM_NOTEBOOK_PREFIX) && raw.length > CUSTOM_NOTEBOOK_PREFIX.length) {
+    const cid = raw.slice(CUSTOM_NOTEBOOK_PREFIX.length).trim();
+    if (cid) return `${CUSTOM_NOTEBOOK_PREFIX}${cid}`;
+  }
 
   const compact = raw
     .toLowerCase()
@@ -229,7 +264,7 @@ export function normalizeNotebookId(rawId) {
  */
 export function getLevelNotebookWords(levelId) {
   const canonical = normalizeNotebookId(levelId);
-  if (canonical === MY_NOTEBOOK_ID) return [];
+  if (canonical === MY_NOTEBOOK_ID || isCustomNotebookId(canonical)) return [];
 
   const isTocfl = canonical.startsWith('TOCFL ');
   const levelKey = isTocfl
@@ -333,6 +368,10 @@ function normalizePersonalEntry(raw) {
   const vi = String(raw.meaning_vi || raw.vi || dictHit?.vi || '').trim();
   const hsk = String(raw.hsk || dictHit?.hsk || '').trim();
   const note = String(raw.note || '').trim();
+  const notebook = String(raw.notebook || DEFAULT_NOTEBOOK).trim() || DEFAULT_NOTEBOOK;
+  const notebooks = Array.isArray(raw.notebooks) && raw.notebooks.length > 0
+    ? raw.notebooks.slice()
+    : [notebook];
 
   return {
     ...raw,
@@ -352,6 +391,8 @@ function normalizePersonalEntry(raw) {
     levelBadge: hsk,
     isTocfl: false,
     note,
+    notebook,
+    notebooks,
   };
 }
 
@@ -372,8 +413,13 @@ function createCnSpan(doc, simpText, tradText = '', className = '', preferTradit
   return span;
 }
 
-function getNotebookTitle(notebookId) {
+function getNotebookTitle(notebookId, customNotebooks = []) {
   if (notebookId === MY_NOTEBOOK_ID) return DEFAULT_NOTEBOOK_LABEL;
+  if (isCustomNotebookId(notebookId)) {
+    const cid = extractCustomNotebookId(notebookId);
+    const found = customNotebooks.find((nb) => nb.id === cid);
+    return found ? found.name : 'Sổ tay riêng';
+  }
   if (notebookId.startsWith('TOCFL ')) {
     const desc = TOCFL_BAND_DESCRIPTIONS[notebookId];
     return desc ? `${notebookId} · ${desc}` : notebookId;
@@ -394,11 +440,10 @@ function matchesSearchQuery(item, rawQuery, normViQuery, plainQuery) {
 }
 
 /**
- * Mounts the HanCidian v5.0.0 Notebook Studio inside `mountEl`.
+ * Mounts the HanCidian v7.0.0 Notebook Studio inside `mountEl`.
  *
  * @param {HTMLElement} mountEl
- * @param {object} [hostAdapter] - `{ getSavedVocab, openWordDetail, speakChinese, onNotebookAction, onSaveWordModal, onEditNote, onUnsaveWord, onAddWord, showToast, getDisplayPrefs, getSettings, onVocabChanged }`
- * @returns {{ openNotebook: (notebookId: string) => void, refresh: () => void, getActiveNotebookId: () => string, setViewMode: (mode: string) => void, destroy: () => void } | null}
+ * @param {object} [hostAdapter] - `{ getSavedVocab, openWordDetail, speakChinese, cancelSpeech, onNotebookAction, onSaveWordModal, onEditNote, onUnsaveWord, onAddWord, showToast, getDisplayPrefs, getSettings, onVocabChanged }`
  */
 export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   if (!mountEl || typeof mountEl.ownerDocument === 'undefined') return null;
@@ -415,6 +460,8 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   let filterDebounceTimer = null;
   let webImageAbortCtrl = null;
   let activeModalOverlay = null;
+  let visibilityObserver = null;
+  let autoPromptedGmail = false;
 
   // Autoplay state
   let autoplayActive = false;
@@ -437,6 +484,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     page: 1,
     savedList: [],
     savedMap: new Map(),
+    customNotebooks: [],
   };
 
   function getSettingsSafe() {
@@ -444,6 +492,48 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       return hostAdapter.getSettings() || loadSettings();
     }
     return loadSettings();
+  }
+
+  const gmailModalCtrl = createGmailSyncModalController({
+    doc,
+    getSettings: getSettingsSafe,
+    showToast: (msg) => hostAdapter?.showToast?.(msg),
+    onIdentityUpdated: () => {
+      if (!destroyed) refresh();
+    },
+    onVocabChanged: () => {
+      hostAdapter?.onVocabChanged?.();
+      if (!destroyed) refresh();
+    },
+  });
+
+  function promptGmailSyncIfNeeded(opts = {}) {
+    if (destroyed) return false;
+    if (hasConfirmedUserEmail() && !opts.force) return false;
+    autoPromptedGmail = true;
+    return gmailModalCtrl.ensureEmailThen(() => {}, { doc, ...opts });
+  }
+
+  // Trigger Gmail prompt automatically the FIRST time Notebook Studio becomes visible in viewport
+  if (typeof IntersectionObserver !== 'undefined') {
+    try {
+      visibilityObserver = new IntersectionObserver((entries) => {
+        if (destroyed || autoPromptedGmail) return;
+        for (const entry of entries) {
+          if (entry && entry.isIntersecting) {
+            autoPromptedGmail = true;
+            visibilityObserver?.disconnect();
+            if (!hasConfirmedUserEmail()) {
+              gmailModalCtrl.ensureEmailThen(() => {}, { doc });
+            }
+            break;
+          }
+        }
+      }, { threshold: 0.05 });
+      visibilityObserver.observe(mountEl);
+    } catch {
+      visibilityObserver = null;
+    }
   }
 
   function reloadSavedCache() {
@@ -462,20 +552,34 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     }
     state.savedList = list;
     state.savedMap = map;
+    state.customNotebooks = loadCustomNotebooks();
+
+    // If active custom notebook was deleted externally, fall back cleanly to MY_NOTEBOOK_ID
+    if (isCustomNotebookId(state.activeNotebookId)) {
+      const cid = extractCustomNotebookId(state.activeNotebookId);
+      if (!state.customNotebooks.some((nb) => nb.id === cid)) {
+        state.activeNotebookId = MY_NOTEBOOK_ID;
+      }
+    }
+  }
+
+  function isPersonalScope(notebookId = state.activeNotebookId) {
+    return notebookId === MY_NOTEBOOK_ID || isCustomNotebookId(notebookId);
   }
 
   function getActiveNotebookWords() {
     if (state.activeNotebookId === MY_NOTEBOOK_ID) {
       return state.savedList;
     }
-    const levelPool = getLevelNotebookWords(state.activeNotebookId);
-    if (state.savedMap.size === 0) return levelPool;
-    // Overlay personal saved notes without cloning large pools unnecessarily
-    return levelPool;
+    if (isCustomNotebookId(state.activeNotebookId)) {
+      const customId = extractCustomNotebookId(state.activeNotebookId);
+      return state.savedList.filter((w) => wordBelongsToCustomNotebook(w, customId));
+    }
+    return getLevelNotebookWords(state.activeNotebookId);
   }
 
   function getEffectiveItem(item) {
-    if (state.activeNotebookId === MY_NOTEBOOK_ID) {
+    if (isPersonalScope(state.activeNotebookId)) {
       return { ...item, isSaved: true };
     }
     const saved = state.savedMap.get(item.hanzi_key);
@@ -496,10 +600,11 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     if (!rawQ) return base;
     const normViQ = normalizeVi(rawQ);
     const plainQ = stripPinyinTones(rawQ).toLowerCase();
+    const isPersonal = isPersonalScope(state.activeNotebookId);
     const out = [];
     for (let i = 0; i < base.length; i += 1) {
       const item = base[i];
-      const saved = state.activeNotebookId === MY_NOTEBOOK_ID ? null : state.savedMap.get(item.hanzi_key);
+      const saved = isPersonal ? null : state.savedMap.get(item.hanzi_key);
       const effective = saved && saved.note ? { ...item, note: saved.note } : item;
       if (matchesSearchQuery(effective, rawQ, normViQ, plainQ)) {
         out.push(item);
@@ -534,8 +639,10 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       autoplayTimer = null;
     }
     try {
-      if (typeof window !== 'undefined' && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
+      if (typeof hostAdapter?.cancelSpeech === 'function') {
+        hostAdapter.cancelSpeech();
+      } else {
+        cancelEngineSpeech();
       }
     } catch {
       // ignore
@@ -565,26 +672,17 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     try {
       if (typeof hostAdapter?.speakChinese === 'function') {
         const res = hostAdapter.speakChinese(wordText);
-        if (res && typeof res.then === 'function') {
-          await res;
-          return waitCancelable(550, token);
+        const waitable = res?.promise && typeof res.promise.then === 'function'
+          ? res.promise
+          : (res && typeof res.then === 'function' ? res : null);
+        if (waitable) {
+          await waitable;
+          if (token !== autoplayToken || destroyed) return false;
+          return waitCancelable(450, token);
         }
       }
     } catch {
       // continue cleanly
-    }
-
-    // If Web SpeechSynthesis is speaking synchronously without a Promise, wait briefly for it to end
-    const hasSynth = typeof window !== 'undefined' && window.speechSynthesis;
-    if (hasSynth) {
-      const startTs = Date.now();
-      const firstWait = await waitCancelable(420, token);
-      if (!firstWait) return false;
-      while (window.speechSynthesis.speaking && Date.now() - startTs < 4200) {
-        const ok = await waitCancelable(160, token);
-        if (!ok) return false;
-      }
-      return waitCancelable(450, token);
     }
 
     const approxMs = Math.max(1200, Math.min(2600, 900 + String(wordText || '').length * 280));
@@ -720,6 +818,32 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     textarea.style.width = '100%';
     box.appendChild(textarea);
 
+    // Optional custom notebook selector if user has custom notebooks
+    let nbSelect = null;
+    if (state.customNotebooks.length > 0 && isSaveNew) {
+      const nbLabel = createEl(doc, 'label', 'muted-sm', 'Lưu kèm vào sổ tay:');
+      nbLabel.style.display = 'block';
+      nbLabel.style.marginTop = '10px';
+      nbLabel.style.marginBottom = '4px';
+      box.appendChild(nbLabel);
+
+      nbSelect = doc.createElement('select');
+      nbSelect.className = 'hsk-writing-area';
+      nbSelect.style.width = '100%';
+      nbSelect.style.minHeight = '38px';
+      const defaultOpt = doc.createElement('option');
+      defaultOpt.value = DEFAULT_NOTEBOOK;
+      defaultOpt.textContent = `⭐ ${DEFAULT_NOTEBOOK_LABEL}`;
+      nbSelect.appendChild(defaultOpt);
+      for (const nb of state.customNotebooks) {
+        const opt = doc.createElement('option');
+        opt.value = nb.id;
+        opt.textContent = `📒 ${nb.name}`;
+        nbSelect.appendChild(opt);
+      }
+      box.appendChild(nbSelect);
+    }
+
     const actions = createEl(doc, 'div', 'btn-row-tight');
     actions.style.marginTop = '12px';
     actions.style.justifyContent = 'flex-end';
@@ -734,6 +858,10 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       saveBtn.disabled = true;
       const noteVal = textarea.value.trim();
       const settings = getSettingsSafe();
+      const chosenNb = nbSelect ? nbSelect.value : DEFAULT_NOTEBOOK;
+      const notebooks = chosenNb && chosenNb !== DEFAULT_NOTEBOOK
+        ? [DEFAULT_NOTEBOOK, chosenNb]
+        : [DEFAULT_NOTEBOOK];
       try {
         if (isSaveNew || !state.savedMap.has(item.hanzi_key)) {
           await upsertWordsEverywhere(
@@ -746,12 +874,14 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
                 meaning_vi: item.vi,
                 hsk: item.hsk,
                 note: noteVal,
+                notebook: chosenNb || DEFAULT_NOTEBOOK,
+                notebooks,
               },
             ],
             { ...settings, allowEmptyNoteUpdate: true },
             'notebook_studio_save',
           );
-          hostAdapter?.showToast?.(`Đã lưu “${item.w}” vào Sổ tay của tôi.`);
+          hostAdapter?.showToast?.(`Đã lưu “${item.w}” vào Sổ tay.`);
         } else {
           await updateWordNoteEverywhere(item.w, noteVal, settings);
           hostAdapter?.showToast?.(`Đã cập nhật ghi chú cho “${item.w}”.`);
@@ -776,6 +906,9 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
 
   function openBuiltInQuickAddModal() {
     closeInlineModal();
+    const activeCustomId = extractCustomNotebookId(state.activeNotebookId);
+    const activeTitle = getNotebookTitle(state.activeNotebookId, state.customNotebooks);
+
     const overlay = createEl(doc, 'div', 'nb-note-modal-overlay topic-detail-overlay');
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-modal', 'true');
@@ -789,7 +922,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     box.style.padding = '18px';
 
     const head = createEl(doc, 'div', 'hsk-exam-card-top');
-    head.appendChild(createEl(doc, 'h3', '', '+ Thêm từ mới vào Sổ tay của tôi'));
+    head.appendChild(createEl(doc, 'h3', '', `+ Thêm từ mới vào ${activeTitle}`));
     const xBtn = createEl(doc, 'button', 'btn btn-surface-sm', '✕');
     xBtn.type = 'button';
     xBtn.addEventListener('click', closeInlineModal);
@@ -845,6 +978,9 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       }
       addBtn.disabled = true;
       const hit = getIndexEntrySync(hanzi);
+      const targetNotebooks = activeCustomId
+        ? [DEFAULT_NOTEBOOK, activeCustomId]
+        : [DEFAULT_NOTEBOOK];
       await upsertWordsEverywhere(
         [
           {
@@ -854,13 +990,15 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
             meaning_vi: inVi.value.trim() || hit?.vi || '',
             hsk: hit?.hsk || '',
             note: inNote.value.trim(),
+            notebook: activeCustomId || DEFAULT_NOTEBOOK,
+            notebooks: targetNotebooks,
           },
         ],
         { ...getSettingsSafe(), allowEmptyNoteUpdate: true },
         'notebook_studio_add',
       );
       closeInlineModal();
-      hostAdapter?.showToast?.(`Đã thêm “${hanzi}” vào Sổ tay của tôi.`);
+      hostAdapter?.showToast?.(`Đã thêm “${hanzi}” vào ${activeTitle}.`);
       hostAdapter?.onVocabChanged?.();
       refresh();
     });
@@ -872,6 +1010,83 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     (doc.body || mountEl).appendChild(overlay);
     activeModalOverlay = overlay;
     inHanzi.focus?.();
+  }
+
+  function openConfirmDeleteNotebookModal(customNb) {
+    if (!customNb) return;
+    closeInlineModal();
+    const overlay = createEl(doc, 'div', 'nb-note-modal-overlay topic-detail-overlay');
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.addEventListener('click', (ev) => {
+      if (ev.target === overlay) closeInlineModal();
+    });
+
+    const box = createEl(doc, 'div', 'nb-note-modal card');
+    box.style.maxWidth = '420px';
+    box.style.width = '92%';
+    box.style.padding = '18px';
+
+    box.appendChild(createEl(doc, 'h3', '', `🗑️ Xóa sổ tay “${customNb.name}”?`));
+    const desc = createEl(
+      doc,
+      'p',
+      'muted-sm',
+      'Thao tác này chỉ gỡ nhãn sổ tay này. Các từ đã lưu trong Sổ tay của tôi vẫn được giữ nguyên an toàn.',
+    );
+    desc.style.margin = '10px 0 14px 0';
+    box.appendChild(desc);
+
+    const actions = createEl(doc, 'div', 'btn-row-tight');
+    actions.style.justifyContent = 'flex-end';
+    const cancelBtn = createEl(doc, 'button', 'btn btn-surface-sm', 'Hủy');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', closeInlineModal);
+
+    const delBtn = createEl(doc, 'button', 'btn btn-coral-sm', '🗑️ Xóa sổ tay');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', () => {
+      deleteCustomNotebook(customNb.id);
+      closeInlineModal();
+      state.activeNotebookId = MY_NOTEBOOK_ID;
+      state.page = 1;
+      hostAdapter?.showToast?.(`Đã xóa sổ tay “${customNb.name}”.`);
+      hostAdapter?.onVocabChanged?.();
+      refresh();
+    });
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(delBtn);
+    box.appendChild(actions);
+    overlay.appendChild(box);
+    (doc.body || mountEl).appendChild(overlay);
+    activeModalOverlay = overlay;
+  }
+
+  function handleCreateNotebookClick() {
+    const launchCreate = () => {
+      openCreateNotebookModal(
+        (createdNb) => {
+          if (createdNb?.id) {
+            state.activeNotebookId = `${CUSTOM_NOTEBOOK_PREFIX}${createdNb.id}`;
+            state.page = 1;
+            state.query = '';
+          }
+          hostAdapter?.onVocabChanged?.();
+          refresh();
+        },
+        {
+          doc,
+          showToast: (msg) => hostAdapter?.showToast?.(msg),
+        },
+      );
+    };
+
+    if (!hasConfirmedUserEmail()) {
+      gmailModalCtrl.ensureEmailThen(() => launchCreate(), { doc });
+      return;
+    }
+    launchCreate();
   }
 
   async function handleSaveWord(item) {
@@ -895,6 +1110,23 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   }
 
   async function handleUnsaveWord(item) {
+    const activeCustomId = extractCustomNotebookId(state.activeNotebookId);
+    if (activeCustomId) {
+      const res = await removeWordEverywhere(item.w, {
+        ...getSettingsSafe(),
+        notebookId: activeCustomId,
+      });
+      if (res?.removed) {
+        const msg = res.removedFromNotebookOnly
+          ? `Đã gỡ “${item.w}” khỏi sổ tay này (vẫn giữ trong Sổ tay của tôi).`
+          : `Đã hủy lưu “${item.w}” khỏi Sổ tay.`;
+        hostAdapter?.showToast?.(msg);
+        hostAdapter?.onVocabChanged?.();
+        refresh();
+      }
+      return;
+    }
+
     if (typeof hostAdapter?.onUnsaveWord === 'function') {
       const res = hostAdapter.onUnsaveWord(item.w, item);
       if (res && typeof res.then === 'function') {
@@ -912,6 +1144,10 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   }
 
   function handleAddWord() {
+    if (isCustomNotebookId(state.activeNotebookId)) {
+      openBuiltInQuickAddModal();
+      return;
+    }
     if (typeof hostAdapter?.onAddWord === 'function') {
       hostAdapter.onAddWord();
       return;
@@ -926,16 +1162,16 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       hostAdapter?.showToast?.('Sổ tay hiện chưa có từ nào để ôn luyện.');
       return;
     }
-    const title = getNotebookTitle(state.activeNotebookId);
+    const title = getNotebookTitle(state.activeNotebookId, state.customNotebooks);
     if (typeof hostAdapter?.onNotebookAction === 'function') {
-      hostAdapter.onNotebookAction(actionId, effectiveList, title);
+      hostAdapter.onNotebookAction(actionId, effectiveList, title, state.activeNotebookId);
     } else {
       hostAdapter?.showToast?.(`Đã chọn ${actionId} (${effectiveList.length} từ · ${title}).`);
     }
   }
 
   /**
-   * Lazy-loads a verified Wikimedia photo onto an Image-view `<img>` while keeping
+   * Lazy-loads a verified real photo onto an Image-view `<img>` while keeping
    * the 0ms SVG data URI immediately visible and safe on error / offline.
    */
   function scheduleWebImageUpgrade(imgEl, item, fallbackUri, signal) {
@@ -945,19 +1181,28 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
 
     fetchWebImagesForWord(
       { w: item.w, tr: item.tr, py: item.py, vi: item.vi, hsk: item.hsk },
-      { signal, limit: 1 },
+      { signal, maxImages: 1 },
     )
       .then((res) => {
         if (destroyed || signal?.aborted) return;
         const first = Array.isArray(res?.images) ? res.images[0] : null;
-        const candidateUrl = first?.thumbUrl || first?.url || '';
-        if (!candidateUrl || !isAllowedWebImageUrl(candidateUrl)) return;
+        const primaryUrl = first?.thumb_url || first?.proxy_url || first?.url || '';
+        const proxyUrl = first?.proxy_url && first.proxy_url !== primaryUrl ? first.proxy_url : '';
+        if (!primaryUrl || !isAllowedWebImageUrl(primaryUrl)) return;
 
+        imgEl.referrerPolicy = 'no-referrer';
+        let triedProxy = primaryUrl === proxyUrl;
         imgEl.onerror = () => {
+          if (!triedProxy && proxyUrl && isAllowedWebImageUrl(proxyUrl)) {
+            triedProxy = true;
+            imgEl.src = proxyUrl;
+            return;
+          }
           imgEl.onerror = null;
+          imgEl.classList.remove('nb-card-img-real');
           imgEl.src = fallbackUri;
         };
-        imgEl.src = candidateUrl;
+        imgEl.src = primaryUrl;
         imgEl.classList.add('nb-card-img-real');
       })
       .catch(() => {
@@ -980,6 +1225,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     img.alt = `${item.w}${item.vi ? ` - ${cleanShortVi(item.vi)}` : ''}`;
     img.loading = 'lazy';
     img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
     img.src = fallbackUri;
     imgBox.appendChild(img);
 
@@ -1013,6 +1259,9 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     if (item.py) {
       const pyLine = createEl(doc, 'div', 'nb-card-py');
       appendStructuredText(doc, pyLine, `{{py:${item.py}}}`);
+      if (item.hv) {
+        pyLine.appendChild(createEl(doc, 'span', 'nb-card-hv vp-sinovi muted-sm', ` [${item.hv}]`));
+      }
       body.appendChild(pyLine);
     }
 
@@ -1031,7 +1280,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   }
 
   function buildGridCard(item, seqNum) {
-    const isPersonal = state.activeNotebookId === MY_NOTEBOOK_ID;
+    const isPersonal = isPersonalScope(state.activeNotebookId);
     const card = createEl(doc, 'article', 'nb-card nb-card-grid');
     card.dataset.word = item.w;
     if (activeSpeakingKey === item.hanzi_key) card.classList.add('is-speaking');
@@ -1062,9 +1311,10 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     topRow.appendChild(spkBtn);
     card.appendChild(topRow);
 
-    if (item.py) {
+    if (item.py || item.hv) {
       const pyRow = createEl(doc, 'div', 'nb-card-py');
-      appendStructuredText(doc, pyRow, `{{py:${item.py}}}`);
+      if (item.py) appendStructuredText(doc, pyRow, `{{py:${item.py}}}`);
+      if (item.hv) pyRow.appendChild(createEl(doc, 'span', 'nb-card-hv vp-sinovi muted-sm', ` [${item.hv}]`));
       card.appendChild(pyRow);
     }
 
@@ -1087,7 +1337,9 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     if (isPersonal) {
       const delBtn = createEl(doc, 'button', 'btn btn-surface-sm nb-unsave-btn', '🗑️');
       delBtn.type = 'button';
-      delBtn.title = `Hủy lưu ${item.w}`;
+      delBtn.title = isCustomNotebookId(state.activeNotebookId)
+        ? `Gỡ ${item.w} khỏi sổ tay này`
+        : `Hủy lưu ${item.w}`;
       delBtn.setAttribute('aria-label', `Hủy lưu ${item.w}`);
       delBtn.addEventListener('click', () => handleUnsaveWord(item));
       foot.appendChild(delBtn);
@@ -1109,7 +1361,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   }
 
   function buildListCard(item, seqNum) {
-    const isPersonal = state.activeNotebookId === MY_NOTEBOOK_ID;
+    const isPersonal = isPersonalScope(state.activeNotebookId);
     const card = createEl(doc, 'article', 'nb-card nb-card-list');
     card.dataset.word = item.w;
     if (activeSpeakingKey === item.hanzi_key) card.classList.add('is-speaking');
@@ -1163,7 +1415,12 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     actionsCol.appendChild(noteBtn);
 
     if (isPersonal) {
-      const unsaveBtn = createEl(doc, 'button', 'btn btn-surface-sm nb-unsave-btn', '🗑️ Hủy lưu');
+      const unsaveBtn = createEl(
+        doc,
+        'button',
+        'btn btn-surface-sm nb-unsave-btn',
+        isCustomNotebookId(state.activeNotebookId) ? '🗑️ Gỡ từ' : '🗑️ Hủy lưu',
+      );
       unsaveBtn.type = 'button';
       unsaveBtn.addEventListener('click', () => handleUnsaveWord(item));
       actionsCol.appendChild(unsaveBtn);
@@ -1211,13 +1468,14 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     unbindPeek = bindClickToPeek(root);
 
     // -------------------------------------------------------------------------
-    // 1. Notebook Switcher (.nb-switcher)
+    // 1. Notebook Switcher (.nb-switcher) — Personal + Custom + "+ Tạo sổ tay" at TOP
     // -------------------------------------------------------------------------
     const switcher = createEl(doc, 'div', 'nb-switcher');
     switcher.setAttribute('role', 'tablist');
     switcher.setAttribute('aria-label', 'Chọn sổ tay từ vựng');
 
-    const myGroup = createEl(doc, 'div', 'nb-switcher-group');
+    const myGroup = createEl(doc, 'div', 'nb-switcher-group nb-switcher-personal');
+
     const myBtn = createEl(
       doc,
       'button',
@@ -1230,6 +1488,33 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     myBtn.setAttribute('aria-selected', state.activeNotebookId === MY_NOTEBOOK_ID ? 'true' : 'false');
     myBtn.addEventListener('click', () => openNotebook(MY_NOTEBOOK_ID));
     myGroup.appendChild(myBtn);
+
+    // Render all user-created custom notebooks right alongside Sổ tay của tôi
+    for (const nb of state.customNotebooks) {
+      const fullId = `${CUSTOM_NOTEBOOK_PREFIX}${nb.id}`;
+      const active = state.activeNotebookId === fullId;
+      const nbCount = state.savedList.filter((w) => wordBelongsToCustomNotebook(w, nb.id)).length;
+      const cBtn = createEl(
+        doc,
+        'button',
+        `nb-tab-btn nb-tab-custom hc-hsk-pill${active ? ' active' : ''}`,
+        `📒 ${nb.name} (${nbCount})`,
+      );
+      cBtn.type = 'button';
+      cBtn.dataset.notebookId = fullId;
+      cBtn.setAttribute('role', 'tab');
+      cBtn.setAttribute('aria-selected', active ? 'true' : 'false');
+      cBtn.addEventListener('click', () => openNotebook(fullId));
+      myGroup.appendChild(cBtn);
+    }
+
+    // Prominent "+ Tạo sổ tay" CTA right at the top (above HSK/TOCFL level notebooks)
+    const createNbBtn = createEl(doc, 'button', 'btn btn-coral-sm nb-create-notebook-btn', '+ Tạo sổ tay');
+    createNbBtn.type = 'button';
+    createNbBtn.title = 'Tạo sổ tay từ vựng riêng theo chủ đề của bạn';
+    createNbBtn.addEventListener('click', handleCreateNotebookClick);
+    myGroup.appendChild(createNbBtn);
+
     switcher.appendChild(myGroup);
 
     const hskGroup = createEl(doc, 'div', 'nb-switcher-group');
@@ -1262,22 +1547,28 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     root.appendChild(switcher);
 
     // -------------------------------------------------------------------------
-    // 2. Notebook Header (.nb-header)
+    // 2. Notebook Header (.nb-header) — Clean neutral cloud badge (0 internal storage jargon)
     // -------------------------------------------------------------------------
     const allWords = getActiveNotebookWords();
-    const identity = getOrCreateUserIdentity();
-    const isPersonal = state.activeNotebookId === MY_NOTEBOOK_ID;
+    const isPersonal = isPersonalScope(state.activeNotebookId);
+    const activeCustomId = extractCustomNotebookId(state.activeNotebookId);
+    const activeCustomNb = activeCustomId
+      ? state.customNotebooks.find((nb) => nb.id === activeCustomId) || null
+      : null;
+    const savedEmail = getSavedUserEmail();
+    const confirmedEmail = hasConfirmedUserEmail();
 
     const header = createEl(doc, 'div', 'nb-header card');
     const headerMain = createEl(doc, 'div', 'nb-header-main');
 
     const titleLine = createEl(doc, 'div', 'nb-title-row');
+    const titlePrefix = activeCustomNb ? '📒 ' : (isPersonal ? '⭐ ' : '📚 ');
     titleLine.appendChild(
       createEl(
         doc,
         'h2',
         'nb-title',
-        `${isPersonal ? '⭐ ' : '📚 '}${getNotebookTitle(state.activeNotebookId)}`,
+        `${titlePrefix}${getNotebookTitle(state.activeNotebookId, state.customNotebooks)}`,
       ),
     );
     const countBadge = createEl(
@@ -1290,17 +1581,22 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     headerMain.appendChild(titleLine);
 
     const metaRow = createEl(doc, 'div', 'nb-header-meta');
-    const sheetBadge = createEl(
+    const cloudBadge = createEl(
       doc,
-      'span',
-      'nb-sheet-badge hc-ex-badge',
-      `Sheet tab: ${identity.sheetTabName}`,
+      'button',
+      'nb-cloud-badge hc-ex-badge',
+      confirmedEmail && savedEmail ? `☁️ ${savedEmail}` : '☁️ Đồng bộ đám mây',
     );
-    sheetBadge.title = `Tab Google Sheet riêng cho thiết bị / tài khoản (${identity.userId})`;
-    metaRow.appendChild(sheetBadge);
-    if (identity.accountName) {
-      metaRow.appendChild(createEl(doc, 'span', 'muted-sm', `👤 ${identity.accountName}`));
-    }
+    cloudBadge.type = 'button';
+    cloudBadge.style.cursor = 'pointer';
+    cloudBadge.style.border = 'none';
+    cloudBadge.title = confirmedEmail && savedEmail
+      ? 'Tài khoản đồng bộ đám mây — bấm để xem mã đồng bộ hoặc đổi Gmail'
+      : 'Nhập Gmail để đồng bộ sổ tay đám mây trên mọi thiết bị';
+    cloudBadge.addEventListener('click', () => {
+      gmailModalCtrl.open({ force: true, doc });
+    });
+    metaRow.appendChild(cloudBadge);
     headerMain.appendChild(metaRow);
     header.appendChild(headerMain);
 
@@ -1345,6 +1641,14 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       addBtn.type = 'button';
       addBtn.addEventListener('click', handleAddWord);
       headerActions.appendChild(addBtn);
+    }
+
+    if (activeCustomNb) {
+      const delNbBtn = createEl(doc, 'button', 'btn btn-surface-sm nb-delete-notebook-btn', '🗑️ Xóa sổ');
+      delNbBtn.type = 'button';
+      delNbBtn.title = `Xóa sổ tay “${activeCustomNb.name}”`;
+      delNbBtn.addEventListener('click', () => openConfirmDeleteNotebookModal(activeCustomNb));
+      headerActions.appendChild(delNbBtn);
     }
 
     header.appendChild(headerActions);
@@ -1461,6 +1765,20 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
             renderItemsAndBottomBar();
           });
           empty.appendChild(clearBtn);
+        } else if (activeCustomNb) {
+          empty.appendChild(createEl(doc, 'h3', '', `📒 Sổ tay “${activeCustomNb.name}” đang trống`));
+          empty.appendChild(
+            createEl(
+              doc,
+              'p',
+              'muted-sm',
+              'Bấm “+ Thêm từ” để thêm từ vựng mới trực tiếp vào sổ tay này.',
+            ),
+          );
+          const addNow = createEl(doc, 'button', 'btn btn-coral-sm', '+ Thêm từ đầu tiên');
+          addNow.type = 'button';
+          addNow.addEventListener('click', handleAddWord);
+          empty.appendChild(addNow);
         } else if (isPersonal) {
           empty.appendChild(createEl(doc, 'h3', '', '⭐ Sổ tay của tôi đang trống'));
           empty.appendChild(
@@ -1468,7 +1786,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
               doc,
               'p',
               'muted-sm',
-              'Bấm “+ Thêm từ” hoặc mở bất kỳ sổ HSK 1..7-9 / TOCFL 1..6 bên trên và bấm “🔖 Lưu” để gom từ cần nhớ kèm ghi chú cá nhân.',
+              'Bấm “+ Thêm từ”, “+ Tạo sổ tay” hoặc mở bất kỳ sổ HSK 1..7-9 / TOCFL 1..6 bên trên và bấm “🔖 Lưu” để gom từ cần nhớ kèm ghi chú cá nhân.',
             ),
           );
           const addNow = createEl(doc, 'button', 'btn btn-coral-sm', '+ Thêm từ đầu tiên');
@@ -1595,6 +1913,15 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     stopAutoplay();
     cancelPendingWebImages();
     closeInlineModal();
+    gmailModalCtrl.destroy();
+    if (visibilityObserver) {
+      try {
+        visibilityObserver.disconnect();
+      } catch {
+        // ignore
+      }
+      visibilityObserver = null;
+    }
     if (filterDebounceTimer !== null) {
       clearTimeout(filterDebounceTimer);
       filterDebounceTimer = null;
@@ -1626,6 +1953,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     refresh,
     getActiveNotebookId,
     setViewMode,
+    promptGmailSyncIfNeeded,
     destroy,
   };
 

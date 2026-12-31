@@ -17,7 +17,13 @@ import {
   STARTER_ALIBABA_WORDS,
   appendStudyLog,
   buildUserSheetTabName,
+  createCustomNotebook,
+  deleteCustomNotebook,
+  flushPendingSyncQueue,
   getOrCreateUserIdentity,
+  getSavedUserEmail,
+  hasConfirmedUserEmail,
+  loadCustomNotebooks,
   loadLastExercises,
   loadLocalVocab,
   loadSettings,
@@ -29,6 +35,7 @@ import {
   saveLastExercises,
   saveLocalVocab,
   saveSettings,
+  saveUserEmailIdentity,
   saveUserIdentity,
   updateWordNoteEverywhere,
   upsertWordsEverywhere,
@@ -39,10 +46,14 @@ import {
   generateStudyExercises,
 } from './services/gemini_client.js';
 import {
+  cancelSpeech,
+  fetchSharedTtsArrayBuffer,
   getVoicePrefs,
+  resolveEffectiveTtsProxyUrl,
   setVoicePrefs,
   speakChinese,
   startChineseListening,
+  unlockMobileAudio,
 } from './services/speech_engine.js';
 import {
   autoTranslateText,
@@ -100,6 +111,8 @@ import {
   setHideExercisePinyin,
   subscribeDisplayPrefs,
   toggleHideExercisePinyin,
+  toggleHidePinyin,
+  toggleHideSinoVi,
   toggleHideVietnamese,
 } from './services/display_prefs.js';
 import {
@@ -130,6 +143,16 @@ import {
   normalizeNotebookId,
   renderNotebookStudio,
 } from './ui/notebook_studio_ui.js';
+import {
+  renderSynonymsAndAntonyms,
+} from './ui/syn_ant_ui.js';
+import {
+  createPronunciationStudioController,
+} from './ui/pronunciation_studio_ui.js';
+import {
+  createGmailSyncModalController,
+  openCreateNotebookModal,
+} from './ui/gmail_sync_modal.js';
 import {
   attachVanPhongAuditBadge,
   renderVanPhongWidget,
@@ -279,7 +302,7 @@ const state = {
   saveNoteModalWord: null,
   trafficWorkerUrl: loadTrafficWorkerUrl(),
 
-  // v5.0.0 UI Controllers & Adapter
+  // v5.0.0 - v7.0.0 UI Controllers & Adapter
   uiHostAdapter: null,
   displayToolbarCtrl: null,
   visualCardCtrl: null,
@@ -289,6 +312,9 @@ const state = {
   studyTopics1600Ctrl: null,
   notebookStudioCtrl: null,
   trafficGuardCtrl: null,
+  studyPronounceStudio: null,
+  modalPronounceStudio: null,
+  gmailSyncModal: null,
   unsubExercisePinyinPrefs: null,
 };
 
@@ -340,8 +366,9 @@ function appendAppStructuredText(
 
 function syncExercisePinyinScopes(prefs) {
   const active = prefs || getDisplayPrefs();
-  const hideEx = Boolean(active.hideExercisePinyin);
+  const hidePyGlobal = Boolean(active.hidePinyin || active.hideExercisePinyin);
   const hideVi = Boolean(active.hideVietnamese);
+  const hideSv = Boolean(active.hideSinoVi);
   const hwForcePinyin = Boolean(state.homeworkPack?.force_show_pinyin);
 
   ['hwWorkspace', 'detailInlinePracticeBanner', 'exerciseWorkspace'].forEach((id) => {
@@ -350,9 +377,9 @@ function syncExercisePinyinScopes(prefs) {
     if (id === 'hwWorkspace') {
       el.classList.toggle('vp-pinyin-no-hide', hwForcePinyin);
       el.dataset.forceShowPinyin = hwForcePinyin ? '1' : '0';
-      el.classList.toggle('exercise-hide-pinyin', hwForcePinyin ? false : hideEx);
+      el.classList.toggle('exercise-hide-pinyin', hwForcePinyin ? false : hidePyGlobal);
     } else {
-      el.classList.toggle('exercise-hide-pinyin', hideEx);
+      el.classList.toggle('exercise-hide-pinyin', hidePyGlobal);
     }
   });
 
@@ -364,17 +391,17 @@ function syncExercisePinyinScopes(prefs) {
       pyBtnHw.textContent = '📌 Pinyin luôn bật (HSK 1–2)';
       pyBtnHw.title = 'HSK 1–2 luôn hiển thị Pinyin hỗ trợ đọc thanh điệu';
     } else {
-      pyBtnHw.classList.toggle('active', hideEx);
-      pyBtnHw.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
-      pyBtnHw.textContent = hideEx ? '👁 Hiện Pinyin bài tập' : '👁 Ẩn Pinyin bài tập';
+      pyBtnHw.classList.toggle('active', hidePyGlobal);
+      pyBtnHw.setAttribute('aria-pressed', hidePyGlobal ? 'true' : 'false');
+      pyBtnHw.textContent = hidePyGlobal ? '👁 Hiện Pinyin bài tập' : '👁 Ẩn Pinyin bài tập';
       pyBtnHw.title = 'Ẩn hoặc hiện Pinyin trong khung bài tập';
     }
   }
   const pyBtnSkills = $('btnSkills4TogglePinyin');
   if (pyBtnSkills) {
-    pyBtnSkills.classList.toggle('active', hideEx);
-    pyBtnSkills.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
-    pyBtnSkills.textContent = hideEx ? '👁 Hiện Pinyin' : '👁 Ẩn Pinyin';
+    pyBtnSkills.classList.toggle('active', hidePyGlobal);
+    pyBtnSkills.setAttribute('aria-pressed', hidePyGlobal ? 'true' : 'false');
+    pyBtnSkills.textContent = hidePyGlobal ? '👁 Hiện Pinyin' : '👁 Ẩn Pinyin';
   }
 
   ['btnHwToggleVi', 'btnSkills4ToggleVi'].forEach((id) => {
@@ -383,6 +410,14 @@ function syncExercisePinyinScopes(prefs) {
     btn.classList.toggle('active', hideVi);
     btn.setAttribute('aria-pressed', hideVi ? 'true' : 'false');
     btn.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
+  });
+
+  ['btnHwToggleSinoVi', 'btnSkills4ToggleSinoVi'].forEach((id) => {
+    const btn = $(id);
+    if (!btn) return;
+    btn.classList.toggle('active', hideSv);
+    btn.setAttribute('aria-pressed', hideSv ? 'true' : 'false');
+    btn.textContent = hideSv ? '👁 Hiện Hán Việt' : '👁 Ẩn Hán Việt';
   });
 }
 
@@ -433,6 +468,12 @@ function createUiHostAdapter() {
   return {
     speakChinese(text, rate = 0.9) {
       return speakChinese(text, rate);
+    },
+    cancelSpeech() {
+      return cancelSpeech();
+    },
+    getTtsProxyUrl() {
+      return resolveEffectiveTtsProxyUrl(state.trafficWorkerUrl);
     },
     openWordDetail(hanzi, opts = {}) {
       const requestedTab = opts?.initialSubtab || opts?.subtab || 'vocab';
@@ -778,6 +819,80 @@ function refreshHeaderAndStats() {
   }
 
   renderHwWordPicker();
+  renderHomeNotebooksStrip();
+  state.studyPronounceStudio?.refreshNotebookWords?.();
+  state.modalPronounceStudio?.refreshNotebookWords?.();
+}
+
+function getAllActiveVocabWords() {
+  return state.vocab.filter((w) => w && w.status !== 'archived');
+}
+
+function countWordsInCustomNotebook(nbId) {
+  const target = String(nbId || '').trim();
+  if (!target) return 0;
+  return getAllActiveVocabWords().filter((w) => {
+    const nbs = Array.isArray(w.notebooks) && w.notebooks.length > 0 ? w.notebooks : [w.notebook || DEFAULT_NOTEBOOK];
+    return nbs.includes(target) || w.notebook === target;
+  }).length;
+}
+
+function renderHomeNotebooksStrip() {
+  const row = $('homeNotebooksRow');
+  if (!row) return;
+  row.textContent = '';
+
+  const myWordsCount = activeNotebookWords().length;
+  const customNotebooks = loadCustomNotebooks();
+
+  const makeChip = (label, count, nbTargetId, isPrimary = false) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `nb-custom-chip${isPrimary ? ' active' : ''}`;
+    btn.dataset.homeNb = nbTargetId;
+
+    const lblSpan = document.createElement('span');
+    lblSpan.textContent = label;
+    const cntSpan = document.createElement('span');
+    cntSpan.className = 'nb-custom-chip-count';
+    cntSpan.textContent = String(count);
+
+    btn.appendChild(lblSpan);
+    btn.appendChild(cntSpan);
+    btn.addEventListener('click', () => {
+      switchTab('notebook');
+      state.notebookStudioCtrl?.openNotebook(nbTargetId);
+    });
+    return btn;
+  };
+
+  row.appendChild(makeChip('⭐ Sổ tay của tôi', myWordsCount, 'my_notebook', true));
+
+  customNotebooks.forEach((nb) => {
+    const cnt = countWordsInCustomNotebook(nb.id);
+    row.appendChild(makeChip(`📒 ${nb.name}`, cnt, `custom:${nb.id}`, false));
+  });
+}
+
+function openHomeCreateNotebookFlow() {
+  const launch = () => {
+    openCreateNotebookModal(
+      (notebook) => {
+        renderHomeNotebooksStrip();
+        refreshNotebookStudioSafe();
+        if (notebook?.id) {
+          switchTab('notebook');
+          state.notebookStudioCtrl?.openNotebook(`custom:${notebook.id}`);
+        }
+      },
+      { showToast },
+    );
+  };
+  if (state.gmailSyncModal && !hasConfirmedUserEmail()) {
+    state.gmailSyncModal.ensureEmailThen(() => launch());
+  } else {
+    launch();
+  }
 }
 
 function renderHomeWordShowcase() {
@@ -859,7 +974,7 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
     const header = document.createElement('div');
     header.className = 'wo-prompt-row';
     header.innerHTML = `
-      <div class="wo-meaning">Bài ${idx + 1}: ${escapeHtml(puzzle.meaning_vi || 'Sắp xếp thành câu tiếng Trung hoàn chỉnh')}</div>
+      <div class="wo-meaning vp-vi">Bài ${idx + 1}: ${escapeHtml(puzzle.meaning_vi || 'Sắp xếp thành câu tiếng Trung hoàn chỉnh')}</div>
       ${puzzle.target_hanzi ? `<span class="pill pill-coral">Từ khóa: ${renderCnHtml(puzzle.target_hanzi)}</span>` : ''}
     `;
 
@@ -1002,7 +1117,7 @@ function switchHomeworkSubpane(paneKey = 'hsk600') {
   }
 }
 
-function switchStudySubpane(paneKey = 'topics1600') {
+function switchStudySubpane(paneKey = 'topics1600', opts = {}) {
   const valid = paneKey === 'skills4' ? 'skills4' : 'topics1600';
   state.activeStudySubpane = valid;
   document.querySelectorAll('#studyStudioSubnav .hc-subnav-btn').forEach((btn) => {
@@ -1012,13 +1127,23 @@ function switchStudySubpane(paneKey = 'topics1600') {
   });
   $('studyPaneTopics1600')?.classList.toggle('hidden', valid !== 'topics1600');
   $('studyPaneSkills4')?.classList.toggle('hidden', valid !== 'skills4');
-  if (valid === 'skills4' && $('skill-writing')?.classList.contains('active')) {
-    mountCurrentWritingChar();
+  if (valid === 'skills4') {
+    if (!opts.skipPersonalReset) {
+      ensurePersonalNotebookExercises();
+    }
+    if ($('skill-writing')?.classList.contains('active')) {
+      mountCurrentWritingChar();
+    }
+  } else {
+    state.studyPronounceStudio?.stop?.();
   }
 }
 
-function switchTab(tabName) {
+function switchTab(tabName, opts = {}) {
   stopAutoplay();
+  if (tabName !== 'study') {
+    state.studyPronounceStudio?.stop?.();
+  }
   state.activeTab = tabName;
   document.querySelectorAll('.tab-panel').forEach((p) => {
     p.classList.toggle('active', p.id === `tab-${tabName}`);
@@ -1030,13 +1155,20 @@ function switchTab(tabName) {
     refreshNotebookStudioSafe();
     renderVocabList();
     refreshHeaderAndStats();
+    if (!hasConfirmedUserEmail() && state.gmailSyncModal) {
+      state.gmailSyncModal.ensureEmailThen(() => {});
+    }
   }
   if (tabName === 'study') {
     renderStreakUI();
     refreshHeaderAndStats();
+    if (!opts.skipPersonalReset && state.activeStudySubpane === 'skills4') {
+      ensurePersonalNotebookExercises();
+    }
   }
   if (tabName === 'dict') {
     renderStreakUI();
+    renderHomeNotebooksStrip();
   }
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -1059,9 +1191,12 @@ function closeModal(modalId) {
   const el = $(modalId);
   if (!el) return;
   el.classList.add('hidden');
-  if (modalId === 'pronounceModal' && state.pronMic) {
-    try { state.pronMic.stop(); } catch { /* ignore */ }
-    state.pronMic = null;
+  if (modalId === 'pronounceModal') {
+    state.modalPronounceStudio?.stop?.();
+    if (state.pronMic) {
+      try { state.pronMic.stop(); } catch { /* ignore */ }
+      state.pronMic = null;
+    }
   }
   const anyOpen = document.querySelector('.modal-backdrop:not(.hidden)');
   if (!anyOpen) document.body.style.overflow = '';
@@ -1247,7 +1382,6 @@ function openSaveWordNoteModal(wordObj) {
   const resolvedTrad = String(w.tr || w.traditional || existing?.traditional || '').trim() || toTraditional(rawWord);
   const py = w.py || w.pinyin || (Array.isArray(w.pys) ? w.pys[0] : '') || existing?.pinyin || '';
   const vi = cleanDictGlossNatural(w.vi || w.meaning_vi || w.pos_defs?.[0]?.items?.[0]?.vi || existing?.meaning_vi || '');
-  const identity = getOrCreateUserIdentity();
 
   state.saveNoteModalWord = {
     ...w,
@@ -1265,10 +1399,47 @@ function openSaveWordNoteModal(wordObj) {
   }
   if ($('saveWordNoteHanzi')) setCnElement($('saveWordNoteHanzi'), rawWord, resolvedTrad);
   if ($('saveWordNotePinyin')) $('saveWordNotePinyin').textContent = py;
-  if ($('saveWordNoteMeaning')) $('saveWordNoteMeaning').textContent = vi || '(Từ vựng tiếng Trung)';
-  if ($('saveWordNoteSheetBadge')) {
-    $('saveWordNoteSheetBadge').textContent = `Sheet tab: ${identity.sheetTabName}`;
+  if ($('saveWordNoteMeaning')) {
+    $('saveWordNoteMeaning').classList.add('vp-vi');
+    $('saveWordNoteMeaning').textContent = vi || '(Từ vựng tiếng Trung)';
   }
+  if ($('saveWordNoteSheetBadge')) {
+    const savedEmail = getSavedUserEmail();
+    $('saveWordNoteSheetBadge').textContent = savedEmail ? `☁️ Đồng bộ tự động` : '☁️ Đồng bộ tự động';
+  }
+
+  // Populate notebook selector (`Sổ tay của tôi` + all custom notebooks)
+  const nbSelect = $('saveWordNoteNotebookSelect');
+  if (nbSelect) {
+    nbSelect.textContent = '';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = DEFAULT_NOTEBOOK;
+    defaultOpt.textContent = `⭐ ${DEFAULT_NOTEBOOK_LABEL}`;
+    nbSelect.appendChild(defaultOpt);
+
+    const customNotebooks = loadCustomNotebooks();
+    customNotebooks.forEach((nb) => {
+      const opt = document.createElement('option');
+      opt.value = nb.id;
+      opt.textContent = `📒 ${nb.name}`;
+      nbSelect.appendChild(opt);
+    });
+
+    const activeNb = state.notebookStudioCtrl?.getActiveNotebookId?.() || 'my_notebook';
+    if (activeNb.startsWith('custom:')) {
+      const cid = activeNb.slice('custom:'.length);
+      if (customNotebooks.some((nb) => nb.id === cid)) {
+        nbSelect.value = cid;
+      }
+    } else if (existing?.notebooks?.length > 0 && existing.notebooks[0] && existing.notebooks[0] !== DEFAULT_NOTEBOOK) {
+      if (customNotebooks.some((nb) => nb.id === existing.notebooks[0])) {
+        nbSelect.value = existing.notebooks[0];
+      }
+    } else {
+      nbSelect.value = DEFAULT_NOTEBOOK;
+    }
+  }
+
   if ($('saveWordNoteInput')) {
     $('saveWordNoteInput').value = existing?.note ?? w.note ?? '';
   }
@@ -1284,11 +1455,23 @@ function openSaveWordNoteModal(wordObj) {
 async function bookmarkWordToAlibaba(wordObj, noteVal = '', opts = {}) {
   const entry = buildSaveWordPayload(wordObj, noteVal);
   if (!entry) return null;
+  const targetNb = String(opts.notebookId || DEFAULT_NOTEBOOK).trim() || DEFAULT_NOTEBOOK;
+  const existing = findSavedVocabEntry(entry.hanzi);
+  const existingNbs = Array.isArray(existing?.notebooks) && existing.notebooks.length > 0
+    ? existing.notebooks
+    : (existing?.notebook ? [existing.notebook] : []);
+  const mergedNotebooks = Array.from(new Set([...existingNbs, targetNb, DEFAULT_NOTEBOOK].filter(Boolean)));
+  entry.notebook = DEFAULT_NOTEBOOK;
+  entry.notebooks = targetNb === DEFAULT_NOTEBOOK
+    ? Array.from(new Set([...existingNbs, DEFAULT_NOTEBOOK].filter(Boolean)))
+    : mergedNotebooks;
+
   let localCommitted = false;
   const res = await upsertWordsEverywhere(
     [entry],
     {
       ...state.settings,
+      notebook: DEFAULT_NOTEBOOK,
       allowEmptyNoteUpdate: true,
       onLocalDone: (merged, identity) => {
         localCommitted = true;
@@ -1310,8 +1493,7 @@ async function bookmarkWordToAlibaba(wordObj, noteVal = '', opts = {}) {
       if (state.currentWord) updateBookmarkButtonUI(state.currentWord.w);
     }
     if (res.cloud?.ok) {
-      const tabInfo = res.identity?.sheetTabName ? ` (${res.identity.sheetTabName})` : '';
-      showToast(`☁️ Đã lưu "${entry.hanzi}" & đồng bộ Google Sheet${tabInfo}!`);
+      showToast(`☁️ Đã lưu "${entry.hanzi}" & đồng bộ đám mây thành công!`);
     }
   }
   return res;
@@ -1321,6 +1503,7 @@ function handleSaveWordModalConfirm() {
   if (!state.saveNoteModalWord) return;
   const targetWord = state.saveNoteModalWord;
   const noteVal = ($('saveWordNoteInput')?.value || '').trim();
+  const selectedNb = $('saveWordNoteNotebookSelect')?.value || DEFAULT_NOTEBOOK;
   const btn = $('btnSaveWordConfirm');
   if (btn) btn.disabled = true;
   let closed = false;
@@ -1330,7 +1513,7 @@ function handleSaveWordModalConfirm() {
     closeModal('saveWordNoteModal');
     if (btn) btn.disabled = false;
   };
-  bookmarkWordToAlibaba(targetWord, noteVal, { onLocalDone: closeNow })
+  bookmarkWordToAlibaba(targetWord, noteVal, { notebookId: selectedNb, onLocalDone: closeNow })
     .catch(() => {})
     .finally(closeNow);
 }
@@ -1339,6 +1522,7 @@ function handleUpdateWordNoteConfirm() {
   if (!state.saveNoteModalWord) return;
   const targetWord = state.saveNoteModalWord;
   const noteVal = ($('saveWordNoteInput')?.value || '').trim();
+  const selectedNb = $('saveWordNoteNotebookSelect')?.value || DEFAULT_NOTEBOOK;
   const rawWord = targetWord.w;
   const btn = $('btnUpdateWordNote');
   if (btn) btn.disabled = true;
@@ -1349,6 +1533,18 @@ function handleUpdateWordNoteConfirm() {
     closeModal('saveWordNoteModal');
     if (btn) btn.disabled = false;
   };
+  const existing = findSavedVocabEntry(rawWord);
+  const needsNotebookTag = Boolean(
+    selectedNb &&
+    selectedNb !== DEFAULT_NOTEBOOK &&
+    !(Array.isArray(existing?.notebooks) && existing.notebooks.includes(selectedNb))
+  );
+  if (needsNotebookTag) {
+    bookmarkWordToAlibaba(targetWord, noteVal, { notebookId: selectedNb, onLocalDone: closeNow })
+      .catch(() => {})
+      .finally(closeNow);
+    return;
+  }
   updateWordNoteEverywhere(rawWord, noteVal, {
     ...state.settings,
     onLocalDone: () => {
@@ -1361,7 +1557,7 @@ function handleUpdateWordNoteConfirm() {
     },
   }).then((res) => {
     if (!res?.ok) {
-      return bookmarkWordToAlibaba(targetWord, noteVal, { onLocalDone: closeNow });
+      return bookmarkWordToAlibaba(targetWord, noteVal, { notebookId: selectedNb, onLocalDone: closeNow });
     }
     return res;
   }).catch(() => {}).finally(closeNow);
@@ -1423,12 +1619,116 @@ function renderTrafficSnapshot(snap) {
   }
 }
 
-async function handleNotebookStudioAction(actionId, wordsList, notebookTitle = 'Sổ tay') {
+function computePersonalNotebookSignature(words) {
+  const arr = Array.isArray(words) ? words : [];
+  return arr
+    .map((w) => String(w?.hanzi_key || w?.hanzi || w?.w || '').trim())
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
+function isPersonalOrCustomNotebookId(notebookId) {
+  const raw = String(notebookId || '').trim();
+  if (!raw || raw === 'my_notebook' || raw === DEFAULT_NOTEBOOK) return true;
+  if (raw.startsWith('custom:') || raw.startsWith('nb_')) return true;
+  return false;
+}
+
+function renderTemporaryLevelStudyNotice(notebookTitle, wordCount) {
+  const notice = $('studyNotice');
+  if (!notice) return;
+  notice.textContent = '';
+  notice.classList.remove('hidden');
+
+  const wrap = document.createElement('div');
+  wrap.style.display = 'flex';
+  wrap.style.alignItems = 'center';
+  wrap.style.justifyContent = 'space-between';
+  wrap.style.flexWrap = 'wrap';
+  wrap.style.gap = '8px';
+
+  const msg = document.createElement('span');
+  msg.textContent = `📚 Đang luyện tạm từ sổ cấp độ "${notebookTitle}" (${wordCount} từ — không ghi đè Sổ tay cá nhân).`;
+
+  const backBtn = document.createElement('button');
+  backBtn.type = 'button';
+  backBtn.className = 'btn btn-coral-sm';
+  backBtn.textContent = '↩ Quay lại luyện Sổ tay của tôi';
+  backBtn.addEventListener('click', () => {
+    ensurePersonalNotebookExercises({ forcePersonal: true });
+    showToast('↩ Đã quay lại luyện đúng các từ trong Sổ tay của tôi!');
+  });
+
+  wrap.appendChild(msg);
+  wrap.appendChild(backBtn);
+  notice.appendChild(wrap);
+}
+
+async function ensurePersonalNotebookExercises({ forcePersonal = false } = {}) {
+  const personalWords = activeNotebookWords();
+  const currentSig = computePersonalNotebookSignature(personalWords);
+
+  if (personalWords.length === 0) {
+    state.exercises = null;
+    $('exerciseWorkspace')?.classList.add('hidden');
+    $('emptyStudyBanner')?.classList.remove('hidden');
+    $('studyNotice')?.classList.add('hidden');
+    return;
+  }
+
+  const ex = state.exercises;
+  const srcId = String(ex?.source_notebook_id || '').trim();
+  const isLevelHijack = Boolean(ex && srcId && !isPersonalOrCustomNotebookId(srcId));
+  const isMissingOrStale = !ex || isLevelHijack || !ex.word_signature || ex.word_signature !== currentSig || forcePersonal;
+
+  if (!isMissingOrStale) {
+    $('emptyStudyBanner')?.classList.add('hidden');
+    $('exerciseWorkspace')?.classList.remove('hidden');
+    return;
+  }
+
+  const nb = state.settings.notebook || DEFAULT_NOTEBOOK;
+  state.bundle = buildGeminiContextBundle(personalWords, {
+    notebook: nb,
+    count: state.settings.batchSize || 12,
+    userPrompt: $('studyPromptInput')?.value || '',
+  });
+
+  try {
+    const res = await generateStudyExercises(state.bundle, { geminiApiKey: '' });
+    if (res?.exercises) {
+      state.exercises = {
+        ...res.exercises,
+        source_notebook_id: 'my_notebook',
+        word_signature: currentSig,
+      };
+      saveLastExercises(state.exercises);
+    }
+  } catch {
+    // non-fatal fallback
+  }
+
+  if (state.exercises) {
+    $('emptyStudyBanner')?.classList.add('hidden');
+    $('exerciseWorkspace')?.classList.remove('hidden');
+    $('studyNotice')?.classList.add('hidden');
+    renderQuiz();
+    renderFlashcard();
+    renderWritingSetup();
+    renderSpeakingSetup();
+  }
+}
+
+async function handleNotebookStudioAction(actionId, wordsList, notebookTitle = 'Sổ tay', notebookId = 'my_notebook') {
   const list = Array.isArray(wordsList) ? wordsList : [];
   if (list.length === 0) {
     showToast('Sổ tay hiện chưa có từ nào để luyện tập.');
     return;
   }
+  const normalizedNbId = String(notebookId || 'my_notebook').trim() || 'my_notebook';
+  const isPersonalOrCustom = isPersonalOrCustomNotebookId(normalizedNbId);
+
   const slice = list.slice(0, 15).map((item) => ({
     hanzi: item.w || item.hanzi || '',
     hanzi_key: item.hanzi_key || item.w || item.hanzi || '',
@@ -1460,6 +1760,9 @@ async function handleNotebookStudioAction(actionId, wordsList, notebookTitle = '
   };
   const targetSkill = skillMap[actionId] || 'vocab';
   const actionLabel = labelMap[actionId] || 'Luyện tập';
+  const wordSignature = computePersonalNotebookSignature(
+    normalizedNbId === 'my_notebook' ? activeNotebookWords() : slice,
+  );
 
   const customBundle = buildGeminiContextBundle(slice, {
     notebook: notebookTitle,
@@ -1478,12 +1781,16 @@ async function handleNotebookStudioAction(actionId, wordsList, notebookTitle = '
         ...res.exercises,
         title: `${actionLabel} · ${notebookTitle}`,
         focus_summary: `Đang luyện ${slice.length} từ trích từ ${notebookTitle}.`,
+        source_notebook_id: normalizedNbId,
+        word_signature: wordSignature,
       };
     }
   } catch {
     state.exercises = {
       title: `${actionLabel} · ${notebookTitle}`,
       focus_summary: `Đang luyện ${slice.length} từ trích từ ${notebookTitle}.`,
+      source_notebook_id: normalizedNbId,
+      word_signature: wordSignature,
       vocab_quizzes: [],
       memory_prompts: slice.map((w) => ({
         target_hanzi: w.hanzi,
@@ -1501,14 +1808,29 @@ async function handleNotebookStudioAction(actionId, wordsList, notebookTitle = '
     };
   }
 
-  switchTab('study');
-  switchStudySubpane('skills4');
+  // NEVER persist level-notebook (HSK/TOCFL) exercises into personal `saveLastExercises()`!
+  if (isPersonalOrCustom && state.exercises) {
+    saveLastExercises(state.exercises);
+  }
+
+  switchTab('study', { skipPersonalReset: true });
+  switchStudySubpane('skills4', { skipPersonalReset: true });
   $('emptyStudyBanner')?.classList.add('hidden');
   $('exerciseWorkspace')?.classList.remove('hidden');
+
+  if (!isPersonalOrCustom) {
+    renderTemporaryLevelStudyNotice(notebookTitle, slice.length);
+  } else {
+    $('studyNotice')?.classList.add('hidden');
+  }
+
   renderQuiz();
   renderFlashcard();
   renderWritingSetup();
   renderSpeakingSetup();
+  if (targetSkill === 'speaking' && slice[0]) {
+    state.studyPronounceStudio?.setTargetWord?.(slice[0]);
+  }
   switchSkill(targetSkill);
   showToast(`🎯 Đang mở ${actionLabel} · ${notebookTitle} (${slice.length} từ)!`);
 }
@@ -2103,38 +2425,9 @@ function renderMeasureWordsSection(w) {
 }
 
 function renderSynonymsSection(w) {
-  const sec = $('detailSynonyms');
-  const syns = Array.isArray(w.syn) ? w.syn : [];
-  if (syns.length === 0) {
-    sec.classList.add('hidden');
-    sec.innerHTML = '';
-    return;
-  }
-
-  sec.classList.remove('hidden');
-  sec.innerHTML = `
-    <div class="sec-toggle-head">
-      <span class="sec-caret">▾</span>
-      <h3>Từ cận nghĩa</h3>
-      <span class="sec-count">${syns.length}</span>
-    </div>
-    <div class="hscroll-cards"></div>
-  `;
-  const list = sec.querySelector('.hscroll-cards');
-  syns.forEach((item) => {
-    const obj = typeof item === 'string' ? { w: item } : item;
-    if (!obj?.w) return;
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = 'mini-word-card';
-    card.innerHTML = `
-      <div class="mwc-py vp-pinyin">${escapeHtml(obj.py || '')}</div>
-      <div class="mwc-hanzi">${renderCnHtml(obj.w, { tradText: obj.tr || '' })}</div>
-      ${obj.hv ? `<div class="mwc-hv vp-sinovi">${escapeHtml(obj.hv)}</div>` : ''}
-      ${obj.vi ? `<div class="mwc-vi vp-vi">${escapeHtml(obj.vi)}</div>` : ''}
-    `;
-    card.addEventListener('click', () => openWordDetail(obj.w, { returnTab: state.detailReturnTab }));
-    list.appendChild(card);
+  renderSynonymsAndAntonyms($('detailSynonyms'), $('detailAntonyms'), w, {
+    onSelectWord: (word) => openWordDetail(word, { returnTab: state.detailReturnTab }),
+    formatHanzi: (simp, trad) => formatScriptText(simp, trad || '', getDisplayPrefs().scriptMode),
   });
 }
 
@@ -2518,19 +2811,54 @@ function renderWritingScoreCard(cardEl, result) {
         <span class="wb-metric-pill ${devTone}">Độ lệch ${deviationPct}%</span>
         <span class="wb-metric-pill ${balTone}">Cân đối ${centerScore}%</span>
       </div>
+      <div class="wb-color-legend" aria-label="Chú thích màu độ khớp nét">
+        <span class="wb-legend-item"><span class="wb-legend-dot is-green"></span>🟢 Khớp nét</span>
+        <span class="wb-legend-item"><span class="wb-legend-dot is-amber"></span>🟡 Hơi lệch</span>
+        <span class="wb-legend-item"><span class="wb-legend-dot is-red"></span>🔴 Lệch nhiều</span>
+      </div>
     </div>
   `;
 }
 
 function syncWritingModeControls(prefix, mode) {
   const isFreehand = mode !== 'guided';
-  const btnFree = $(prefix === 'modal' ? 'btnHwModeFreehand' : 'btnDetailHwModeFreehand');
-  const btnGuided = $(prefix === 'modal' ? 'btnHwModeGuided' : 'btnDetailHwModeGuided');
-  const btnEval = $(prefix === 'modal' ? 'btnHwModalEvaluate' : 'btnDetailHwEvaluate');
-  const btnUndo = $(prefix === 'modal' ? 'btnHwModalUndo' : 'btnDetailHwUndo');
-  const btnClear = $(prefix === 'modal' ? 'btnHwModalClear' : 'btnDetailHwClear');
-  const btnQuiz = $(prefix === 'modal' ? 'btnHwModalQuiz' : 'btnDetailHwQuiz');
-  const scoreCard = $(prefix === 'modal' ? 'hwModalScoreCard' : 'detailHwScoreCard');
+  const idMap = {
+    modal: {
+      free: 'btnHwModeFreehand',
+      guided: 'btnHwModeGuided',
+      evalBtn: 'btnHwModalEvaluate',
+      undo: 'btnHwModalUndo',
+      clear: 'btnHwModalClear',
+      quiz: 'btnHwModalQuiz',
+      scoreCard: 'hwModalScoreCard',
+    },
+    detail: {
+      free: 'btnDetailHwModeFreehand',
+      guided: 'btnDetailHwModeGuided',
+      evalBtn: 'btnDetailHwEvaluate',
+      undo: 'btnDetailHwUndo',
+      clear: 'btnDetailHwClear',
+      quiz: 'btnDetailHwQuiz',
+      scoreCard: 'detailHwScoreCard',
+    },
+    study: {
+      free: 'btnWriteModeFreehand',
+      guided: 'btnWriteModeGuided',
+      evalBtn: 'btnWriteEvaluate',
+      undo: 'btnWriteUndo',
+      clear: 'btnWriteClear',
+      quiz: 'btnWriteQuiz',
+      scoreCard: 'writingScoreCard',
+    },
+  };
+  const ids = idMap[prefix] || idMap.detail;
+  const btnFree = $(ids.free);
+  const btnGuided = $(ids.guided);
+  const btnEval = $(ids.evalBtn);
+  const btnUndo = $(ids.undo);
+  const btnClear = $(ids.clear);
+  const btnQuiz = $(ids.quiz);
+  const scoreCard = $(ids.scoreCard);
 
   if (btnFree) {
     btnFree.className = `btn ${isFreehand ? 'btn-coral-sm active' : 'btn-surface-sm'}`;
@@ -2742,9 +3070,10 @@ function renderDetailCombosTab(w, pack = null) {
   const el = $('detailCombosContent');
   const cmps = Array.isArray(w.cmp) ? w.cmp : [];
   const syns = Array.isArray(w.syn) ? w.syn : [];
+  const ants = Array.isArray(w.ant) ? w.ant : [];
   const seen = new Set();
   const combined = [];
-  [...cmps, ...syns].forEach((item) => {
+  [...cmps, ...syns, ...ants].forEach((item) => {
     const obj = typeof item === 'string' ? { w: item } : item;
     if (!obj?.w || seen.has(obj.w)) return;
     seen.add(obj.w);
@@ -2920,14 +3249,25 @@ function mountHandwritingModalChar() {
 }
 
 function openPronounceModal(wordObj) {
-  if (!wordObj?.w) return;
-  setCnElement($('pronWord'), wordObj.w, wordObj.tr || '');
+  const raw = typeof wordObj === 'string' ? { w: wordObj } : (wordObj || {});
+  const hanzi = String(raw.w || raw.hanzi || raw.hanzi_key || '').trim();
+  if (!hanzi) return;
+  const py = raw.py || raw.pinyin || '';
+  const hv = raw.hv || raw.sino_vi || '';
+  const vi = cleanDictGlossNatural(raw.vi || raw.meaning_vi || raw.pos_defs?.[0]?.items?.[0]?.vi || '');
+
+  setCnElement($('pronWord'), hanzi, raw.tr || raw.traditional || '');
   const parts = [];
-  if (wordObj.py) parts.push(`<span class="vp-pinyin">[${escapeHtml(wordObj.py)}]</span>`);
-  if (wordObj.hv) parts.push(`<span class="vp-sinovi">[${escapeHtml(wordObj.hv)}]</span>`);
+  if (py) parts.push(`<span class="vp-pinyin">[${escapeHtml(py)}]</span>`);
+  if (hv) parts.push(`<span class="vp-sinovi">[${escapeHtml(hv)}]</span>`);
   $('pronPinyin').innerHTML = parts.join(' ');
   $('pronResultBox').classList.add('hidden');
   $('pronResultBox').textContent = '';
+
+  if (state.modalPronounceStudio) {
+    state.modalPronounceStudio.refreshNotebookWords();
+    state.modalPronounceStudio.setTargetWord({ hanzi, pinyin: py, meaning_vi: vi });
+  }
   openModal('pronounceModal');
 }
 
@@ -3039,6 +3379,7 @@ async function handleRunTranslate() {
     }
 
     const mainOut = $('transOutputMain');
+    mainOut.classList.toggle('vp-vi', direction === 'zh-vi');
     if (HANZI_ANY_RE.test(finalText)) {
       setCnElement(mainOut, finalText);
     } else {
@@ -3055,6 +3396,7 @@ async function handleRunTranslate() {
     if (diffBox) {
       if (hasDiff) {
         const impList = Array.isArray(autoRes.improvements) ? autoRes.improvements : [];
+        const diffViCls = direction === 'zh-vi' ? ' vp-vi' : '';
         diffBox.classList.remove('hidden');
         diffBox.innerHTML = `
           <div class="auto-tr-diff-head">
@@ -3064,14 +3406,14 @@ async function handleRunTranslate() {
           <div class="auto-tr-diff-grid">
             <div class="auto-tr-diff-col is-raw">
               <span class="auto-tr-diff-label">Bản dịch thô</span>
-              <div>${escapeHtml(rawText)}</div>
+              <div class="${diffViCls.trim()}">${escapeHtml(rawText)}</div>
             </div>
             <div class="auto-tr-diff-col is-natural">
               <span class="auto-tr-diff-label">Sau khi làm tự nhiên</span>
-              <div>${escapeHtml(finalText)}</div>
+              <div class="${diffViCls.trim()}">${escapeHtml(finalText)}</div>
             </div>
           </div>
-          ${impList.length ? `<div class="muted-sm" style="margin:0;">${impList.slice(0, 3).map((it) => `• ${escapeHtml(it)}`).join('<br>')}</div>` : ''}
+          ${impList.length ? `<div class="muted-sm vp-vi" style="margin:0;">${impList.slice(0, 3).map((it) => `• ${escapeHtml(it)}`).join('<br>')}</div>` : ''}
         `;
       } else {
         diffBox.classList.add('hidden');
@@ -3557,7 +3899,7 @@ function renderHomeworkTransSection(tasks, forceShowPinyin = false) {
     card.className = 'trans-task-card';
 
     const prompt = document.createElement('div');
-    prompt.className = 'trans-task-prompt';
+    prompt.className = 'trans-task-prompt vp-vi';
     appendAppStructuredText(prompt, `Câu ${idx + 1}: "${task.vietnamese_prompt || ''}"`, {
       protectPinyin: Boolean(forceShowPinyin),
     });
@@ -3867,8 +4209,14 @@ function switchSkill(skillName) {
   document.querySelectorAll('.skill-pane').forEach((p) => {
     p.classList.toggle('active', p.id === `skill-${skillName}`);
   });
+  if (skillName !== 'speaking') {
+    state.studyPronounceStudio?.stop?.();
+  }
   if (skillName === 'writing') {
     mountCurrentWritingChar();
+  }
+  if (skillName === 'speaking') {
+    state.studyPronounceStudio?.refreshNotebookWords?.();
   }
 }
 
@@ -3973,7 +4321,7 @@ async function confirmCsvConvertAndSync() {
       refreshNotebookStudioSafe();
       renderVocabList();
       const cloudMsg = res.cloud?.ok
-        ? ' + đã tự đồng bộ lên Google Sheet & Gemini Doc!'
+        ? ' + đã tự đồng bộ đám mây thành công!'
         : ' (đã lưu trên web).';
       showToast(
         `Nhập thành công! Thêm mới: ${res.local.stats.added}, cập nhật: ${res.local.stats.updated}, tổng sổ: ${res.local.stats.total_active} từ${cloudMsg}`
@@ -4012,9 +4360,7 @@ function stopAutoplay() {
   document.querySelectorAll('.hz-card.playing').forEach((el) => el.classList.remove('playing'));
   const btn = $('btnAutoplayPage');
   if (btn) btn.textContent = '🔊 Phát tự động';
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
-  }
+  cancelSpeech();
 }
 
 function toggleAutoplayCurrentPage() {
@@ -4235,7 +4581,7 @@ function renderQuiz() {
     card.className = 'quiz-card';
 
     const qTitle = document.createElement('div');
-    qTitle.className = 'quiz-q';
+    qTitle.className = 'quiz-q vp-vi';
     appendAppStructuredText(qTitle, `Câu ${idx + 1}: ${q.question_vi || q.target_hanzi}`, { enableScriptSwitch: true });
     card.appendChild(qTitle);
 
@@ -4249,7 +4595,7 @@ function renderQuiz() {
     const optsWrap = document.createElement('div');
     optsWrap.className = 'quiz-opts';
     const expEl = document.createElement('div');
-    expEl.className = 'quiz-exp hidden';
+    expEl.className = 'quiz-exp vp-vi hidden';
 
     (q.options || []).forEach((optText) => {
       const btn = document.createElement('button');
@@ -4330,15 +4676,41 @@ function renderFlashcard() {
   const item = pool[state.fcIndex];
   state.fcFlipped = false;
 
+  // Clear any stale click-to-peek reveal flags so hidden Pinyin/Vietnamese stays hidden on new cards
+  ['fcPinyin', 'fcMeaning', 'fcMnemonic'].forEach((id) => {
+    const node = $(id);
+    if (!node) return;
+    node.classList.remove('vp-peeked');
+    node.removeAttribute('data-vp-peeked');
+  });
+
   $('fcCounter').textContent = `${state.fcIndex + 1} / ${pool.length}`;
   setCnElement($('fcHanzi'), item.target_hanzi);
   $('fcPinyin').textContent = item.pinyin || '';
   $('fcMeaning').textContent = item.meaning_vi || '(Chưa có nghĩa)';
-  $('fcMnemonic').textContent = item.mnemonic_vi || '';
+  const mnEl = $('fcMnemonic');
+  if (mnEl) {
+    mnEl.classList.add('vp-vi');
+    mnEl.textContent = '';
+    appendAppStructuredText(mnEl, item.mnemonic_vi || '', { enableScriptSwitch: true });
+  }
   $('fcBack').classList.add('hidden');
 }
 
-function flipFlashcard() {
+function flipFlashcard(e) {
+  if (e) {
+    if (e.__vpPeekHandled) return;
+    const peekTarget = e.target?.closest?.('.vp-pinyin, .vp-vi, .vp-sinovi');
+    if (peekTarget) {
+      const prefs = getDisplayPrefs();
+      const isPyHidden = peekTarget.classList.contains('vp-pinyin') && (prefs.hidePinyin || prefs.hideExercisePinyin);
+      const isViHidden = peekTarget.classList.contains('vp-vi') && prefs.hideVietnamese;
+      const isSvHidden = peekTarget.classList.contains('vp-sinovi') && prefs.hideSinoVi;
+      if (isPyHidden || isViHidden || isSvHidden) {
+        return;
+      }
+    }
+  }
   state.fcFlipped = !state.fcFlipped;
   $('fcBack').classList.toggle('hidden', !state.fcFlipped);
 }
@@ -4383,9 +4755,27 @@ function renderWritingChars() {
   if (!task) return;
 
   const mode = getDisplayPrefs().scriptMode;
-  const displayWord = formatScriptText(task.target_hanzi, '', mode);
-  $('writingWordInfo').textContent = `${displayWord} • ${task.pinyin || ''}`;
-  $('writingPromptText').textContent = task.prompt_vi || `${task.meaning_vi || ''} (${task.pinyin || ''})`;
+  const infoEl = $('writingWordInfo');
+  if (infoEl) {
+    infoEl.textContent = '';
+    const hzSpan = document.createElement('span');
+    setCnElement(hzSpan, task.target_hanzi);
+    infoEl.appendChild(hzSpan);
+    if (task.pinyin) {
+      infoEl.appendChild(document.createTextNode(' • '));
+      const pySpan = document.createElement('span');
+      pySpan.className = 'vp-pinyin';
+      pySpan.textContent = task.pinyin;
+      infoEl.appendChild(pySpan);
+    }
+  }
+  const promptEl = $('writingPromptText');
+  if (promptEl) {
+    promptEl.classList.add('vp-vi');
+    promptEl.textContent = '';
+    const rawPrompt = task.prompt_vi || `${task.meaning_vi || ''}${task.pinyin ? ` ({{py:${task.pinyin}}})` : ''}`;
+    appendAppStructuredText(promptEl, rawPrompt, { enableScriptSwitch: true });
+  }
 
   const chars = extractHanziCharsForScript(task.target_hanzi, mode, '', toTraditional);
   if (state.writingCharIdx >= chars.length) state.writingCharIdx = 0;
@@ -4414,13 +4804,18 @@ function mountCurrentWritingChar() {
       $('hanziBoard'),
       $('writingStatus'),
       (summary) => {
+        if (summary?.mode === 'freehand') {
+          renderWritingScoreCard($('writingScoreCard'), summary);
+        }
         showToast(`Viết xong chữ "${summary.char}" (${summary.score}/100 điểm)!`);
         if (summary.score >= 80) applyWordReview(task.target_hanzi, 2);
         recordTodayActivity('writing', false);
       },
-      { scriptMode: mode }
+      { scriptMode: mode, practiceMode: 'freehand' }
     );
   }
+  $('writingScoreCard')?.classList.add('hidden');
+  syncWritingModeControls('study', state.writingBoard.getPracticeMode());
   state.writingBoard.mountChar(ch, { showOutline: true, startQuiz: true, scriptMode: mode });
 }
 
@@ -4432,11 +4827,25 @@ function renderSpeakingSetup() {
   twEl.innerHTML = '';
   logEl.innerHTML = '';
 
+  if (state.studyPronounceStudio) {
+    state.studyPronounceStudio.refreshNotebookWords();
+    const firstNb = activeNotebookWords()[0];
+    if (firstNb) {
+      state.studyPronounceStudio.setTargetWord({
+        hanzi: firstNb.hanzi,
+        pinyin: firstNb.pinyin || '',
+        meaning_vi: firstNb.meaning_vi || '',
+      });
+    }
+  }
+
   if (!rp) {
-    scenEl.textContent = 'Bấm "Ra bài tập ngay" để tạo tình huống luyện nói cùng Gemini.';
+    scenEl.classList.add('vp-vi');
+    scenEl.textContent = 'Bấm "Ra bài tập ngay" để tạo tình huống luyện hội thoại nâng cao cùng AI.';
     return;
   }
 
+  scenEl.classList.add('vp-vi');
   scenEl.textContent = `Tình huống: ${rp.scenario_vi || 'Hội thoại thực tế từ Sổ tay'}`;
   (rp.target_words || []).forEach((w) => {
     const pill = document.createElement('button');
@@ -4525,8 +4934,12 @@ async function handleGenerateExercises(targetSkill = 'vocab') {
 
   try {
     const res = await generateStudyExercises(state.bundle, state.settings);
-    state.exercises = res.exercises;
-    saveLastExercises(res.exercises);
+    state.exercises = {
+      ...res.exercises,
+      source_notebook_id: 'my_notebook',
+      word_signature: computePersonalNotebookSignature(words),
+    };
+    saveLastExercises(state.exercises);
 
     const notice = $('studyNotice');
     notice.textContent = res.notice;
@@ -4550,13 +4963,15 @@ async function handleGenerateExercises(targetSkill = 'vocab') {
 function updateSettingsSheetPreview(rawAccountName) {
   const preview = $('cfgSheetTabPreview');
   if (!preview) return;
-  const identity = getOrCreateUserIdentity();
-  const tabName = buildUserSheetTabName(identity.userId, rawAccountName);
-  preview.innerHTML = `Tab Sheet của bạn: <strong>${escapeHtml(tabName)}</strong> <span style="opacity:0.75;">(ID thiết bị: ${escapeHtml(identity.userId)})</span>`;
+  const clean = String(rawAccountName || '').trim();
+  preview.textContent = clean
+    ? `☁️ Đồng bộ đám mây theo tài khoản: ${clean}`
+    : '☁️ Đồng bộ đám mây tự động';
 }
 
 function hydrateSettingsForm() {
   const identity = getOrCreateUserIdentity();
+  const savedEmail = getSavedUserEmail();
   const appCfg = state.appearance || loadAppearanceV6();
   const voicePrefs = getVoicePrefs();
   if ($('cfgUserName')) $('cfgUserName').value = resolveDisplayUserName(state.profile.name);
@@ -4566,8 +4981,8 @@ function hydrateSettingsForm() {
   if ($('cfgBgBrightnessRange')) $('cfgBgBrightnessRange').value = String(appCfg.bgBrightness ?? 92);
   if ($('cfgBgBrightnessVal')) $('cfgBgBrightnessVal').textContent = `${appCfg.bgBrightness ?? 92}%`;
   if ($('cfgVoiceGender')) $('cfgVoiceGender').value = voicePrefs.gender || 'female';
-  if ($('cfgUserAccountInput')) $('cfgUserAccountInput').value = identity.accountName || '';
-  updateSettingsSheetPreview(identity.accountName || '');
+  if ($('cfgUserAccountInput')) $('cfgUserAccountInput').value = savedEmail || identity.accountName || '';
+  updateSettingsSheetPreview(savedEmail || identity.accountName || '');
 
   if ($('cfgReminderEnabled')) $('cfgReminderEnabled').value = String(Boolean(state.reminder.enabled));
   if ($('cfgReminderTime')) $('cfgReminderTime').value = state.reminder.time || '20:00';
@@ -4613,6 +5028,16 @@ async function loadStarterDemoWords() {
    BIND ALL EVENTS
    ========================================================================== */
 function bindEvents() {
+  // Unlock shared mobile <audio> element on first user gesture so async Cloudflare MP3 never blocks
+  const onFirstAudioGesture = () => {
+    unlockMobileAudio();
+  };
+  document.addEventListener('pointerdown', onFirstAudioGesture, { once: true, passive: true });
+  document.addEventListener('click', onFirstAudioGesture, { once: true, passive: true });
+
+  // Home Quick Create Notebook CTA
+  $('btnHomeCreateNotebook')?.addEventListener('click', openHomeCreateNotebookFlow);
+
   // Primary 5-Tab Navigation (Desktop + Mobile)
   document.querySelectorAll('[data-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -5145,18 +5570,27 @@ function bindEvents() {
   });
   $('btnGenerateHomework')?.addEventListener('click', handleGenerateHomework);
   $('btnBuildHomework')?.addEventListener('click', handleGenerateHomework);
-  const handleToggleExercisePinyinClick = () => {
+  const handleHwTogglePinyinClick = () => {
     if (state.homeworkPack?.force_show_pinyin) {
       showToast('📌 HSK 1–2 luôn hiển thị Pinyin để hỗ trợ đọc chuẩn thanh điệu!');
       syncExercisePinyinScopes();
       return;
     }
-    const next = toggleHideExercisePinyin();
+    const next = toggleHidePinyin();
     syncExercisePinyinScopes(next);
     showToast(
-      next.hideExercisePinyin
-        ? 'Đã ẩn Pinyin trong bài học — chạm trực tiếp vào chữ mờ để hé xem!'
-        : 'Đã hiện lại Pinyin trong bài học.'
+      next.hidePinyin
+        ? 'Đã ẩn Pinyin toàn bộ — chạm trực tiếp vào chữ mờ để hé xem!'
+        : 'Đã hiện lại Pinyin.'
+    );
+  };
+  const handleSkills4TogglePinyinClick = () => {
+    const next = toggleHidePinyin();
+    syncExercisePinyinScopes(next);
+    showToast(
+      next.hidePinyin
+        ? 'Đã ẩn Pinyin toàn bộ — chạm trực tiếp vào chữ mờ để hé xem!'
+        : 'Đã hiện lại Pinyin.'
     );
   };
   const handleToggleExerciseViClick = () => {
@@ -5164,14 +5598,25 @@ function bindEvents() {
     syncExercisePinyinScopes(next);
     showToast(
       next.hideVietnamese
-        ? 'Đã ẩn Tiếng Việt trong bài học — chạm vào chữ mờ để hé xem!'
-        : 'Đã hiện lại Tiếng Việt trong bài học.'
+        ? 'Đã ẩn Tiếng Việt toàn bộ — chạm vào chữ mờ để hé xem!'
+        : 'Đã hiện lại Tiếng Việt.'
     );
   };
-  $('btnHwTogglePinyin')?.addEventListener('click', handleToggleExercisePinyinClick);
-  $('btnSkills4TogglePinyin')?.addEventListener('click', handleToggleExercisePinyinClick);
+  const handleToggleExerciseSinoViClick = () => {
+    const next = toggleHideSinoVi();
+    syncExercisePinyinScopes(next);
+    showToast(
+      next.hideSinoVi
+        ? 'Đã ẩn âm Hán Việt — chạm vào chữ mờ để hé xem!'
+        : 'Đã hiện lại âm Hán Việt.'
+    );
+  };
+  $('btnHwTogglePinyin')?.addEventListener('click', handleHwTogglePinyinClick);
+  $('btnSkills4TogglePinyin')?.addEventListener('click', handleSkills4TogglePinyinClick);
   $('btnHwToggleVi')?.addEventListener('click', handleToggleExerciseViClick);
   $('btnSkills4ToggleVi')?.addEventListener('click', handleToggleExerciseViClick);
+  $('btnHwToggleSinoVi')?.addEventListener('click', handleToggleExerciseSinoViClick);
+  $('btnSkills4ToggleSinoVi')?.addEventListener('click', handleToggleExerciseSinoViClick);
   $('btnHwMarkDone')?.addEventListener('click', () => recordTodayActivity('homework_complete', true));
   $('btnCultureSpeak')?.addEventListener('click', () => {
     const passage = state.homeworkPack?.cultural_reading?.passage_cn;
@@ -5275,7 +5720,31 @@ function bindEvents() {
     });
   });
 
-  // Writing Board controls
+  // Writing Board controls (Study 4-Skill Tab — Freehand default + Guided mode)
+  $('btnWriteModeFreehand')?.addEventListener('click', () => {
+    state.writingBoard?.setPracticeMode('freehand');
+    syncWritingModeControls('study', 'freehand');
+    $('writingScoreCard')?.classList.add('hidden');
+  });
+  $('btnWriteModeGuided')?.addEventListener('click', () => {
+    state.writingBoard?.setPracticeMode('guided');
+    syncWritingModeControls('study', 'guided');
+    $('writingScoreCard')?.classList.add('hidden');
+  });
+  $('btnWriteEvaluate')?.addEventListener('click', () => {
+    const res = state.writingBoard?.evaluateFreehand();
+    if (res && !res.empty) {
+      renderWritingScoreCard($('writingScoreCard'), res);
+    }
+  });
+  $('btnWriteUndo')?.addEventListener('click', () => {
+    state.writingBoard?.undoStroke();
+    $('writingScoreCard')?.classList.add('hidden');
+  });
+  $('btnWriteClear')?.addEventListener('click', () => {
+    state.writingBoard?.clearBoard();
+    $('writingScoreCard')?.classList.add('hidden');
+  });
   $('btnWriteAnimate')?.addEventListener('click', () => state.writingBoard?.animate());
   $('btnWriteQuiz')?.addEventListener('click', () => state.writingBoard?.startQuiz());
   $('btnWriteOutline')?.addEventListener('click', () => state.writingBoard?.toggleOutline());
@@ -5475,7 +5944,7 @@ function bindEvents() {
     renderVocabList();
     showToast(
       res.cloud?.ok
-        ? `Đã lưu "${hanzi}" & đồng bộ ngay lên Google Sheet + Gemini Doc!`
+        ? `Đã lưu "${hanzi}" & đồng bộ đám mây thành công!`
         : `Đã lưu "${hanzi}" vào Sổ tay!`
     );
   });
@@ -5562,9 +6031,12 @@ function bindEvents() {
       bgTheme: $('cfgBgTheme')?.value === 'minimal' ? 'minimal' : 'tet2027',
       bgBrightness: Number($('cfgBgBrightnessRange')?.value) || 92,
     });
-    const nextIdentity = saveUserIdentity({
-      accountName: $('cfgUserAccountInput')?.value.trim() || '',
-    });
+    const rawAccount = $('cfgUserAccountInput')?.value.trim() || '';
+    if (rawAccount && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/i.test(rawAccount)) {
+      saveUserEmailIdentity(rawAccount);
+    } else {
+      saveUserIdentity({ accountName: rawAccount });
+    }
     state.reminder = saveReminderConfig({
       enabled: $('cfgReminderEnabled').value === 'true',
       time: $('cfgReminderTime').value || '20:00',
@@ -5595,21 +6067,21 @@ function bindEvents() {
     refreshHeaderAndStats();
     refreshNotebookStudioSafe();
     renderVocabList();
-    $('settingsStatus').textContent = `Đã lưu cài đặt! Tab Google Sheet cá nhân: ${nextIdentity.sheetTabName}`;
-    showToast(`Đã lưu cài đặt thành công (Sheet tab: ${nextIdentity.sheetTabName})!`);
+    $('settingsStatus').textContent = '☁️ Đã lưu cài đặt & kích hoạt đồng bộ đám mây tự động!';
+    showToast('☁️ Đã lưu cài đặt & kích hoạt đồng bộ đám mây thành công!');
     closeModal('settingsModal');
   });
 
   $('btnTestBridge')?.addEventListener('click', async () => {
-    $('settingsStatus').textContent = 'Đang kiểm tra kết nối Google Apps Script...';
+    $('settingsStatus').textContent = 'Đang kiểm tra kết nối máy chủ đồng bộ đám mây...';
     try {
       const h = await pingCloudBridge({
         bridgeUrl: $('cfgBridgeUrl').value.trim(),
         bridgePin: $('cfgBridgePin').value.trim(),
       });
       if (h.ok) {
-        $('settingsStatus').textContent = `Kết nối thành công! Kho Cloud đang có ${h.total_active_words} từ (${h.version}).`;
-        showToast('Kết nối Cloud Bridge thành công!');
+        $('settingsStatus').textContent = `Kết nối thành công! Kho đám mây đang có ${h.total_active_words} từ (${h.version}).`;
+        showToast('Kết nối đồng bộ đám mây thành công!');
       } else {
         $('settingsStatus').textContent = `Chưa kết nối được: ${h.error || 'Lỗi không xác định'}`;
       }
@@ -5620,12 +6092,17 @@ function bindEvents() {
 
   const doTwoWaySync = async () => {
     if (!state.settings.bridgeUrl) {
-      showToast('Chưa cấu hình Cloud Bridge URL — mở Cài đặt ⚙️ để gắn nhé.');
+      showToast('Chưa cấu hình máy chủ đồng bộ đám mây — mở Cài đặt ⚙️ để kiểm tra nhé.');
       openSettings();
       return;
     }
-    showToast('Đang đồng bộ 2 chiều với Google Sheet & Gemini Doc...');
+    if (!hasConfirmedUserEmail() && state.gmailSyncModal) {
+      state.gmailSyncModal.open({ force: true });
+      return;
+    }
+    showToast('☁️ Đang đồng bộ sổ tay đám mây...');
     try {
+      await flushPendingSyncQueue(state.settings).catch(() => {});
       const localWords = activeNotebookWords();
       if (localWords.length > 0) {
         await pushWordsToCloud(localWords, state.settings, 'pwa_two_way_sync');
@@ -5636,8 +6113,7 @@ function bindEvents() {
         refreshHeaderAndStats();
         refreshNotebookStudioSafe();
         renderVocabList();
-        const tabLabel = pulled.user_tab ? ` (${pulled.user_tab})` : '';
-        showToast(`Đồng bộ 2 chiều hoàn tất${tabLabel}! Tổng kho: ${pulled.stats.total_active} từ.`);
+        showToast(`☁️ Đồng bộ đám mây hoàn tất! Tổng kho: ${pulled.stats.total_active} từ.`);
       } else {
         showToast('Lỗi đồng bộ: ' + (pulled.error || 'Không rõ'));
       }
@@ -5832,7 +6308,69 @@ async function init() {
     }
   }
 
-  // Mount Tab 5 Notebook Studio v5.0.0 (3 View Modes + Personal / HSK 1..7-9 / TOCFL 1..6 + Autoplay)
+  // Initialize First-Time Gmail Cloud Sync Modal Controller
+  state.gmailSyncModal = createGmailSyncModalController({
+    getSettings: () => state.settings,
+    showToast: (msg) => showToast(msg),
+    onIdentityUpdated: () => {
+      hydrateSettingsForm();
+      refreshHeaderAndStats();
+      refreshNotebookStudioSafe();
+      renderHomeNotebooksStrip();
+    },
+    onVocabChanged: (merged) => {
+      if (Array.isArray(merged)) {
+        state.vocab = merged;
+        refreshHeaderAndStats();
+        refreshNotebookStudioSafe();
+        renderVocabList();
+      }
+    },
+    onSyncCompleted: () => {
+      showToast('☁️ Đã đồng bộ sổ tay đám mây thành công!');
+    },
+  });
+
+  // Mount Pure-Code DSP Pronunciation Studio in BOTH #skill-speaking AND #pronounceModal
+  const dspHostAdapter = {
+    getNotebookWords: () => activeNotebookWords(),
+    searchDictionary: (q) => searchBilingual(q, 'auto', 8),
+    lookupWord: (w) => lookupWordFull(w),
+    speakWord: (text, gender) => speakChinese(text, { gender }),
+    fetchReferenceAudio: (text, gender) =>
+      fetchSharedTtsArrayBuffer(text, {
+        gender,
+        ttsProxyUrl: resolveEffectiveTtsProxyUrl(state.trafficWorkerUrl),
+      }),
+    onScoreComplete: ({ target, result }) => {
+      if (result?.ok) {
+        recordTodayActivity('pronunciation', false);
+        if (target?.hanzi && isWordInAlibaba(target.hanzi) && Number(result.overall) >= 75) {
+          applyWordReview(target.hanzi, 2);
+        }
+      }
+    },
+  };
+
+  const studyDspMount = $('pronunciationStudioMount');
+  if (studyDspMount) {
+    try {
+      state.studyPronounceStudio = createPronunciationStudioController(studyDspMount, dspHostAdapter);
+    } catch (err) {
+      console.warn('[HanCidian] Defensive mount guard — Study DSP Pronunciation Studio:', err);
+    }
+  }
+
+  const modalDspMount = $('pronounceModalDspMount');
+  if (modalDspMount) {
+    try {
+      state.modalPronounceStudio = createPronunciationStudioController(modalDspMount, dspHostAdapter);
+    } catch (err) {
+      console.warn('[HanCidian] Defensive mount guard — Modal DSP Pronunciation Studio:', err);
+    }
+  }
+
+  // Mount Tab 5 Notebook Studio v7.0.0 (Multi-Notebook + 3 View Modes + HSK 1..7-9 / TOCFL 1..6 + Autoplay)
   const nbMount = $('notebookStudioMount');
   if (nbMount) {
     try {
@@ -5840,6 +6378,7 @@ async function init() {
         getSavedVocab: () => activeNotebookWords(),
         openWordDetail: (hanzi, opts) => openWordDetail(hanzi, { returnTab: 'notebook', ...(opts || {}) }),
         speakChinese: (text, rate = 0.9) => speakChinese(text, rate),
+        cancelSpeech: () => cancelSpeech(),
         onSaveWordModal: (item) => openSaveWordNoteModal(item),
         onEditNote: (item) => openSaveWordNoteModal(item),
         onEditNoteModal: (item) => openSaveWordNoteModal(item),
@@ -5861,14 +6400,14 @@ async function init() {
           refreshHeaderAndStats();
           if (state.currentWord) updateBookmarkButtonUI(state.currentWord.w);
         },
-        onNotebookAction: (actionId, wordsList, notebookTitle) =>
-          handleNotebookStudioAction(actionId, wordsList, notebookTitle),
+        onNotebookAction: (actionId, wordsList, notebookTitle, notebookId) =>
+          handleNotebookStudioAction(actionId, wordsList, notebookTitle, notebookId),
         showToast: (msg) => showToast(msg),
         getDisplayPrefs: () => getDisplayPrefs(),
         getSettings: () => state.settings,
       });
     } catch (err) {
-      console.warn('[HanCidian] Defensive mount guard — Notebook Studio v5:', err);
+      console.warn('[HanCidian] Defensive mount guard — Notebook Studio v7:', err);
     }
   }
 
@@ -5885,31 +6424,13 @@ async function init() {
 
   switchHomeworkSubpane(state.activeHwSubpane);
   switchStudySubpane(state.activeStudySubpane);
+  renderHomeNotebooksStrip();
 
   // Sync any static [data-cn-simp] nodes to persisted script mode
   syncAllScriptNodes(document.body);
 
-  // Auto-hydrate Tab 4 4-skill exercises immediately if personal notebook has words
-  if (activeNotebookWords().length > 0) {
-    if (!state.exercises) {
-      try {
-        const res = await generateStudyExercises(state.bundle, { geminiApiKey: '' });
-        if (res?.exercises) {
-          state.exercises = res.exercises;
-          saveLastExercises(res.exercises);
-        }
-      } catch {
-        // non-fatal
-      }
-    }
-    if (state.exercises) {
-      $('exerciseWorkspace')?.classList.remove('hidden');
-      renderQuiz();
-      renderFlashcard();
-      renderWritingSetup();
-      renderSpeakingSetup();
-    }
-  }
+  // Auto-hydrate Tab 4 4-skill exercises strictly from personal notebook (prevents HSK 7-9 hijack!)
+  await ensurePersonalNotebookExercises();
 
   // Register Service Worker with Soft-Update Banner (never forced location.reload() mid-exam)
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
@@ -5937,8 +6458,11 @@ async function init() {
       updateDictStatusPill();
     });
 
-  // Auto-pull latest cloud words in background
+  // Auto-pull latest cloud words & flush offline queue silently in background
   if (state.settings.bridgeUrl && location.protocol.startsWith('http')) {
+    if (hasConfirmedUserEmail()) {
+      flushPendingSyncQueue(state.settings).catch(() => {});
+    }
     pullFromCloud(state.settings)
       .then((res) => {
         if (res && res.ok && Array.isArray(res.merged)) {

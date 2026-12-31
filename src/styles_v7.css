@@ -1208,6 +1208,8 @@ html:not([data-bg-theme])[data-theme="light"] .syn-ant-block {
 }
 
 @media print {
+  #appVersionBadge,
+  .version-badge,
   .gmail-sync-modal,
   .dsp-rec-controls,
   .v7-slot-pager,

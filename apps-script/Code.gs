@@ -1,16 +1,20 @@
 /**
- * HanCidian v5.0.0 — Multi-User Google Apps Script Cloud Bridge (Tab-per-User + Backward Compatible)
+ * HanCidian v7.0.0 — Hardened Multi-User Cloud Sync Bridge (Hướng A Gia Cố + Backward Compatible)
  * Connects:
  *   1. Master Google Sheet: Alibaba_Hanzii_Vocab_DB (ID: 1cmlvzcckKDgjZDlbRiE9uhsJbcM5XZJw9I5CxxS-IhM)
- *      - Dedicated per-user tabs: `User_<safe_id>` created automatically on first save!
- *      - Legacy tab `Vocab_Alibaba` preserved 100% when called without `user_id` / `sheet_tab`.
+ *      - `User_Sheets_Registry` tab mapping `email_hash -> { email, spreadsheet_id, spreadsheet_url, sync_key_hash, recovery_code_6, fallback_tab, created_at, updated_at }`.
+ *      - Lazy Personal Spreadsheet provisioning (`HanCidian — <email>`) with 18-column schema + `DriveApp.addEditor(email)`,
+ *        guarded by daily creation cap (50/day) & graceful fallback to a dedicated 18-col `User_<slug>_<hash4>` tab.
+ *      - Dedicated per-user tabs (`User_<safe_id>`) & legacy tab `Vocab_Alibaba` preserved 100% for backward compatibility.
  *   2. Live Google Doc for Gemini Gem: Alibaba_Gemini_Live_Vocab (ID: 1Xbk-K7298WVJjtRrkHNms5F8soP2PfrrbbJppLczAu8)
  *
  * Security & Reliability Invariants (TangTocAI + Luat #8):
- *   - Strict LockService.getScriptLock().tryLock(25000) on every write (25s bounded wait, no zero-ms abort).
+ *   - Strict LockService.getScriptLock().tryLock(25000) on every write (25s bounded wait, never zero-ms abort).
  *   - Zero-Wipe Guard: refuses empty sync payloads (`ZERO_WIPE_GUARD_EMPTY_INCOMING`).
+ *   - Anti-IDOR Guard: verifies `sync_key` hash (or 6-char `recovery_code` on Device 2) against `User_Sheets_Registry`
+ *     before returning or overwriting any personal sheet.
  *   - Always flushes writes with SpreadsheetApp.flush() before releasing lock.
- *   - Supports `upsert` (`sync_upsert`), `delete` (`remove`), `pull` (`list`), `ping` (`health`), `review_batch`.
+ *   - Run `authorizeDriveScope()` once in Apps Script Editor to approve DriveApp sharing scope.
  */
 
 const CONFIG = {
@@ -19,8 +23,11 @@ const CONFIG = {
   SHEET_VOCAB: 'Vocab_Alibaba',
   SHEET_LOGS: 'Study_Logs',
   SHEET_META: 'Sync_Meta',
+  SHEET_REGISTRY: 'User_Sheets_Registry',
+  PERSONAL_VOCAB_TAB: 'Vocab',
   DEFAULT_NOTEBOOK: 'alibaba',
-  APP_VERSION: 'v5.0.0',
+  DAILY_SHEET_CREATE_CAP: 50,
+  APP_VERSION: 'v7.0.0',
 };
 
 const VOCAB_HEADERS = [
@@ -31,10 +38,36 @@ const VOCAB_HEADERS = [
   'last_reviewed_at', 'mastery_score', 'note',
 ];
 
-const USER_TAB_HEADERS = [
+// 18-Column Personal & Per-User Sheet Schema (preserves all 5 SM-2 SRS fields + Multi-Notebook `Notebooks`)
+const USER_SHEET_HEADERS_V7 = [
   'Word', 'Traditional', 'Pinyin', 'HanViet', 'Meaning',
-  'Note', 'HSK', 'SRS_Stage', 'NextReview', 'UpdatedAt', 'Source',
+  'Note', 'HSK', 'Notebooks', 'Status', 'AddedAt',
+  'UpdatedAt', 'Source', 'SRS_Ease', 'SRS_IntervalDays',
+  'SRS_Reps', 'SRS_Lapses', 'SRS_DueAt', 'MasteryScore',
 ];
+
+// Registry tab headers on Master Sheet
+const REGISTRY_HEADERS = [
+  'email_hash', 'email', 'spreadsheet_id', 'spreadsheet_url',
+  'sync_key_hash', 'recovery_code_6', 'fallback_tab', 'created_at', 'updated_at',
+];
+
+/**
+ * Run this function ONCE inside Google Apps Script Editor to approve both
+ * SpreadsheetApp and DriveApp OAuth scopes for automatic personal sheet sharing (`addEditor`).
+ */
+function authorizeDriveScope() {
+  var ss = SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  var rootName = DriveApp.getRootFolder().getName();
+  var reg = ensureRegistrySheet_(ss);
+  return {
+    ok: true,
+    version: CONFIG.APP_VERSION,
+    master_sheet: ss.getName(),
+    registry_tab: reg.getName(),
+    drive_root: rootName,
+  };
+}
 
 function _jsonOut(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
@@ -59,6 +92,61 @@ function _normalizeKey(raw) {
     .trim();
 }
 
+function _normalizeEmail_(raw) {
+  var s = String(raw || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s)) return '';
+  return s;
+}
+
+function _normalizeRecoveryCode_(raw) {
+  var s = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  return s.length === 6 ? s : '';
+}
+
+function _generateRecoveryCode6_() {
+  var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  var out = '';
+  for (var i = 0; i < 6; i++) {
+    out += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return out;
+}
+
+function _sha256Hex_(input, byteLen) {
+  var bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(input || ''),
+    Utilities.Charset.UTF_8
+  );
+  var slice = byteLen ? bytes.slice(0, byteLen) : bytes;
+  return slice.map(function (b) {
+    return ('0' + ((b + 256) % 256).toString(16)).slice(-2);
+  }).join('');
+}
+
+function _hashEmail_(email) {
+  return _sha256Hex_('hc_email_v7:' + _normalizeEmail_(email), 12);
+}
+
+function _hashSyncKey_(syncKey) {
+  var clean = String(syncKey || '').trim();
+  if (!clean) return '';
+  return _sha256Hex_('hc_sync_key_v7:' + clean, 16);
+}
+
+function _buildCollisionSafeTabName_(email) {
+  var norm = _normalizeEmail_(email);
+  var localPart = norm.indexOf('@') > 0 ? norm.split('@')[0] : norm;
+  var slug = localPart
+    .replace(/[:\\/?*\[\]]/g, '')
+    .replace(/[^a-z0-9]+/g, '')
+    .trim();
+  if (!slug) slug = 'user';
+  var hash4 = _sha256Hex_(norm || slug, 2); // 4 hex chars
+  var maxSlug = 31 - 'User_'.length - 1 - hash4.length;
+  return 'User_' + slug.slice(0, maxSlug) + '_' + hash4;
+}
+
 function _sanitizeUserTabName_(rawUserId, requestedTabName) {
   var candidate = String(requestedTabName || '').trim();
   if (!candidate) {
@@ -81,9 +169,38 @@ function _sanitizeUserTabName_(rawUserId, requestedTabName) {
   return 'User_' + candidate.slice(0, maxSuffix);
 }
 
+function _ensureHeadersV7_(sheet) {
+  if (!sheet) return;
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, USER_SHEET_HEADERS_V7.length).setValues([USER_SHEET_HEADERS_V7]);
+    sheet.getRange(1, 1, 1, USER_SHEET_HEADERS_V7.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    SpreadsheetApp.flush();
+    return;
+  }
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var existingHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+    return String(h || '').trim();
+  });
+  // Auto-upgrade legacy 11-col user tab to full 18-col v7 schema without losing rows
+  if (existingHeaders.length < USER_SHEET_HEADERS_V7.length || existingHeaders.indexOf('Notebooks') === -1) {
+    var existingRows = _readUserTabVocab(sheet);
+    sheet.clearContents();
+    sheet.getRange(1, 1, 1, USER_SHEET_HEADERS_V7.length).setValues([USER_SHEET_HEADERS_V7]);
+    sheet.getRange(1, 1, 1, USER_SHEET_HEADERS_V7.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    if (existingRows.length > 0) {
+      var nowIso = new Date().toISOString();
+      var migrated = existingRows.map(function (w) { return _entryToUserSheetRowV7_(w, nowIso); });
+      sheet.getRange(2, 1, migrated.length, USER_SHEET_HEADERS_V7.length).setValues(migrated);
+    }
+    SpreadsheetApp.flush();
+  }
+}
+
 /**
  * Ensures a dedicated Google Sheet tab `User_<safe_id>` exists for a given userId.
- * Automatically creates the tab with standardized headers on first save.
+ * Automatically creates the tab with standardized 18-column v7 headers on first save.
  */
 function ensureUserSheetTab_(ss, userId, requestedTabName) {
   var tabName = _sanitizeUserTabName_(userId, requestedTabName);
@@ -93,17 +210,257 @@ function ensureUserSheetTab_(ss, userId, requestedTabName) {
   var sheet = ss.getSheetByName(tabName);
   if (!sheet) {
     sheet = ss.insertSheet(tabName);
-    sheet.getRange(1, 1, 1, USER_TAB_HEADERS.length).setValues([USER_TAB_HEADERS]);
-    sheet.getRange(1, 1, 1, USER_TAB_HEADERS.length).setFontWeight('bold');
+    sheet.getRange(1, 1, 1, USER_SHEET_HEADERS_V7.length).setValues([USER_SHEET_HEADERS_V7]);
+    sheet.getRange(1, 1, 1, USER_SHEET_HEADERS_V7.length).setFontWeight('bold');
     sheet.setFrozenRows(1);
     SpreadsheetApp.flush();
-  } else if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, USER_TAB_HEADERS.length).setValues([USER_TAB_HEADERS]);
-    sheet.getRange(1, 1, 1, USER_TAB_HEADERS.length).setFontWeight('bold');
-    sheet.setFrozenRows(1);
-    SpreadsheetApp.flush();
+  } else {
+    _ensureHeadersV7_(sheet);
   }
   return sheet;
+}
+
+/**
+ * Ensures `User_Sheets_Registry` tab exists on Master Spreadsheet.
+ */
+function ensureRegistrySheet_(masterSs) {
+  var reg = masterSs.getSheetByName(CONFIG.SHEET_REGISTRY);
+  if (!reg) {
+    reg = masterSs.insertSheet(CONFIG.SHEET_REGISTRY);
+    reg.getRange(1, 1, 1, REGISTRY_HEADERS.length).setValues([REGISTRY_HEADERS]);
+    reg.getRange(1, 1, 1, REGISTRY_HEADERS.length).setFontWeight('bold');
+    reg.setFrozenRows(1);
+    SpreadsheetApp.flush();
+  } else if (reg.getLastRow() === 0) {
+    reg.getRange(1, 1, 1, REGISTRY_HEADERS.length).setValues([REGISTRY_HEADERS]);
+    reg.getRange(1, 1, 1, REGISTRY_HEADERS.length).setFontWeight('bold');
+    reg.setFrozenRows(1);
+    SpreadsheetApp.flush();
+  }
+  return reg;
+}
+
+function _getTodayPropKey_() {
+  var d = new Date();
+  var yyyy = d.getUTCFullYear();
+  var mm = ('0' + (d.getUTCMonth() + 1)).slice(-2);
+  var dd = ('0' + d.getUTCDate()).slice(-2);
+  return 'DAILY_SHEET_CREATES_' + yyyy + '_' + mm + '_' + dd;
+}
+
+function _canCreatePersonalSpreadsheet_() {
+  var props = PropertiesService.getScriptProperties();
+  var count = Number(props.getProperty(_getTodayPropKey_()) || '0') || 0;
+  return count < CONFIG.DAILY_SHEET_CREATE_CAP;
+}
+
+function _incrementDailySheetCreates_() {
+  var props = PropertiesService.getScriptProperties();
+  var key = _getTodayPropKey_();
+  var count = Number(props.getProperty(key) || '0') || 0;
+  props.setProperty(key, String(count + 1));
+}
+
+function _findRegistryRecord_(regSheet, emailHash) {
+  if (!regSheet || regSheet.getLastRow() < 2) return null;
+  var values = regSheet.getRange(1, 1, regSheet.getLastRow(), REGISTRY_HEADERS.length).getValues();
+  for (var i = 1; i < values.length; i++) {
+    var row = values[i];
+    if (String(row[0] || '').trim() === emailHash) {
+      return {
+        _rowIndex: i + 1,
+        email_hash: String(row[0] || '').trim(),
+        email: String(row[1] || '').trim().toLowerCase(),
+        spreadsheet_id: String(row[2] || '').trim(),
+        spreadsheet_url: String(row[3] || '').trim(),
+        sync_key_hash: String(row[4] || '').trim(),
+        recovery_code_6: String(row[5] || '').trim().toUpperCase(),
+        fallback_tab: String(row[6] || '').trim(),
+        created_at: String(row[7] || '').trim(),
+        updated_at: String(row[8] || '').trim(),
+      };
+    }
+  }
+  return null;
+}
+
+function _verifyRegistryAuth_(record, syncKey, recoveryCode) {
+  if (!record) return { ok: true, matchedViaRecovery: false };
+  var storedHashes = String(record.sync_key_hash || '')
+    .split(',')
+    .map(function (h) { return h.trim(); })
+    .filter(Boolean);
+  var storedRecovery = _normalizeRecoveryCode_(record.recovery_code_6);
+
+  // If no sync key was registered yet, allow first-time bind
+  if (storedHashes.length === 0 && !storedRecovery) {
+    return { ok: true, matchedViaRecovery: false };
+  }
+
+  var providedHash = _hashSyncKey_(syncKey);
+  if (providedHash && storedHashes.indexOf(providedHash) !== -1) {
+    return { ok: true, matchedViaRecovery: false };
+  }
+
+  var providedRecovery = _normalizeRecoveryCode_(recoveryCode);
+  if (providedRecovery && storedRecovery && providedRecovery === storedRecovery) {
+    return { ok: true, matchedViaRecovery: true, newSyncKeyHash: providedHash };
+  }
+
+  return { ok: false, error: 'UNAUTHORIZED_SYNC_KEY' };
+}
+
+/**
+ * Lazy Personal Sheet Provisioning (Hướng A Gia Cố):
+ * - Checks `User_Sheets_Registry` by `email_hash`.
+ * - Enforces anti-IDOR `sync_key` / `recovery_code_6` verification.
+ * - Creates personal Spreadsheet `HanCidian — <email>` (up to 50/day) with 18-col headers
+ *   and shares editor access via `DriveApp.getFileById(ssId).addEditor(email)` (inside try/catch).
+ * - Gracefully falls back to dedicated 18-col tab on Master Sheet if daily cap reached or Drive scope not yet authorized.
+ */
+function ensurePersonalSpreadsheet_(masterSs, email, syncKey, recoveryCode, readOnlyMode) {
+  var normEmail = _normalizeEmail_(email);
+  if (!normEmail) {
+    return { ok: false, error: 'INVALID_EMAIL' };
+  }
+
+  var regSheet = ensureRegistrySheet_(masterSs);
+  var emailHash = _hashEmail_(normEmail);
+  var existing = _findRegistryRecord_(regSheet, emailHash);
+  var nowIso = new Date().toISOString();
+
+  if (existing) {
+    var auth = _verifyRegistryAuth_(existing, syncKey, recoveryCode);
+    if (!auth.ok) {
+      return { ok: false, error: auth.error || 'UNAUTHORIZED_SYNC_KEY' };
+    }
+
+    // If Device 2 authenticated via valid 6-char recovery code, authorize its sync_key_hash too (max 5 devices)
+    if (auth.matchedViaRecovery && auth.newSyncKeyHash) {
+      var hashList = String(existing.sync_key_hash || '').split(',').map(function (h) { return h.trim(); }).filter(Boolean);
+      if (hashList.indexOf(auth.newSyncKeyHash) === -1) {
+        hashList.push(auth.newSyncKeyHash);
+        if (hashList.length > 5) hashList = hashList.slice(hashList.length - 5);
+        regSheet.getRange(existing._rowIndex, 5).setValue(hashList.join(','));
+        regSheet.getRange(existing._rowIndex, 9).setValue(nowIso);
+        SpreadsheetApp.flush();
+      }
+    }
+
+    if (existing.spreadsheet_id) {
+      try {
+        var personalSs = SpreadsheetApp.openById(existing.spreadsheet_id);
+        var pSheet = personalSs.getSheetByName(CONFIG.PERSONAL_VOCAB_TAB) || personalSs.getSheets()[0];
+        if (!readOnlyMode) {
+          _ensureHeadersV7_(pSheet);
+        }
+        return {
+          ok: true,
+          sheet: pSheet,
+          spreadsheetId: existing.spreadsheet_id,
+          spreadsheetUrl: existing.spreadsheet_url,
+          tabName: pSheet.getName(),
+          storageMode: 'personal_spreadsheet',
+          recoveryCode6: existing.recovery_code_6,
+        };
+      } catch (_openErr) {
+        // Fallback to dedicated Master Sheet tab if personal file was deleted/unaccessible
+      }
+    }
+
+    var existingFallbackName = existing.fallback_tab || _buildCollisionSafeTabName_(normEmail);
+    var fbSheet = readOnlyMode
+      ? masterSs.getSheetByName(existingFallbackName)
+      : ensureUserSheetTab_(masterSs, normEmail, existingFallbackName);
+    return {
+      ok: true,
+      sheet: fbSheet,
+      spreadsheetId: CONFIG.SPREADSHEET_ID,
+      spreadsheetUrl: '',
+      tabName: existingFallbackName,
+      storageMode: 'master_user_tab',
+      recoveryCode6: existing.recovery_code_6,
+    };
+  }
+
+  // First-time read-only pull/ping for an unregistered email: do NOT create files yet (lazy provisioning!)
+  var fallbackTab = _buildCollisionSafeTabName_(normEmail);
+  if (readOnlyMode) {
+    var maybeLegacy = masterSs.getSheetByName(fallbackTab);
+    return {
+      ok: true,
+      sheet: maybeLegacy,
+      spreadsheetId: CONFIG.SPREADSHEET_ID,
+      spreadsheetUrl: '',
+      tabName: fallbackTab,
+      storageMode: 'unprovisioned',
+      recoveryCode6: '',
+    };
+  }
+
+  // First-time write provisioning for this Gmail
+  var syncKeyHash = _hashSyncKey_(syncKey);
+  var finalRecovery = _normalizeRecoveryCode_(recoveryCode) || _generateRecoveryCode6_();
+  var provisionedSsId = '';
+  var provisionedSsUrl = '';
+  var targetSheet = null;
+  var storageMode = 'master_user_tab';
+
+  if (_canCreatePersonalSpreadsheet_()) {
+    try {
+      var newSs = SpreadsheetApp.create('HanCidian — ' + normEmail);
+      provisionedSsId = newSs.getId();
+      provisionedSsUrl = newSs.getUrl();
+      var firstSheet = newSs.getSheets()[0];
+      firstSheet.setName(CONFIG.PERSONAL_VOCAB_TAB);
+      firstSheet.getRange(1, 1, 1, USER_SHEET_HEADERS_V7.length).setValues([USER_SHEET_HEADERS_V7]);
+      firstSheet.getRange(1, 1, 1, USER_SHEET_HEADERS_V7.length).setFontWeight('bold');
+      firstSheet.setFrozenRows(1);
+      SpreadsheetApp.flush();
+
+      // Share editor access with the user's Gmail (wrapped safely so missing Drive scope never crashes!)
+      try {
+        DriveApp.getFileById(provisionedSsId).addEditor(normEmail);
+      } catch (_shareErr) {
+        // Continues cleanly even before authorizeDriveScope() is granted or for non-Google emails
+      }
+
+      _incrementDailySheetCreates_();
+      targetSheet = firstSheet;
+      storageMode = 'personal_spreadsheet';
+    } catch (_createErr) {
+      provisionedSsId = '';
+      provisionedSsUrl = '';
+      targetSheet = ensureUserSheetTab_(masterSs, normEmail, fallbackTab);
+      storageMode = 'master_user_tab';
+    }
+  } else {
+    targetSheet = ensureUserSheetTab_(masterSs, normEmail, fallbackTab);
+    storageMode = 'master_user_tab';
+  }
+
+  regSheet.appendRow([
+    emailHash,
+    normEmail,
+    provisionedSsId,
+    provisionedSsUrl,
+    syncKeyHash,
+    finalRecovery,
+    fallbackTab,
+    nowIso,
+    nowIso,
+  ]);
+  SpreadsheetApp.flush();
+
+  return {
+    ok: true,
+    sheet: targetSheet,
+    spreadsheetId: provisionedSsId || CONFIG.SPREADSHEET_ID,
+    spreadsheetUrl: provisionedSsUrl,
+    tabName: targetSheet ? targetSheet.getName() : fallbackTab,
+    storageMode: storageMode,
+    recoveryCode6: finalRecovery,
+  };
 }
 
 function _computeHash(rows) {
@@ -113,6 +470,7 @@ function _computeHash(rows) {
       r.pinyin || '',
       r.meaning_vi || '',
       r.note || '',
+      Array.isArray(r.notebooks) ? r.notebooks.join(',') : (r.notebook || ''),
       r.status || 'active',
       r.mastery_score || 0,
       r.updated_at || '',
@@ -171,11 +529,30 @@ function _ensureLegacyNoteHeader(sheet) {
   return VOCAB_HEADERS.length;
 }
 
+function _parseNotebooksCell_(rawVal) {
+  var arr = Array.isArray(rawVal)
+    ? rawVal
+    : String(rawVal || '').split(/[,;|]/);
+  var out = [];
+  var seen = {};
+  for (var i = 0; i < arr.length; i++) {
+    var clean = String(arr[i] || '').trim();
+    if (!clean || seen[clean]) continue;
+    seen[clean] = true;
+    out.push(clean);
+  }
+  if (out.length === 0) out.push(CONFIG.DEFAULT_NOTEBOOK);
+  return out;
+}
+
+/**
+ * Reads BOTH legacy 11-column user tabs and v7 18-column user sheets cleanly via header lookup.
+ */
 function _readUserTabVocab(sheet) {
   if (!sheet) return [];
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return [];
-  const lastCol = Math.max(sheet.getLastColumn(), USER_TAB_HEADERS.length);
+  const lastCol = Math.max(sheet.getLastColumn(), 11);
   const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
   const headers = values[0].map(function (h) { return String(h || '').trim(); });
 
@@ -184,6 +561,8 @@ function _readUserTabVocab(sheet) {
     return idx >= 0 ? idx : fallbackIdx;
   }
 
+  var isV7 = headers.indexOf('Notebooks') >= 0 || headers.indexOf('SRS_Ease') >= 0;
+
   var iWord = colIdx('Word', 0);
   var iTrad = colIdx('Traditional', 1);
   var iPy = colIdx('Pinyin', 2);
@@ -191,10 +570,17 @@ function _readUserTabVocab(sheet) {
   var iMean = colIdx('Meaning', 4);
   var iNote = colIdx('Note', 5);
   var iHsk = colIdx('HSK', 6);
-  var iStage = colIdx('SRS_Stage', 7);
-  var iNext = colIdx('NextReview', 8);
-  var iUpd = colIdx('UpdatedAt', 9);
-  var iSrc = colIdx('Source', 10);
+  var iNotebooks = isV7 ? colIdx('Notebooks', 7) : -1;
+  var iStatus = isV7 ? colIdx('Status', 8) : -1;
+  var iAdded = isV7 ? colIdx('AddedAt', 9) : -1;
+  var iUpd = isV7 ? colIdx('UpdatedAt', 10) : colIdx('UpdatedAt', 9);
+  var iSrc = isV7 ? colIdx('Source', 11) : colIdx('Source', 10);
+  var iEase = isV7 ? colIdx('SRS_Ease', 12) : -1;
+  var iInterval = isV7 ? colIdx('SRS_IntervalDays', 13) : -1;
+  var iReps = isV7 ? colIdx('SRS_Reps', 14) : colIdx('SRS_Stage', 7);
+  var iLapses = isV7 ? colIdx('SRS_Lapses', 15) : -1;
+  var iDue = isV7 ? colIdx('SRS_DueAt', 16) : colIdx('NextReview', 8);
+  var iMastery = isV7 ? colIdx('MasteryScore', 17) : -1;
 
   const list = [];
   for (let i = 1; i < values.length; i++) {
@@ -202,7 +588,17 @@ function _readUserTabVocab(sheet) {
     const key = _normalizeKey(row[iWord]);
     if (!key) continue;
     const hv = String(row[iHv] || '').trim().toUpperCase();
-    const srsReps = Number(row[iStage]) || 0;
+    const notebooks = iNotebooks >= 0 ? _parseNotebooksCell_(row[iNotebooks]) : [CONFIG.DEFAULT_NOTEBOOK];
+    const statusRaw = iStatus >= 0 ? String(row[iStatus] || 'active').trim().toLowerCase() : 'active';
+    const srsEase = iEase >= 0 && row[iEase] !== '' ? (Number(row[iEase]) || 2.5) : 2.5;
+    const srsInterval = iInterval >= 0 ? (Number(row[iInterval]) || 0) : 0;
+    const srsReps = iReps >= 0 ? (Number(row[iReps]) || 0) : 0;
+    const srsLapses = iLapses >= 0 ? (Number(row[iLapses]) || 0) : 0;
+    const srsDue = iDue >= 0 ? String(row[iDue] || '').trim() : '';
+    const mastery = iMastery >= 0 ? (Number(row[iMastery]) || 0) : 0;
+    const updAt = iUpd >= 0 ? String(row[iUpd] || '').trim() : '';
+    const addAt = iAdded >= 0 ? String(row[iAdded] || '').trim() : updAt;
+
     list.push({
       hanzi_key: key,
       hanzi: key,
@@ -213,23 +609,32 @@ function _readUserTabVocab(sheet) {
       meaning_vi: String(row[iMean] || '').trim(),
       note: String(row[iNote] || '').trim(),
       hsk: String(row[iHsk] || '').trim(),
+      notebook: notebooks[0] || CONFIG.DEFAULT_NOTEBOOK,
+      notebooks: notebooks,
+      status: statusRaw === 'archived' ? 'archived' : 'active',
+      added_at: addAt,
+      updated_at: updAt,
+      source: iSrc >= 0 ? String(row[iSrc] || 'user_sheet_v7').trim() : 'user_sheet_v7',
+      srs_ease: srsEase,
+      srs_interval_days: srsInterval,
       srs_reps: srsReps,
-      srs_due_at: String(row[iNext] || '').trim(),
-      updated_at: String(row[iUpd] || '').trim(),
-      source: String(row[iSrc] || 'user_tab').trim(),
-      notebook: CONFIG.DEFAULT_NOTEBOOK,
-      status: 'active',
+      srs_lapses: srsLapses,
+      srs_due_at: srsDue,
+      mastery_score: mastery,
       _rowIndex: i + 1,
     });
   }
   return list;
 }
 
-function _entryToUserTabRow(w, nowIso) {
+function _entryToUserSheetRowV7_(w, nowIso) {
   var hv = String(w.sino_vi || w.han_viet || w.hv || '').trim().toUpperCase();
   if (!hv && typeof w.pos === 'string' && /^\[[^\]]+\]$/.test(w.pos.trim())) {
     hv = w.pos.trim().slice(1, -1).trim().toUpperCase();
   }
+  var notebooksArr = _parseNotebooksCell_(
+    Array.isArray(w.notebooks) && w.notebooks.length > 0 ? w.notebooks : (w.notebook || CONFIG.DEFAULT_NOTEBOOK)
+  );
   return [
     _normalizeKey(w.hanzi_key || w.hanzi || w.word || ''),
     _normalizeKey(w.traditional || w.tr || ''),
@@ -238,10 +643,17 @@ function _entryToUserTabRow(w, nowIso) {
     String(w.meaning_vi || w.meaning || w.vi || '').trim(),
     String(w.note !== undefined && w.note !== null ? w.note : '').trim(),
     String(w.hsk || '').trim(),
-    Number(w.srs_reps !== undefined ? w.srs_reps : (w.srs_stage || 0)) || 0,
-    String(w.srs_due_at || w.next_review || nowIso),
+    notebooksArr.join(','),
+    String(w.status || 'active').toLowerCase() === 'archived' ? 'archived' : 'active',
+    String(w.added_at || w.updated_at || nowIso),
     String(w.updated_at || nowIso),
-    String(w.source || 'hancidian_v5').trim(),
+    String(w.source || 'hancidian_v7').trim(),
+    Number(w.srs_ease !== undefined && w.srs_ease !== '' ? w.srs_ease : 2.5) || 2.5,
+    Number(w.srs_interval_days || 0) || 0,
+    Number(w.srs_reps !== undefined ? w.srs_reps : (w.srs_stage || 0)) || 0,
+    Number(w.srs_lapses || 0) || 0,
+    String(w.srs_due_at || w.next_review || nowIso),
+    Number(w.mastery_score || 0) || 0,
   ];
 }
 
@@ -338,8 +750,31 @@ function syncDriveDocNow(vocabListOpt) {
   return { ok: true, active_count: active.length, updated_at: nowIso };
 }
 
-function _handlePull_(sheets, userId, requestedTab) {
-  var tabName = _sanitizeUserTabName_(userId, requestedTab);
+function _handlePull_(sheets, ctx) {
+  var normEmail = _normalizeEmail_(ctx.email);
+  if (normEmail) {
+    var prov = ensurePersonalSpreadsheet_(sheets.ss, normEmail, ctx.syncKey, ctx.recoveryCode, true);
+    if (!prov.ok) {
+      return _jsonOut({ ok: false, error: prov.error });
+    }
+    var pList = prov.sheet ? _readUserTabVocab(prov.sheet) : [];
+    var cleanPersonal = pList.map(function (w) {
+      var copy = Object.assign({}, w);
+      delete copy._rowIndex;
+      return copy;
+    });
+    return _jsonOut({
+      ok: true,
+      version: CONFIG.APP_VERSION,
+      storage_mode: prov.storageMode,
+      user_tab: prov.tabName,
+      total_active: cleanPersonal.filter(function (w) { return w.status !== 'archived'; }).length,
+      public_hash: _computeHash(pList),
+      words: cleanPersonal,
+    });
+  }
+
+  var tabName = _sanitizeUserTabName_(ctx.userId, ctx.sheetTab);
   if (tabName) {
     var userSheet = sheets.ss.getSheetByName(tabName);
     var userList = userSheet ? _readUserTabVocab(userSheet) : [];
@@ -351,7 +786,7 @@ function _handlePull_(sheets, userId, requestedTab) {
     return _jsonOut({
       ok: true,
       version: CONFIG.APP_VERSION,
-      user_id: String(userId || ''),
+      user_id: String(ctx.userId || ''),
       user_tab: tabName,
       tab_exists: Boolean(userSheet),
       total_active: cleanUser.length,
@@ -380,8 +815,26 @@ function _handlePull_(sheets, userId, requestedTab) {
   });
 }
 
-function _handlePing_(sheets, userId, requestedTab) {
-  var tabName = _sanitizeUserTabName_(userId, requestedTab);
+function _handlePing_(sheets, ctx) {
+  var normEmail = _normalizeEmail_(ctx.email);
+  if (normEmail) {
+    var prov = ensurePersonalSpreadsheet_(sheets.ss, normEmail, ctx.syncKey, ctx.recoveryCode, true);
+    if (!prov.ok) {
+      return _jsonOut({ ok: false, error: prov.error });
+    }
+    var pList = prov.sheet ? _readUserTabVocab(prov.sheet) : [];
+    return _jsonOut({
+      ok: true,
+      status: 'READY',
+      version: CONFIG.APP_VERSION,
+      storage_mode: prov.storageMode,
+      user_tab: prov.tabName,
+      total_active_words: pList.length,
+      public_hash: _computeHash(pList),
+    });
+  }
+
+  var tabName = _sanitizeUserTabName_(ctx.userId, ctx.sheetTab);
   var allTabs = sheets.ss.getSheets();
   if (tabName) {
     var userSheet = sheets.ss.getSheetByName(tabName);
@@ -390,7 +843,7 @@ function _handlePing_(sheets, userId, requestedTab) {
       ok: true,
       status: 'READY',
       version: CONFIG.APP_VERSION,
-      user_id: String(userId || ''),
+      user_id: String(ctx.userId || ''),
       user_tab: tabName,
       tab_exists: Boolean(userSheet),
       total_tabs: allTabs.length,
@@ -414,11 +867,8 @@ function _handlePing_(sheets, userId, requestedTab) {
   });
 }
 
-function _handleUserTabUpsert_(sheets, userId, requestedTab, incoming, source, nowIso) {
-  if (!Array.isArray(incoming) || incoming.length === 0) {
-    return _jsonOut({ ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' });
-  }
-  var sheet = ensureUserSheetTab_(sheets.ss, userId, requestedTab);
+function _upsertIntoUserSheetV7_(sheet, incoming, source, nowIso) {
+  _ensureHeadersV7_(sheet);
   var existing = _readUserTabVocab(sheet);
   var byKey = {};
   existing.forEach(function (w) { byKey[w.hanzi_key] = w; });
@@ -433,6 +883,10 @@ function _handleUserTabUpsert_(sheets, userId, requestedTab, incoming, source, n
     var prev = byKey[key];
     var incomingHasNote = Object.prototype.hasOwnProperty.call(rawW, 'note');
     var incomingNote = incomingHasNote ? String(rawW.note !== null && rawW.note !== undefined ? rawW.note : '').trim() : null;
+    var hasExplicitNotebooks = Array.isArray(rawW.notebooks) && rawW.notebooks.length > 0;
+    var incomingNotebooks = hasExplicitNotebooks
+      ? _parseNotebooksCell_(rawW.notebooks)
+      : (rawW.notebook ? _parseNotebooksCell_(rawW.notebook) : null);
 
     if (!prev) {
       var entryNew = {
@@ -445,16 +899,24 @@ function _handleUserTabUpsert_(sheets, userId, requestedTab, incoming, source, n
         meaning_vi: String(rawW.meaning_vi || rawW.meaning || rawW.vi || '').trim(),
         note: incomingNote !== null ? incomingNote : '',
         hsk: String(rawW.hsk || '').trim(),
-        srs_reps: Number(rawW.srs_reps || 0) || 0,
-        srs_due_at: String(rawW.srs_due_at || nowIso),
+        notebooks: incomingNotebooks || [CONFIG.DEFAULT_NOTEBOOK],
+        status: String(rawW.status || 'active').toLowerCase() === 'archived' ? 'archived' : 'active',
+        added_at: String(rawW.added_at || nowIso),
         updated_at: nowIso,
-        source: String(rawW.source || source || 'hancidian_v5').trim(),
+        source: String(rawW.source || source || 'hancidian_v7').trim(),
+        srs_ease: Number(rawW.srs_ease !== undefined && rawW.srs_ease !== '' ? rawW.srs_ease : 2.5) || 2.5,
+        srs_interval_days: Number(rawW.srs_interval_days || 0) || 0,
+        srs_reps: Number(rawW.srs_reps || 0) || 0,
+        srs_lapses: Number(rawW.srs_lapses || 0) || 0,
+        srs_due_at: String(rawW.srs_due_at || nowIso),
+        mastery_score: Number(rawW.mastery_score || 0) || 0,
       };
       byKey[key] = entryNew;
-      newRows.push(_entryToUserTabRow(entryNew, nowIso));
+      newRows.push(_entryToUserSheetRowV7_(entryNew, nowIso));
       added++;
     } else {
       var nextNote = incomingHasNote ? (incomingNote || '') : prev.note;
+      var nextNotebooks = incomingNotebooks ? incomingNotebooks : prev.notebooks;
       var next = Object.assign({}, prev, {
         traditional: _normalizeKey(rawW.traditional || rawW.tr || '') || prev.traditional,
         pinyin: String(rawW.pinyin || rawW.py || '').trim() || prev.pinyin,
@@ -462,11 +924,20 @@ function _handleUserTabUpsert_(sheets, userId, requestedTab, incoming, source, n
         meaning_vi: String(rawW.meaning_vi || rawW.meaning || rawW.vi || '').trim() || prev.meaning_vi,
         note: nextNote,
         hsk: String(rawW.hsk || '').trim() || prev.hsk,
+        notebooks: nextNotebooks,
+        status: rawW.status ? (String(rawW.status).toLowerCase() === 'archived' ? 'archived' : 'active') : prev.status,
+        srs_ease: rawW.srs_ease !== undefined && rawW.srs_ease !== '' ? Number(rawW.srs_ease) : prev.srs_ease,
+        srs_interval_days: rawW.srs_interval_days !== undefined ? Number(rawW.srs_interval_days) : prev.srs_interval_days,
         srs_reps: rawW.srs_reps !== undefined ? Number(rawW.srs_reps) : prev.srs_reps,
+        srs_lapses: rawW.srs_lapses !== undefined ? Number(rawW.srs_lapses) : prev.srs_lapses,
         srs_due_at: String(rawW.srs_due_at || '').trim() || prev.srs_due_at,
-        source: String(rawW.source || source || prev.source || 'hancidian_v5').trim(),
+        mastery_score: rawW.mastery_score !== undefined ? Number(rawW.mastery_score) : prev.mastery_score,
+        source: String(rawW.source || source || prev.source || 'hancidian_v7').trim(),
         updated_at: nowIso,
       });
+
+      var prevNbStr = (prev.notebooks || []).join(',');
+      var nextNbStr = (next.notebooks || []).join(',');
       var changed =
         next.traditional !== prev.traditional ||
         next.pinyin !== prev.pinyin ||
@@ -474,11 +945,18 @@ function _handleUserTabUpsert_(sheets, userId, requestedTab, incoming, source, n
         next.meaning_vi !== prev.meaning_vi ||
         next.note !== prev.note ||
         next.hsk !== prev.hsk ||
+        nextNbStr !== prevNbStr ||
+        next.status !== prev.status ||
+        next.srs_ease !== prev.srs_ease ||
+        next.srs_interval_days !== prev.srs_interval_days ||
         next.srs_reps !== prev.srs_reps ||
-        next.srs_due_at !== prev.srs_due_at;
+        next.srs_lapses !== prev.srs_lapses ||
+        next.srs_due_at !== prev.srs_due_at ||
+        next.mastery_score !== prev.mastery_score;
+
       if (changed && prev._rowIndex) {
-        sheet.getRange(prev._rowIndex, 1, 1, USER_TAB_HEADERS.length).setValues([
-          _entryToUserTabRow(next, nowIso),
+        sheet.getRange(prev._rowIndex, 1, 1, USER_SHEET_HEADERS_V7.length).setValues([
+          _entryToUserSheetRowV7_(next, nowIso),
         ]);
         byKey[key] = next;
         updated++;
@@ -488,12 +966,25 @@ function _handleUserTabUpsert_(sheets, userId, requestedTab, incoming, source, n
 
   if (newRows.length > 0) {
     var startRow = Math.max(2, sheet.getLastRow() + 1);
-    sheet.getRange(startRow, 1, newRows.length, USER_TAB_HEADERS.length).setValues(newRows);
+    sheet.getRange(startRow, 1, newRows.length, USER_SHEET_HEADERS_V7.length).setValues(newRows);
   }
   SpreadsheetApp.flush();
 
   var freshList = _readUserTabVocab(sheet);
-  var hash = _computeHash(freshList);
+  return {
+    added: added,
+    updated: updated,
+    total_active: freshList.filter(function (w) { return w.status !== 'archived'; }).length,
+    public_hash: _computeHash(freshList),
+  };
+}
+
+function _handleUserTabUpsert_(sheets, userId, requestedTab, incoming, source, nowIso) {
+  if (!Array.isArray(incoming) || incoming.length === 0) {
+    return _jsonOut({ ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' });
+  }
+  var sheet = ensureUserSheetTab_(sheets.ss, userId, requestedTab);
+  var res = _upsertIntoUserSheetV7_(sheet, incoming, source, nowIso);
   _updateMeta(sheets.meta, {
     last_user_sync_tab: sheet.getName(),
     last_user_sync_at: nowIso,
@@ -501,22 +992,58 @@ function _handleUserTabUpsert_(sheets, userId, requestedTab, incoming, source, n
 
   return _jsonOut({
     ok: true,
+    version: CONFIG.APP_VERSION,
     user_id: String(userId || ''),
     user_tab: sheet.getName(),
-    added: added,
-    updated: updated,
-    total_active: freshList.length,
-    public_hash: hash,
+    added: res.added,
+    updated: res.updated,
+    total_active: res.total_active,
+    public_hash: res.public_hash,
   });
 }
 
-function _handleDeleteWord_(sheets, userId, requestedTab, rawWord, nowIso) {
+function _deleteWordFromUserSheet_(sheet, key) {
+  if (!sheet) return { deleted: false, deletedCount: 0, remaining: [] };
+  var userRows = _readUserTabVocab(sheet);
+  var deletedCount = 0;
+  for (var i = userRows.length - 1; i >= 0; i--) {
+    if (userRows[i].hanzi_key === key && userRows[i]._rowIndex) {
+      sheet.deleteRow(userRows[i]._rowIndex);
+      deletedCount++;
+    }
+  }
+  SpreadsheetApp.flush();
+  var remaining = _readUserTabVocab(sheet);
+  return { deleted: deletedCount > 0, deletedCount: deletedCount, remaining: remaining };
+}
+
+function _handleDeleteWord_(sheets, ctx, rawWord, nowIso) {
   var key = _normalizeKey(rawWord);
   if (!key) {
     return _jsonOut({ ok: false, error: 'MISSING_WORD_TO_DELETE' });
   }
 
-  var tabName = _sanitizeUserTabName_(userId, requestedTab);
+  var normEmail = _normalizeEmail_(ctx.email);
+  if (normEmail) {
+    var prov = ensurePersonalSpreadsheet_(sheets.ss, normEmail, ctx.syncKey, ctx.recoveryCode, true);
+    if (!prov.ok) {
+      return _jsonOut({ ok: false, error: prov.error });
+    }
+    var delPersonal = _deleteWordFromUserSheet_(prov.sheet, key);
+    return _jsonOut({
+      ok: true,
+      version: CONFIG.APP_VERSION,
+      storage_mode: prov.storageMode,
+      deleted: delPersonal.deleted,
+      deleted_count: delPersonal.deletedCount,
+      word: key,
+      user_tab: prov.tabName,
+      total_active: delPersonal.remaining.length,
+      public_hash: _computeHash(delPersonal.remaining),
+    });
+  }
+
+  var tabName = _sanitizeUserTabName_(ctx.userId, ctx.sheetTab);
   if (tabName) {
     var userSheet = sheets.ss.getSheetByName(tabName);
     if (!userSheet) {
@@ -528,25 +1055,15 @@ function _handleDeleteWord_(sheets, userId, requestedTab, rawWord, nowIso) {
         total_active: 0,
       });
     }
-    var userRows = _readUserTabVocab(userSheet);
-    var deletedCount = 0;
-    // Delete bottom-up so row indices remain valid
-    for (var i = userRows.length - 1; i >= 0; i--) {
-      if (userRows[i].hanzi_key === key && userRows[i]._rowIndex) {
-        userSheet.deleteRow(userRows[i]._rowIndex);
-        deletedCount++;
-      }
-    }
-    SpreadsheetApp.flush();
-    var remainingUser = _readUserTabVocab(userSheet);
+    var delTab = _deleteWordFromUserSheet_(userSheet, key);
     return _jsonOut({
       ok: true,
-      deleted: deletedCount > 0,
-      deleted_count: deletedCount,
+      deleted: delTab.deleted,
+      deleted_count: delTab.deletedCount,
       word: key,
       user_tab: tabName,
-      total_active: remainingUser.length,
-      public_hash: _computeHash(remainingUser),
+      total_active: delTab.remaining.length,
+      public_hash: _computeHash(delTab.remaining),
     });
   }
 
@@ -577,6 +1094,38 @@ function _handleDeleteWord_(sheets, userId, requestedTab, rawWord, nowIso) {
   });
 }
 
+function _applyReviewBatchToUserSheetV7_(sheet, updates, nowIso) {
+  if (!sheet || !Array.isArray(updates) || updates.length === 0) {
+    return { applied: 0, list: sheet ? _readUserTabVocab(sheet) : [] };
+  }
+  _ensureHeadersV7_(sheet);
+  var existing = _readUserTabVocab(sheet);
+  var byKey = {};
+  existing.forEach(function (w) { byKey[w.hanzi_key] = w; });
+  var applied = 0;
+
+  updates.forEach(function (u) {
+    var key = _normalizeKey(u.hanzi_key || u.hanzi);
+    var prev = byKey[key];
+    if (!prev || !prev._rowIndex) return;
+    var next = Object.assign({}, prev, {
+      srs_ease: u.srs_ease !== undefined ? Number(u.srs_ease) : prev.srs_ease,
+      srs_interval_days: u.srs_interval_days !== undefined ? Number(u.srs_interval_days) : prev.srs_interval_days,
+      srs_reps: u.srs_reps !== undefined ? Number(u.srs_reps) : prev.srs_reps,
+      srs_lapses: u.srs_lapses !== undefined ? Number(u.srs_lapses) : prev.srs_lapses,
+      srs_due_at: u.srs_due_at || prev.srs_due_at,
+      mastery_score: u.mastery_score !== undefined ? Number(u.mastery_score) : prev.mastery_score,
+      updated_at: nowIso,
+    });
+    sheet.getRange(prev._rowIndex, 1, 1, USER_SHEET_HEADERS_V7.length).setValues([
+      _entryToUserSheetRowV7_(next, nowIso),
+    ]);
+    applied++;
+  });
+  SpreadsheetApp.flush();
+  return { applied: applied, list: _readUserTabVocab(sheet) };
+}
+
 function doGet(e) {
   try {
     const params = (e && e.parameter) ? e.parameter : {};
@@ -587,18 +1136,24 @@ function doGet(e) {
     }
 
     const sheets = _getSheets();
-    const userId = params.user_id || '';
-    const sheetTab = params.sheet_tab || '';
+    const ctx = {
+      userId: String(params.user_id || '').trim(),
+      sheetTab: String(params.sheet_tab || '').trim(),
+      email: String(params.email || '').trim(),
+      syncKey: String(params.sync_key || '').trim(),
+      recoveryCode: String(params.recovery_code || '').trim(),
+      mode: String(params.mode || '').trim(),
+    };
 
     if (action === 'pull' || action === 'list') {
-      return _handlePull_(sheets, userId, sheetTab);
+      return _handlePull_(sheets, ctx);
     }
 
     if (action === 'ping' || action === 'health') {
-      return _handlePing_(sheets, userId, sheetTab);
+      return _handlePing_(sheets, ctx);
     }
 
-    return _handlePing_(sheets, userId, sheetTab);
+    return _handlePing_(sheets, ctx);
   } catch (err) {
     return _jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
   }
@@ -619,19 +1174,25 @@ function doPost(e) {
     const action = String(body.action || 'upsert').toLowerCase();
     const sheets = _getSheets();
     const nowIso = new Date().toISOString();
-    const userId = String(body.user_id || '').trim();
-    const sheetTab = String(body.sheet_tab || '').trim();
+    const ctx = {
+      userId: String(body.user_id || '').trim(),
+      sheetTab: String(body.sheet_tab || '').trim(),
+      email: String(body.email || '').trim(),
+      syncKey: String(body.sync_key || '').trim(),
+      recoveryCode: String(body.recovery_code || '').trim(),
+      mode: String(body.mode || '').trim(),
+    };
 
     if (action === 'ping' || action === 'health') {
-      return _handlePing_(sheets, userId, sheetTab);
+      return _handlePing_(sheets, ctx);
     }
 
     if (action === 'pull' || action === 'list') {
-      return _handlePull_(sheets, userId, sheetTab);
+      return _handlePull_(sheets, ctx);
     }
 
     if (action === 'delete' || action === 'remove') {
-      return _handleDeleteWord_(sheets, userId, sheetTab, body.word || body.hanzi_key || body.hanzi, nowIso);
+      return _handleDeleteWord_(sheets, ctx, body.word || body.hanzi_key || body.hanzi, nowIso);
     }
 
     if (action === 'upsert' || action === 'sync_upsert') {
@@ -640,9 +1201,33 @@ function doPost(e) {
         return _jsonOut({ ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' });
       }
 
-      // Per-user dedicated tab path when `user_id` or `sheet_tab` is present
-      if (userId || sheetTab) {
-        return _handleUserTabUpsert_(sheets, userId, sheetTab, incoming, body.source || 'hancidian_v5', nowIso);
+      // v7 Hardened Personal Sheet path when valid `email` is provided
+      const normEmail = _normalizeEmail_(ctx.email);
+      if (normEmail) {
+        const prov = ensurePersonalSpreadsheet_(sheets.ss, normEmail, ctx.syncKey, ctx.recoveryCode, false);
+        if (!prov.ok) {
+          return _jsonOut({ ok: false, error: prov.error });
+        }
+        const upRes = _upsertIntoUserSheetV7_(prov.sheet, incoming, body.source || 'hancidian_v7', nowIso);
+        _updateMeta(sheets.meta, {
+          last_user_sync_tab: prov.tabName,
+          last_user_sync_at: nowIso,
+        });
+        return _jsonOut({
+          ok: true,
+          version: CONFIG.APP_VERSION,
+          storage_mode: prov.storageMode,
+          user_tab: prov.tabName,
+          added: upRes.added,
+          updated: upRes.updated,
+          total_active: upRes.total_active,
+          public_hash: upRes.public_hash,
+        });
+      }
+
+      // Per-user dedicated tab path when `user_id` or `sheet_tab` is present (v5.8 backward compatible)
+      if (ctx.userId || ctx.sheetTab) {
+        return _handleUserTabUpsert_(sheets, ctx.userId, ctx.sheetTab, incoming, body.source || 'hancidian_v7', nowIso);
       }
 
       // Legacy default Vocab_Alibaba path (100% backward compatible)
@@ -754,35 +1339,38 @@ function doPost(e) {
 
     if (action === 'review_batch') {
       const updates = Array.isArray(body.updates) ? body.updates : [];
-      var targetTabName = _sanitizeUserTabName_(userId, sheetTab);
-      let applied = 0;
+      const normEmailRev = _normalizeEmail_(ctx.email);
+      if (normEmailRev) {
+        const provRev = ensurePersonalSpreadsheet_(sheets.ss, normEmailRev, ctx.syncKey, ctx.recoveryCode, false);
+        if (!provRev.ok) {
+          return _jsonOut({ ok: false, error: provRev.error });
+        }
+        const revRes = _applyReviewBatchToUserSheetV7_(provRev.sheet, updates, nowIso);
+        return _jsonOut({
+          ok: true,
+          version: CONFIG.APP_VERSION,
+          storage_mode: provRev.storageMode,
+          user_tab: provRev.tabName,
+          applied: revRes.applied,
+          public_hash: _computeHash(revRes.list),
+        });
+      }
 
+      var targetTabName = _sanitizeUserTabName_(ctx.userId, ctx.sheetTab);
       if (targetTabName) {
         var uSheet = sheets.ss.getSheetByName(targetTabName);
         if (uSheet && updates.length > 0) {
-          var uExisting = _readUserTabVocab(uSheet);
-          var uByKey = {};
-          uExisting.forEach(function (w) { uByKey[w.hanzi_key] = w; });
-          updates.forEach(function (u) {
-            var key = _normalizeKey(u.hanzi_key || u.hanzi);
-            var prev = uByKey[key];
-            if (!prev || !prev._rowIndex) return;
-            var next = Object.assign({}, prev, {
-              srs_reps: u.srs_reps !== undefined ? u.srs_reps : prev.srs_reps,
-              srs_due_at: u.srs_due_at || prev.srs_due_at,
-              updated_at: nowIso,
-            });
-            uSheet.getRange(prev._rowIndex, 1, 1, USER_TAB_HEADERS.length).setValues([
-              _entryToUserTabRow(next, nowIso),
-            ]);
-            applied++;
+          var tabRev = _applyReviewBatchToUserSheetV7_(uSheet, updates, nowIso);
+          return _jsonOut({
+            ok: true,
+            user_tab: targetTabName,
+            applied: tabRev.applied,
+            public_hash: _computeHash(tabRev.list),
           });
-          SpreadsheetApp.flush();
-          var freshU = _readUserTabVocab(uSheet);
-          return _jsonOut({ ok: true, user_tab: targetTabName, applied: applied, public_hash: _computeHash(freshU) });
         }
       }
 
+      let applied = 0;
       const colCount = _ensureLegacyNoteHeader(sheets.vocab);
       const existing = _readAllVocab(sheets.vocab);
       const byKey = {};

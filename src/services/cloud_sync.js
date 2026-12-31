@@ -1,19 +1,36 @@
 /**
- * Tier-1 Local + Multi-User Cloud Persistence Service (Zero-Wipe Data Continuity)
- * Stores local vocab & user config safely in localStorage (preserving legacy
- * `alibaba_hanzii_vocab_v1` key for 100% Zero-Wipe migration), and syncs 2-way with
- * Google Apps Script Cloud Bridge (per-user dedicated Sheet tab `User_<safe_id>`).
+ * Tier-1 Local + Multi-User Cloud Persistence Service (v7.0.0 Zero-Wipe Data Continuity)
+ * - Stores local vocab & user config safely in localStorage (preserving legacy
+ *   `alibaba_hanzii_vocab_v1` key for 100% Zero-Wipe migration).
+ * - Multi-Notebook Registry (`hancidian_custom_notebooks_v7`, Zero-Wipe).
+ * - Persistent Gmail Identity + Invisible 24-char Sync Key (`hancidian_sync_key_v7`)
+ *   + optional 6-char Device-2 recovery code (never prompts twice on returning visits).
+ * - Offline Pending Sync Queue (`hancidian_pending_sync_v7`) with 80-word chunked auto-flush
+ *   on `online` event.
+ * - Clean neutral cloud status copy (100% free of internal backend storage terminology).
  */
 
 import {
   DEFAULT_NOTEBOOK,
   DEFAULT_NOTEBOOK_LABEL,
   cleanText,
+  isDefaultNotebookName,
   mergeVocabLists,
   normalizeHanziKey,
   normalizeNotebookName,
   normalizeVocabEntry,
 } from '../core/vocab_schema.js';
+import {
+  CUSTOM_NOTEBOOKS_STORAGE_KEY,
+  PENDING_SYNC_QUEUE_STORAGE_KEY,
+  USER_SYNC_KEY_STORAGE_KEY,
+} from '../core/runtime_config.js';
+
+export {
+  CUSTOM_NOTEBOOKS_STORAGE_KEY,
+  PENDING_SYNC_QUEUE_STORAGE_KEY,
+  USER_SYNC_KEY_STORAGE_KEY,
+};
 
 const STORAGE_KEYS = {
   VOCAB: 'alibaba_hanzii_vocab_v1',
@@ -21,9 +38,14 @@ const STORAGE_KEYS = {
   LOGS: 'alibaba_hanzii_study_logs_v1',
   LAST_EXERCISES: 'alibaba_hanzii_last_ex_v1',
   USER_IDENTITY: 'hancidian_user_identity_v5',
+  CUSTOM_NOTEBOOKS: CUSTOM_NOTEBOOKS_STORAGE_KEY,
+  PENDING_SYNC: PENDING_SYNC_QUEUE_STORAGE_KEY,
+  SYNC_KEY: USER_SYNC_KEY_STORAGE_KEY,
 };
 
 export const USER_IDENTITY_STORAGE_KEY = STORAGE_KEYS.USER_IDENTITY;
+export const PENDING_SYNC_CHUNK_SIZE = 80;
+export const CLOUD_SYNC_MODE_V7 = 'personal_sheet_v7';
 
 export const DEFAULT_BRIDGE_URL =
   'https://script.google.com/macros/s/AKfycby8-lUc3ACveAuTkNnhv1ONQob58cN-wDY9bv067m-Ud7Y-LqhFKGRcdOjsq1nfM1W0PA/exec';
@@ -47,12 +69,26 @@ export const STARTER_ALIBABA_WORDS = [
 
 export const STARTER_VOCAB_WORDS = STARTER_ALIBABA_WORDS;
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/i;
+const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
+
 // In-memory storage fallback for Node.js environments without localStorage
 const _memoryStorage = new Map();
+let _onlineListenerAttached = false;
+let _onlineSettingsGetter = null;
+let _flushInProgress = false;
 
 function hasBrowserLocalStorage() {
   try {
     return typeof globalThis !== 'undefined' && typeof globalThis.localStorage !== 'undefined' && globalThis.localStorage !== null;
+  } catch {
+    return false;
+  }
+}
+
+function isNavigatorOffline() {
+  try {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
   } catch {
     return false;
   }
@@ -85,6 +121,7 @@ function safeStorageSet(key, val) {
 
 export function _resetCloudSyncMemoryForTests() {
   _memoryStorage.clear();
+  _flushInProgress = false;
 }
 
 function stripVietnameseAccents(str) {
@@ -95,33 +132,70 @@ function stripVietnameseAccents(str) {
     .replace(/Đ/g, 'D');
 }
 
-function generateRandomUserId() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
+function randomFromAlphabet(alphabet, length) {
+  let out = '';
   try {
     if (typeof globalThis !== 'undefined' && globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
-      const buf = new Uint8Array(6);
+      const buf = new Uint8Array(length);
       globalThis.crypto.getRandomValues(buf);
-      for (let i = 0; i < 6; i += 1) {
-        code += chars[buf[i] % chars.length];
+      for (let i = 0; i < length; i += 1) {
+        out += alphabet[buf[i] % alphabet.length];
       }
-      return `HC-${code}`;
+      return out;
     }
   } catch {
     // fallback to Math.random
   }
-  for (let i = 0; i < 6; i += 1) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+  for (let i = 0; i < length; i += 1) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
   }
-  return `HC-${code}`;
+  return out;
+}
+
+function generateRandomUserId() {
+  return `HC-${randomFromAlphabet('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 6)}`;
+}
+
+function generateSyncKey24() {
+  return randomFromAlphabet('ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', 24);
+}
+
+function generateRecoveryCode6() {
+  return randomFromAlphabet('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 6);
+}
+
+function normalizeRecoveryCode6(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6);
+  return cleaned.length === 6 ? cleaned : '';
+}
+
+function deterministicHash4(str) {
+  const input = String(str || '').trim().toLowerCase();
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1679616).toString(36).padStart(4, '0').slice(0, 4);
+}
+
+export function isValidEmailAddress(email) {
+  return EMAIL_RE.test(String(email || '').trim());
+}
+
+export function isGmailAddress(email) {
+  return GMAIL_RE.test(String(email || '').trim());
 }
 
 /**
- * Builds a Google Sheet safe tab name `User_<safe_id>` (<= 31 chars, no forbidden Sheet chars).
- * Example:
- *  - accountName "Nguyễn Kim Hướng" -> "User_nguyenkimhuong"
- *  - accountName "alice@gmail.com"  -> "User_alice"
- *  - userId "HC-A1B2C3" (no name)   -> "User_HC_A1B2C3"
+ * Builds a safe tab name `User_<safe_id>` (<= 31 chars, no forbidden chars).
+ * Kept 100% compatible with v5.8 assertions:
+ *  - buildUserSheetTabName('HC-ABC123', 'alice@gmail.com') -> "User_alice"
+ *  - accountName "Minh Ánh" -> "User_minhanh"
  */
 export function buildUserSheetTabName(userId, accountName = '') {
   const rawAccount = String(accountName || '').trim();
@@ -150,18 +224,76 @@ export function buildUserSheetTabName(userId, accountName = '') {
 }
 
 /**
+ * Collision-safe v7 personal tab name `User_<slug>_<4charHash>` (<= 31 chars).
+ * Distinguishes `alice.a@gmail.com` vs `alicea@gmail.com` vs `alice@yahoo.com`.
+ */
+export function buildCollisionSafeTabName(email) {
+  const normalized = String(email || '').trim().toLowerCase();
+  const localPart = normalized.includes('@') ? normalized.split('@')[0] : normalized;
+  let safeSlug = stripVietnameseAccents(localPart)
+    .toLowerCase()
+    .replace(/[:\\/?*\[\]]/g, '')
+    .replace(/[^a-z0-9]+/g, '')
+    .trim();
+  if (!safeSlug) safeSlug = 'user';
+  const hash4 = deterministicHash4(normalized || safeSlug);
+  const maxSlugLen = 31 - 'User_'.length - 1 - hash4.length; // 21 chars
+  return `User_${safeSlug.slice(0, maxSlugLen)}_${hash4}`;
+}
+
+/**
+ * Ensures an invisible 24-char sync key & 6-char Device-2 recovery code exist in `hancidian_sync_key_v7`.
+ */
+export function getOrCreateSyncKey() {
+  const saved = safeStorageGet(STORAGE_KEYS.SYNC_KEY, null);
+  if (saved && typeof saved === 'object' && typeof saved.syncKey === 'string' && saved.syncKey.length >= 16) {
+    const recoveryCode6 = normalizeRecoveryCode6(saved.recoveryCode6) || generateRecoveryCode6();
+    if (saved.recoveryCode6 !== recoveryCode6) {
+      safeStorageSet(STORAGE_KEYS.SYNC_KEY, {
+        syncKey: saved.syncKey,
+        recoveryCode6,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return { syncKey: saved.syncKey, recoveryCode6 };
+  }
+  const created = {
+    syncKey: generateSyncKey24(),
+    recoveryCode6: generateRecoveryCode6(),
+    updatedAt: new Date().toISOString(),
+  };
+  safeStorageSet(STORAGE_KEYS.SYNC_KEY, created);
+  return { syncKey: created.syncKey, recoveryCode6: created.recoveryCode6 };
+}
+
+/**
  * Gets or creates persistent per-user identity stored under `hancidian_user_identity_v5`.
- * Returns `{ userId, accountName, sheetTabName }`.
+ * Returns `{ userId, accountName, sheetTabName, email, emailConfirmed, syncKey, recoveryCode6, personalTabName }`.
  */
 export function getOrCreateUserIdentity() {
   const saved = safeStorageGet(STORAGE_KEYS.USER_IDENTITY, null);
   if (saved && typeof saved === 'object' && typeof saved.userId === 'string' && saved.userId.trim()) {
     const userId = saved.userId.trim();
     const accountName = String(saved.accountName || '').trim();
+    const email = String(saved.email || '').trim().toLowerCase();
+    const emailConfirmed = Boolean(saved.emailConfirmed && isValidEmailAddress(email));
     const sheetTabName = saved.sheetTabName && /^User_[A-Za-z0-9_-]{1,26}$/.test(saved.sheetTabName)
       ? saved.sheetTabName
-      : buildUserSheetTabName(userId, accountName);
-    const identity = { userId, accountName, sheetTabName };
+      : buildUserSheetTabName(userId, accountName || email);
+    const personalTabName = email
+      ? (saved.personalTabName || buildCollisionSafeTabName(email))
+      : '';
+    const syncKeyObj = saved.syncKey ? { syncKey: saved.syncKey, recoveryCode6: normalizeRecoveryCode6(saved.recoveryCode6) } : null;
+    const identity = {
+      userId,
+      accountName,
+      sheetTabName,
+      ...(email ? { email } : {}),
+      ...(emailConfirmed ? { emailConfirmed: true } : {}),
+      ...(syncKeyObj?.syncKey ? { syncKey: syncKeyObj.syncKey } : {}),
+      ...(syncKeyObj?.recoveryCode6 ? { recoveryCode6: syncKeyObj.recoveryCode6 } : {}),
+      ...(personalTabName ? { personalTabName } : {}),
+    };
     if (saved.sheetTabName !== sheetTabName) {
       safeStorageSet(STORAGE_KEYS.USER_IDENTITY, identity);
     }
@@ -176,10 +308,13 @@ export function getOrCreateUserIdentity() {
   return created;
 }
 
+export const getUserIdentity = getOrCreateUserIdentity;
+
 /**
  * Updates persistent per-user identity (`accountName` and/or `userId`) and recomputes `sheetTabName`.
+ * Preserves existing confirmed email & syncKey fields cleanly.
  */
-export function saveUserIdentity({ accountName, userId } = {}) {
+export function saveUserIdentity({ accountName, userId, email, emailConfirmed } = {}) {
   const current = getOrCreateUserIdentity();
   const nextUserId = typeof userId === 'string' && userId.trim()
     ? cleanText(userId, 48)
@@ -187,15 +322,461 @@ export function saveUserIdentity({ accountName, userId } = {}) {
   const nextAccountName = accountName !== undefined
     ? cleanText(accountName, 80)
     : current.accountName;
-  const nextSheetTabName = buildUserSheetTabName(nextUserId, nextAccountName);
+  const nextEmail = email !== undefined
+    ? String(email || '').trim().toLowerCase()
+    : (current.email || '');
+  const nextConfirmed = emailConfirmed !== undefined
+    ? Boolean(emailConfirmed && isValidEmailAddress(nextEmail))
+    : Boolean(current.emailConfirmed && isValidEmailAddress(nextEmail));
+  const nextSheetTabName = buildUserSheetTabName(nextUserId, nextAccountName || nextEmail);
+  const nextPersonalTab = nextEmail ? buildCollisionSafeTabName(nextEmail) : (current.personalTabName || '');
+
   const identity = {
     userId: nextUserId,
     accountName: nextAccountName,
     sheetTabName: nextSheetTabName,
+    ...(nextEmail ? { email: nextEmail } : {}),
+    ...(nextConfirmed ? { emailConfirmed: true } : {}),
+    ...(current.syncKey ? { syncKey: current.syncKey } : {}),
+    ...(current.recoveryCode6 ? { recoveryCode6: current.recoveryCode6 } : {}),
+    ...(nextPersonalTab ? { personalTabName: nextPersonalTab } : {}),
   };
   safeStorageSet(STORAGE_KEYS.USER_IDENTITY, identity);
   return identity;
 }
+
+/**
+ * Returns true once the user has confirmed a valid email address so returning visits never prompt again.
+ */
+export function hasConfirmedUserEmail() {
+  const saved = safeStorageGet(STORAGE_KEYS.USER_IDENTITY, null);
+  return Boolean(saved && saved.emailConfirmed === true && isValidEmailAddress(saved.email));
+}
+
+/**
+ * Returns the saved lowercase user email if present, or empty string.
+ */
+export function getSavedUserEmail() {
+  const saved = safeStorageGet(STORAGE_KEYS.USER_IDENTITY, null);
+  const email = String(saved?.email || '').trim().toLowerCase();
+  return isValidEmailAddress(email) ? email : '';
+}
+
+/**
+ * Persists user Gmail permanently in `hancidian_user_identity_v5` + `hancidian_sync_key_v7`,
+ * auto-generating an invisible 24-char `syncKey` (Device 1) and storing optional 6-char `syncCode6` (Device 2).
+ */
+export function saveUserEmailIdentity(email, { syncCode6 = '' } = {}) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(normalizedEmail)) {
+    return { ok: false, error: 'INVALID_EMAIL', message: 'Địa chỉ Gmail không hợp lệ.' };
+  }
+
+  const current = getOrCreateUserIdentity();
+  const keyBundle = getOrCreateSyncKey();
+  const explicitRecovery = normalizeRecoveryCode6(syncCode6);
+  const recoveryCode6 = explicitRecovery || keyBundle.recoveryCode6;
+
+  // Persist sync key & recovery code in `hancidian_sync_key_v7`
+  safeStorageSet(STORAGE_KEYS.SYNC_KEY, {
+    syncKey: keyBundle.syncKey,
+    recoveryCode6,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const nextAccountName = current.accountName || normalizedEmail.split('@')[0];
+  const nextSheetTabName = buildUserSheetTabName(current.userId, normalizedEmail);
+  const personalTabName = buildCollisionSafeTabName(normalizedEmail);
+
+  const identity = {
+    userId: current.userId,
+    accountName: nextAccountName,
+    sheetTabName: nextSheetTabName,
+    email: normalizedEmail,
+    emailConfirmed: true,
+    syncKey: keyBundle.syncKey,
+    recoveryCode6,
+    personalTabName,
+  };
+  safeStorageSet(STORAGE_KEYS.USER_IDENTITY, identity);
+  return {
+    ok: true,
+    message: 'Đã lưu tài khoản đồng bộ',
+    ...identity,
+  };
+}
+
+// ============================================================================
+// MULTI-NOTEBOOK REGISTRY (`hancidian_custom_notebooks_v7`, Zero-Wipe)
+// ============================================================================
+
+function normalizeCustomNotebookIdRaw(rawId) {
+  const s = String(rawId || '').trim();
+  if (!s) return '';
+  if (s.startsWith('custom:')) return s.slice('custom:'.length).trim();
+  return s;
+}
+
+function buildCustomNotebookId(name) {
+  const slug = stripVietnameseAccents(name)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 20) || 'notebook';
+  const suffix = randomFromAlphabet('abcdefghjkmnpqrstuvwxyz23456789', 4);
+  return `nb_${slug}_${suffix}`;
+}
+
+/**
+ * Loads all user-created custom notebooks from `hancidian_custom_notebooks_v7`.
+ * @returns {Array<{ id: string, name: string, created_at: string, updated_at: string }>}
+ */
+export function loadCustomNotebooks() {
+  const raw = safeStorageGet(STORAGE_KEYS.CUSTOM_NOTEBOOKS, []);
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = cleanText(item.id || '', 64);
+    const name = cleanText(item.name || '', 48);
+    if (!id || !name || seen.has(id) || isDefaultNotebookName(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      created_at: String(item.created_at || item.updated_at || new Date().toISOString()),
+      updated_at: String(item.updated_at || item.created_at || new Date().toISOString()),
+    });
+  }
+  return out;
+}
+
+function saveCustomNotebooks(list) {
+  if (!Array.isArray(list)) return false;
+  return safeStorageSet(STORAGE_KEYS.CUSTOM_NOTEBOOKS, list);
+}
+
+/**
+ * Creates a new custom notebook (Zero-Wipe). Prevents empty or duplicate names.
+ */
+export function createCustomNotebook(name) {
+  const cleaned = cleanText(name || '', 48);
+  if (!cleaned) {
+    return { ok: false, error: 'EMPTY_NOTEBOOK_NAME', message: 'Vui lòng nhập tên sổ tay.' };
+  }
+  if (isDefaultNotebookName(cleaned)) {
+    return { ok: false, error: 'RESERVED_NOTEBOOK_NAME', message: 'Tên sổ tay này đã được dùng làm sổ mặc định.' };
+  }
+
+  const existing = loadCustomNotebooks();
+  const dup = existing.find((nb) => nb.name.toLowerCase() === cleaned.toLowerCase());
+  if (dup) {
+    return { ok: true, existed: true, id: dup.id, name: dup.name, notebook: dup, notebooks: existing };
+  }
+
+  const nowIso = new Date().toISOString();
+  const notebook = {
+    id: buildCustomNotebookId(cleaned),
+    name: cleaned,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+  const next = [...existing, notebook];
+  saveCustomNotebooks(next);
+  return { ok: true, existed: false, id: notebook.id, name: notebook.name, notebook, notebooks: next };
+}
+
+/**
+ * Renames an existing custom notebook by ID.
+ */
+export function renameCustomNotebook(id, nextName) {
+  const targetId = normalizeCustomNotebookIdRaw(id);
+  const cleaned = cleanText(nextName || '', 48);
+  if (!targetId) return { ok: false, error: 'INVALID_NOTEBOOK_ID' };
+  if (!cleaned) return { ok: false, error: 'EMPTY_NOTEBOOK_NAME', message: 'Vui lòng nhập tên sổ tay mới.' };
+
+  const existing = loadCustomNotebooks();
+  const idx = existing.findIndex((nb) => nb.id === targetId);
+  if (idx === -1) return { ok: false, error: 'NOTEBOOK_NOT_FOUND' };
+
+  const updated = {
+    ...existing[idx],
+    name: cleaned,
+    updated_at: new Date().toISOString(),
+  };
+  const next = existing.slice();
+  next[idx] = updated;
+  saveCustomNotebooks(next);
+  return { ok: true, notebook: updated, notebooks: next };
+}
+
+/**
+ * Deletes a custom notebook by ID.
+ * Zero-Wipe rule: removes that notebook tag from words WITHOUT deleting words that still belong
+ * to `my_notebook` (`alibaba`) or any other notebook!
+ */
+export function deleteCustomNotebook(id) {
+  const targetId = normalizeCustomNotebookIdRaw(id);
+  if (!targetId || isDefaultNotebookName(targetId)) {
+    return { ok: false, error: 'CANNOT_DELETE_DEFAULT_NOTEBOOK' };
+  }
+
+  const existingNotebooks = loadCustomNotebooks();
+  const nextNotebooks = existingNotebooks.filter((nb) => nb.id !== targetId);
+  const existed = nextNotebooks.length !== existingNotebooks.length;
+  if (existed) {
+    saveCustomNotebooks(nextNotebooks);
+  }
+
+  // Strip the deleted notebook tag from saved words safely
+  const nowIso = new Date().toISOString();
+  const vocab = loadLocalVocab();
+  const updatedVocab = [];
+  let wordsUntagged = 0;
+  let wordsRemoved = 0;
+  const changedForSync = [];
+
+  for (const word of vocab) {
+    const nbList = Array.isArray(word.notebooks) && word.notebooks.length > 0
+      ? word.notebooks.slice()
+      : [word.notebook || DEFAULT_NOTEBOOK];
+    const hasTag = nbList.includes(targetId) || word.notebook === targetId;
+    if (!hasTag) {
+      updatedVocab.push(word);
+      continue;
+    }
+
+    const remainingTags = nbList.filter((t) => t !== targetId);
+    if (remainingTags.length > 0) {
+      const nextWord = {
+        ...word,
+        notebook: remainingTags[0],
+        notebooks: remainingTags,
+        updated_at: nowIso,
+      };
+      updatedVocab.push(nextWord);
+      changedForSync.push(nextWord);
+      wordsUntagged += 1;
+    } else {
+      // Word belonged ONLY to the deleted custom notebook (not in `my_notebook`)
+      wordsRemoved += 1;
+    }
+  }
+
+  if (wordsUntagged > 0 || wordsRemoved > 0) {
+    saveLocalVocab(updatedVocab);
+    if (changedForSync.length > 0) {
+      enqueuePendingUpsert(changedForSync);
+    }
+  }
+
+  return {
+    ok: true,
+    deleted: existed,
+    deletedId: targetId,
+    notebooks: nextNotebooks,
+    wordsUntagged,
+    wordsRemoved,
+  };
+}
+
+function registerDiscoveredCustomNotebooksFromWords(words) {
+  if (!Array.isArray(words) || words.length === 0) return;
+  const existing = loadCustomNotebooks();
+  const byId = new Set(existing.map((nb) => nb.id));
+  const nowIso = new Date().toISOString();
+  let changed = false;
+
+  for (const w of words) {
+    const nbs = Array.isArray(w?.notebooks) ? w.notebooks : (w?.notebook ? [w.notebook] : []);
+    for (const nb of nbs) {
+      const id = cleanText(nb || '', 64);
+      if (!id || isDefaultNotebookName(id) || byId.has(id)) continue;
+      // Derive friendly display name from id if not yet registered locally
+      const pretty = id.replace(/^nb_/i, '').replace(/_[a-z0-9]{4}$/i, '').replace(/_/g, ' ').trim() || id;
+      existing.push({
+        id,
+        name: pretty.charAt(0).toUpperCase() + pretty.slice(1),
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+      byId.add(id);
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveCustomNotebooks(existing);
+  }
+}
+
+// ============================================================================
+// OFFLINE PENDING SYNC QUEUE (`hancidian_pending_sync_v7`)
+// ============================================================================
+
+export function loadPendingSyncQueue() {
+  const raw = safeStorageGet(STORAGE_KEYS.PENDING_SYNC, null);
+  if (!raw || typeof raw !== 'object') {
+    return { upserts: {}, deletes: {}, updated_at: '' };
+  }
+  return {
+    upserts: raw.upserts && typeof raw.upserts === 'object' ? { ...raw.upserts } : {},
+    deletes: raw.deletes && typeof raw.deletes === 'object' ? { ...raw.deletes } : {},
+    updated_at: String(raw.updated_at || ''),
+  };
+}
+
+function savePendingSyncQueue(queue) {
+  return safeStorageSet(STORAGE_KEYS.PENDING_SYNC, {
+    upserts: queue.upserts || {},
+    deletes: queue.deletes || {},
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export function getPendingSyncCount() {
+  const q = loadPendingSyncQueue();
+  return Object.keys(q.upserts).length + Object.keys(q.deletes).length;
+}
+
+export function enqueuePendingUpsert(words) {
+  const arr = Array.isArray(words) ? words : [words];
+  if (arr.length === 0) return 0;
+  const q = loadPendingSyncQueue();
+  let added = 0;
+  for (const raw of arr) {
+    const entry = normalizeVocabEntry(raw);
+    if (!entry) continue;
+    q.upserts[entry.hanzi_key] = entry;
+    delete q.deletes[entry.hanzi_key];
+    added += 1;
+  }
+  if (added > 0) savePendingSyncQueue(q);
+  return getPendingSyncCount();
+}
+
+export function enqueuePendingDelete(word, opts = {}) {
+  const key = normalizeHanziKey(word);
+  if (!key) return getPendingSyncCount();
+  const q = loadPendingSyncQueue();
+  delete q.upserts[key];
+  q.deletes[key] = {
+    word: key,
+    notebookId: opts?.notebookId ? normalizeCustomNotebookIdRaw(opts.notebookId) : '',
+    ts: new Date().toISOString(),
+  };
+  savePendingSyncQueue(q);
+  return getPendingSyncCount();
+}
+
+/**
+ * Flushes queued offline upserts (chunked 80 words/batch) & deletes to cloud.
+ */
+export async function flushPendingSyncQueue(settings = {}, { chunkSize = PENDING_SYNC_CHUNK_SIZE } = {}) {
+  if (_flushInProgress) {
+    return { ok: true, skipped: true, reason: 'already_flushing', pending: getPendingSyncCount() };
+  }
+  const cloudUrl = resolveCloudSyncUrl(settings);
+  if (!cloudUrl) {
+    return { ok: false, skipped: true, message: 'Chế độ lưu cục bộ trên máy.', pending: getPendingSyncCount() };
+  }
+  if (isNavigatorOffline()) {
+    return { ok: false, offline: true, message: 'Đang chờ kết nối mạng để đồng bộ đám mây.', pending: getPendingSyncCount() };
+  }
+
+  const q = loadPendingSyncQueue();
+  const upsertEntries = Object.values(q.upserts);
+  const deleteEntries = Object.values(q.deletes);
+  if (upsertEntries.length === 0 && deleteEntries.length === 0) {
+    return { ok: true, flushedUpserts: 0, flushedDeletes: 0, pending: 0, message: 'Đã đồng bộ đám mây' };
+  }
+
+  _flushInProgress = true;
+  const effectiveChunk = Math.max(1, Math.min(200, Number(chunkSize) || PENDING_SYNC_CHUNK_SIZE));
+  let flushedUpserts = 0;
+  let flushedDeletes = 0;
+
+  try {
+    // 1. Chunked upserts (80 words per batch)
+    for (let i = 0; i < upsertEntries.length; i += effectiveChunk) {
+      const batch = upsertEntries.slice(i, i + effectiveChunk);
+      const res = await pushWordsToCloud(batch, settings, 'offline_queue_flush', { skipEnqueueOnFailure: true });
+      if (!res || !res.ok) {
+        return {
+          ok: false,
+          flushedUpserts,
+          flushedDeletes,
+          pending: getPendingSyncCount(),
+          error: res?.error || 'FLUSH_UPSERT_FAILED',
+        };
+      }
+      const latestQ = loadPendingSyncQueue();
+      for (const item of batch) {
+        delete latestQ.upserts[item.hanzi_key];
+      }
+      savePendingSyncQueue(latestQ);
+      flushedUpserts += batch.length;
+    }
+
+    // 2. Queued deletes
+    for (const del of deleteEntries) {
+      const res = await deleteFromCloud(del.word, settings, { skipEnqueueOnFailure: true });
+      if (!res || !res.ok) {
+        return {
+          ok: false,
+          flushedUpserts,
+          flushedDeletes,
+          pending: getPendingSyncCount(),
+          error: res?.error || 'FLUSH_DELETE_FAILED',
+        };
+      }
+      const latestQ = loadPendingSyncQueue();
+      delete latestQ.deletes[del.word];
+      savePendingSyncQueue(latestQ);
+      flushedDeletes += 1;
+    }
+
+    return {
+      ok: true,
+      flushedUpserts,
+      flushedDeletes,
+      pending: getPendingSyncCount(),
+      message: 'Đã đồng bộ đám mây',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      flushedUpserts,
+      flushedDeletes,
+      pending: getPendingSyncCount(),
+      error: err?.message || String(err),
+    };
+  } finally {
+    _flushInProgress = false;
+  }
+}
+
+/**
+ * Registers a single browser `online` event listener to automatically flush pending offline sync deltas.
+ */
+export function initOfflineSyncAutoFlush(getSettingsFn = loadSettings) {
+  if (typeof getSettingsFn === 'function') {
+    _onlineSettingsGetter = getSettingsFn;
+  }
+  if (_onlineListenerAttached) return;
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  _onlineListenerAttached = true;
+  window.addEventListener('online', () => {
+    const settings = typeof _onlineSettingsGetter === 'function' ? _onlineSettingsGetter() : loadSettings();
+    if (getPendingSyncCount() > 0) {
+      flushPendingSyncQueue(settings).catch(() => {});
+    }
+  });
+}
+
+// ============================================================================
+// REQUEST IDENTITY & SETTINGS HELPERS
+// ============================================================================
 
 function resolveCloudSyncUrl(settings) {
   if (!settings || typeof settings !== 'object') return '';
@@ -214,11 +795,31 @@ function resolveIdentityForRequest(settings) {
   const accountName = settings?.accountName !== undefined
     ? String(settings.accountName || '').trim()
     : identity.accountName;
+  const email = (settings?.email !== undefined ? String(settings.email || '').trim().toLowerCase() : (identity.email || ''));
   const sheetTabName = (settings?.sheetTabName && String(settings.sheetTabName).trim())
     || (userId === identity.userId && accountName === identity.accountName
       ? identity.sheetTabName
-      : buildUserSheetTabName(userId, accountName));
-  return { userId, accountName, sheetTabName };
+      : buildUserSheetTabName(userId, accountName || email));
+  const personalTabName = email ? buildCollisionSafeTabName(email) : (identity.personalTabName || '');
+
+  let syncKey = identity.syncKey || '';
+  let recoveryCode6 = identity.recoveryCode6 || '';
+  if (email && !syncKey) {
+    const bundle = getOrCreateSyncKey();
+    syncKey = bundle.syncKey;
+    recoveryCode6 = recoveryCode6 || bundle.recoveryCode6;
+  }
+
+  return {
+    userId,
+    accountName,
+    sheetTabName,
+    email,
+    emailConfirmed: Boolean(identity.emailConfirmed && isValidEmailAddress(email)),
+    syncKey,
+    recoveryCode6,
+    personalTabName,
+  };
 }
 
 export function loadSettings() {
@@ -286,19 +887,27 @@ export function saveLastExercises(ex) {
   safeStorageSet(STORAGE_KEYS.LAST_EXERCISES, ex);
 }
 
+// ============================================================================
+// CLOUD SYNC OPERATIONS (v7 Personal Sheet + Backward Compatible)
+// ============================================================================
+
 /**
- * 2-Way Cloud Bridge Health Check (`ping` with per-user sheet tab awareness)
+ * 2-Way Cloud Sync Health Check (`ping`)
  */
 export async function pingCloudBridge(settings) {
   const cloudUrl = resolveCloudSyncUrl(settings);
   if (!cloudUrl) {
-    return { ok: false, error: 'Chưa nhập đường dẫn Google Apps Script Web App.' };
+    return { ok: false, error: 'Chưa cấu hình máy chủ đồng bộ đám mây.' };
   }
   const identity = resolveIdentityForRequest(settings);
   const url = new URL(cloudUrl);
   url.searchParams.set('action', 'ping');
   url.searchParams.set('user_id', identity.userId);
   url.searchParams.set('sheet_tab', identity.sheetTabName);
+  url.searchParams.set('mode', CLOUD_SYNC_MODE_V7);
+  if (identity.email) url.searchParams.set('email', identity.email);
+  if (identity.syncKey) url.searchParams.set('sync_key', identity.syncKey);
+  if (identity.recoveryCode6) url.searchParams.set('recovery_code', identity.recoveryCode6);
   if (settings?.bridgePin) url.searchParams.set('pin', settings.bridgePin);
 
   const resp = await fetch(url.toString(), { method: 'GET' });
@@ -307,18 +916,22 @@ export async function pingCloudBridge(settings) {
 }
 
 /**
- * Pull full vocabulary from Google Sheet Cloud Bridge (user's dedicated tab) & merge locally (Zero-Wipe!)
+ * Pull full vocabulary from cloud & merge locally (Zero-Wipe + Multi-Notebook union!)
  */
 export async function pullFromCloud(settings) {
   const cloudUrl = resolveCloudSyncUrl(settings);
   if (!cloudUrl) {
-    return { ok: false, error: 'Chưa cấu hình Cloud Bridge URL.' };
+    return { ok: false, error: 'Chưa cấu hình máy chủ đồng bộ đám mây.' };
   }
   const identity = resolveIdentityForRequest(settings);
   const url = new URL(cloudUrl);
   url.searchParams.set('action', 'pull');
   url.searchParams.set('user_id', identity.userId);
   url.searchParams.set('sheet_tab', identity.sheetTabName);
+  url.searchParams.set('mode', CLOUD_SYNC_MODE_V7);
+  if (identity.email) url.searchParams.set('email', identity.email);
+  if (identity.syncKey) url.searchParams.set('sync_key', identity.syncKey);
+  if (identity.recoveryCode6) url.searchParams.set('recovery_code', identity.recoveryCode6);
   if (settings?.bridgePin) url.searchParams.set('pin', settings.bridgePin);
 
   const resp = await fetch(url.toString(), { method: 'GET' });
@@ -331,6 +944,7 @@ export async function pullFromCloud(settings) {
   if (remoteWords.length === 0) {
     return {
       ok: true,
+      message: 'Đã đồng bộ đám mây',
       user_tab: data.user_tab || identity.sheetTabName,
       merged: localWords,
       stats: { added: 0, updated: 0, unchanged: localWords.length, total_active: localWords.length },
@@ -338,7 +952,7 @@ export async function pullFromCloud(settings) {
     };
   }
 
-  // Merge remote into local while keeping whichever has newer review timestamp and preserving notes
+  // Merge remote into local while keeping newer review timestamp, preserving notes & unioning notebooks[]
   const byKey = new Map();
   for (const w of localWords) byKey.set(w.hanzi_key, w);
   let added = 0;
@@ -354,9 +968,10 @@ export async function pullFromCloud(settings) {
     } else {
       const rTs = Date.parse(rw.updated_at || '') || 0;
       const lTs = Date.parse(lw.updated_at || '') || 0;
+      const nbUnion = Array.from(new Set([...(lw.notebooks || [lw.notebook]), ...(rw.notebooks || [rw.notebook])].filter(Boolean)));
       const winner = rTs >= lTs
-        ? { ...lw, ...rw, note: rw.note || lw.note }
-        : { ...rw, ...lw, note: lw.note || rw.note };
+        ? { ...lw, ...rw, note: rw.note || lw.note, notebooks: nbUnion }
+        : { ...rw, ...lw, note: lw.note || rw.note, notebooks: nbUnion };
       byKey.set(rw.hanzi_key, winner);
       updated += 1;
     }
@@ -364,8 +979,11 @@ export async function pullFromCloud(settings) {
 
   const merged = Array.from(byKey.values());
   saveLocalVocab(merged);
+  registerDiscoveredCustomNotebooksFromWords(merged);
+
   return {
     ok: true,
+    message: 'Đã đồng bộ đám mây',
     user_tab: data.user_tab || identity.sheetTabName,
     merged,
     stats: { added, updated, total_active: merged.filter((w) => w.status !== 'archived').length },
@@ -376,37 +994,147 @@ export async function pullFromCloud(settings) {
 export const pullCloudVocab = pullFromCloud;
 
 /**
- * Push new/updated words to user's dedicated Google Sheet tab via Cloud Bridge
+ * Push new/updated words to cloud (supports v7 personal cloud sync + offline pending queue).
  */
-export async function pushWordsToCloud(words, settings, source = 'pwa_mobile') {
+export async function pushWordsToCloud(words, settings, source = 'pwa_mobile', opts = {}) {
   const cloudUrl = resolveCloudSyncUrl(settings);
   if (!cloudUrl) {
-    return { ok: false, skipped: true, error: 'Chế độ lưu cục bộ (chưa gắn Cloud Bridge URL).' };
+    return { ok: false, skipped: true, error: 'Chế độ lưu cục bộ trên máy.' };
   }
   if (!Array.isArray(words) || words.length === 0) {
     return { ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' };
   }
+  if (isNavigatorOffline()) {
+    if (!opts.skipEnqueueOnFailure) enqueuePendingUpsert(words);
+    return {
+      ok: false,
+      offline: true,
+      queued: true,
+      message: 'Đang chờ kết nối mạng để đồng bộ đám mây.',
+    };
+  }
+
   const identity = resolveIdentityForRequest(settings);
-  const resp = await fetch(cloudUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({
-      action: 'upsert',
-      pin: settings?.bridgePin || '',
-      notebook: normalizeNotebookName(settings?.notebook || DEFAULT_NOTEBOOK),
-      source,
-      user_id: identity.userId,
-      account_name: identity.accountName,
-      sheet_tab: identity.sheetTabName,
-      words,
-    }),
-  });
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  return resp.json();
+  initOfflineSyncAutoFlush();
+
+  try {
+    const resp = await fetch(cloudUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'upsert',
+        mode: CLOUD_SYNC_MODE_V7,
+        pin: settings?.bridgePin || '',
+        notebook: normalizeNotebookName(settings?.notebook || DEFAULT_NOTEBOOK),
+        source,
+        user_id: identity.userId,
+        account_name: identity.accountName,
+        sheet_tab: identity.sheetTabName,
+        personal_tab: identity.personalTabName || '',
+        email: identity.email || '',
+        sync_key: identity.syncKey || '',
+        recovery_code: identity.recoveryCode6 || '',
+        words,
+      }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const res = await resp.json();
+    if (res && res.ok) {
+      return { message: 'Đã đồng bộ đám mây', ...res };
+    }
+    return res;
+  } catch (err) {
+    if (!opts.skipEnqueueOnFailure) enqueuePendingUpsert(words);
+    throw err;
+  }
 }
 
 /**
- * Push SRS review updates + study log to Cloud Bridge
+ * Chunked full/partial sync helper (`syncToCloud`) — safely batches 80 words/request.
+ */
+export async function syncToCloud(wordsOrSettings, settingsMaybe = null, source = 'cloud_sync_v7') {
+  const words = Array.isArray(wordsOrSettings) ? wordsOrSettings : loadLocalVocab();
+  const settings = Array.isArray(wordsOrSettings) ? (settingsMaybe || loadSettings()) : (wordsOrSettings || loadSettings());
+
+  if (!Array.isArray(words) || words.length === 0) {
+    return { ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' };
+  }
+
+  let totalAdded = 0;
+  let totalUpdated = 0;
+  let lastRes = null;
+
+  for (let i = 0; i < words.length; i += PENDING_SYNC_CHUNK_SIZE) {
+    const chunk = words.slice(i, i + PENDING_SYNC_CHUNK_SIZE);
+    const res = await pushWordsToCloud(chunk, settings, source);
+    if (!res || !res.ok) return res;
+    totalAdded += Number(res.added || 0);
+    totalUpdated += Number(res.updated || 0);
+    lastRes = res;
+  }
+
+  return {
+    ...(lastRes || {}),
+    ok: true,
+    added: totalAdded,
+    updated: totalUpdated,
+    synced_count: words.length,
+    message: 'Đã đồng bộ đám mây',
+  };
+}
+
+/**
+ * Sends a single word deletion to cloud (`deleteFromCloud`).
+ */
+export async function deleteFromCloud(word, settings = {}, opts = {}) {
+  const key = normalizeHanziKey(word);
+  if (!key) return { ok: false, error: 'INVALID_HANZI' };
+
+  const cloudUrl = resolveCloudSyncUrl(settings);
+  if (!cloudUrl) return { ok: false, skipped: true };
+
+  if (isNavigatorOffline()) {
+    if (!opts.skipEnqueueOnFailure) enqueuePendingDelete(key, opts);
+    return {
+      ok: false,
+      offline: true,
+      queued: true,
+      message: 'Đang chờ kết nối mạng để đồng bộ đám mây.',
+    };
+  }
+
+  const identity = resolveIdentityForRequest(settings);
+  initOfflineSyncAutoFlush();
+
+  try {
+    const resp = await fetch(cloudUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'delete',
+        mode: CLOUD_SYNC_MODE_V7,
+        pin: settings?.bridgePin || '',
+        word: key,
+        hanzi_key: key,
+        user_id: identity.userId,
+        sheet_tab: identity.sheetTabName,
+        personal_tab: identity.personalTabName || '',
+        email: identity.email || '',
+        sync_key: identity.syncKey || '',
+        recovery_code: identity.recoveryCode6 || '',
+      }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const res = await resp.json();
+    return res && res.ok ? { message: 'Đã đồng bộ đám mây', ...res } : res;
+  } catch (err) {
+    if (!opts.skipEnqueueOnFailure) enqueuePendingDelete(key, opts);
+    throw err;
+  }
+}
+
+/**
+ * Push SRS review updates + study log to cloud
  */
 export async function pushReviewsToCloud(updatedWords, studyLog, settings) {
   const cloudUrl = resolveCloudSyncUrl(settings);
@@ -417,9 +1145,14 @@ export async function pushReviewsToCloud(updatedWords, studyLog, settings) {
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({
       action: 'review_batch',
+      mode: CLOUD_SYNC_MODE_V7,
       pin: settings?.bridgePin || '',
       user_id: identity.userId,
       sheet_tab: identity.sheetTabName,
+      personal_tab: identity.personalTabName || '',
+      email: identity.email || '',
+      sync_key: identity.syncKey || '',
+      recovery_code: identity.recoveryCode6 || '',
       updates: updatedWords,
       study_log: studyLog || null,
     }),
@@ -429,7 +1162,7 @@ export async function pushReviewsToCloud(updatedWords, studyLog, settings) {
 }
 
 /**
- * Local Zero-Wipe merge + instant per-user cloud upsert (preserves personal `note`)
+ * Local Zero-Wipe merge + instant per-user cloud upsert (preserves personal `note` & multi-notebook tags)
  */
 export async function upsertWordsEverywhere(incomingWords, settings = {}, source = 'pwa_quick_add') {
   const existing = loadLocalVocab();
@@ -448,7 +1181,7 @@ export async function upsertWordsEverywhere(incomingWords, settings = {}, source
     try { settings.onLocalDone(mergedRes.merged, identity); } catch (_) { /* ignore */ }
   }
 
-  // Build normalized payload preserving each word's latest `note` & metadata
+  // Build normalized payload preserving each word's latest `note`, `notebooks` & metadata
   const byKey = new Map(mergedRes.merged.map((w) => [w.hanzi_key, w]));
   const cloudWords = [];
   const seenKeys = new Set();
@@ -466,7 +1199,7 @@ export async function upsertWordsEverywhere(incomingWords, settings = {}, source
     try {
       cloud = await pushWordsToCloud(cloudWords, settings, source);
     } catch (err) {
-      cloud = { ok: false, error: err?.message || String(err) };
+      cloud = { ok: false, queued: true, error: err?.message || String(err) };
     }
   }
   return {
@@ -477,7 +1210,7 @@ export async function upsertWordsEverywhere(incomingWords, settings = {}, source
 }
 
 /**
- * Updates personal `note` for an existing saved word locally & syncs to user's Google Sheet tab.
+ * Updates personal `note` for an existing saved word locally & syncs to cloud.
  */
 export async function updateWordNoteEverywhere(hanzi, note, settings = {}) {
   const key = normalizeHanziKey(hanzi);
@@ -510,7 +1243,7 @@ export async function updateWordNoteEverywhere(hanzi, note, settings = {}) {
     try {
       cloud = await pushWordsToCloud([updatedEntry], settings, 'note_update');
     } catch (err) {
-      cloud = { ok: false, error: err?.message || String(err) };
+      cloud = { ok: false, queued: true, error: err?.message || String(err) };
     }
   }
 
@@ -523,7 +1256,10 @@ export async function updateWordNoteEverywhere(hanzi, note, settings = {}) {
 }
 
 /**
- * Removes (unsaves) a word from local notebook immediately & sends `{ action: 'delete' }` to user's Sheet tab.
+ * Removes (unsaves) a word from local notebook immediately & syncs to cloud.
+ * Multi-notebook safe: if `{ notebookId }` points to a custom notebook and the word also
+ * belongs to other notebooks (e.g. `my_notebook`), removes ONLY that notebook tag without
+ * deleting the word globally!
  */
 export async function removeWordEverywhere(hanzi, settings = {}) {
   const key = normalizeHanziKey(hanzi);
@@ -531,7 +1267,65 @@ export async function removeWordEverywhere(hanzi, settings = {}) {
     return { ok: false, removed: false, error: 'INVALID_HANZI', cloud: null };
   }
 
+  const rawNbId = settings?.notebookId ? normalizeCustomNotebookIdRaw(settings.notebookId) : '';
+  const isCustomNotebookTarget = Boolean(rawNbId && !isDefaultNotebookName(rawNbId));
+
   const existing = loadLocalVocab();
+  const targetIdx = existing.findIndex((w) => w.hanzi_key === key || w.hanzi === key);
+
+  // If deleting from a custom notebook and word exists in multiple notebooks -> untag ONLY!
+  if (isCustomNotebookTarget && targetIdx !== -1) {
+    const targetWord = existing[targetIdx];
+    const currentNotebooks = Array.isArray(targetWord.notebooks) && targetWord.notebooks.length > 0
+      ? targetWord.notebooks.slice()
+      : [targetWord.notebook || DEFAULT_NOTEBOOK];
+    const nextNotebooks = currentNotebooks.filter((nb) => nb !== rawNbId);
+
+    if (nextNotebooks.length > 0 && nextNotebooks.length < currentNotebooks.length) {
+      const nowIso = new Date().toISOString();
+      const updatedEntry = {
+        ...targetWord,
+        notebook: nextNotebooks[0],
+        notebooks: nextNotebooks,
+        updated_at: nowIso,
+      };
+      const nextList = existing.slice();
+      nextList[targetIdx] = updatedEntry;
+      saveLocalVocab(nextList);
+
+      const identity = resolveIdentityForRequest(settings);
+      if (typeof settings?.onLocalDone === 'function') {
+        try { settings.onLocalDone(nextList, true, identity); } catch (_) { /* ignore */ }
+      }
+
+      const cloudUrl = resolveCloudSyncUrl(settings);
+      let cloud = null;
+      if (cloudUrl) {
+        try {
+          cloud = await pushWordsToCloud([updatedEntry], settings, 'notebook_untag');
+        } catch (err) {
+          cloud = { ok: false, queued: true, error: err?.message || String(err) };
+        }
+      }
+
+      return {
+        ok: true,
+        word: key,
+        removed: true,
+        removedFromNotebookOnly: rawNbId,
+        entry: updatedEntry,
+        remaining_count: nextList.length,
+        identity,
+        local: {
+          removed: true,
+          total_active: nextList.filter((w) => w.status !== 'archived').length,
+        },
+        cloud,
+      };
+    }
+  }
+
+  // Otherwise delete word globally & send `{ action: 'delete' }` to cloud
   const remaining = existing.filter((w) => w.hanzi_key !== key && w.hanzi !== key);
   const removed = remaining.length !== existing.length;
   if (removed) {
@@ -546,22 +1340,9 @@ export async function removeWordEverywhere(hanzi, settings = {}) {
   let cloud = null;
   if (cloudUrl) {
     try {
-      const resp = await fetch(cloudUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'delete',
-          pin: settings?.bridgePin || '',
-          word: key,
-          hanzi_key: key,
-          user_id: identity.userId,
-          sheet_tab: identity.sheetTabName,
-        }),
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      cloud = await resp.json();
+      cloud = await deleteFromCloud(key, settings);
     } catch (err) {
-      cloud = { ok: false, error: err?.message || String(err) };
+      cloud = { ok: false, queued: true, error: err?.message || String(err) };
     }
   }
 

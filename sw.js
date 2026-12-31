@@ -7,6 +7,7 @@ const PRESERVED_CACHES = new Set([
   DICT_INDEX_CACHE,
   CONTENT_CACHE,
   DICT_SHARDS_CACHE,
+  'hancidian-tts-v7',
   'alibaba-hanzii-dict-v2.0.0',
 ]);
 
@@ -21,7 +22,9 @@ const SHELL_ASSETS = [
   './src/styles_v3.css',
   './src/styles_v4_hancidian.css',
   './src/styles_v6_tet2027.css',
+  './src/styles_v7.css',
   './src/app.js',
+  './src/core/runtime_config.js',
   './src/core/vocab_schema.js',
   './src/core/srs_engine.js',
   './src/core/gemini_guard.js',
@@ -39,16 +42,21 @@ const SHELL_ASSETS = [
   './src/services/procedural_exercise_engine.js',
   './src/services/hsk3_exam_engine.js',
   './src/services/hsk_audio_engine.js',
+  './src/services/hsk_exam_translator.js',
+  './src/services/pronunciation_dsp.js',
   './src/services/traffic_guard.js',
   './src/services/web_image_loader.js',
   './src/services/homework_ai.js',
   './src/services/reminder_streak.js',
   './src/ui/display_toolbar.js',
   './src/ui/visual_card_ui.js',
+  './src/ui/syn_ant_ui.js',
   './src/ui/word_practice_v3_ui.js',
   './src/ui/hsk_exam_studio_ui.js',
   './src/ui/study_topics_1600_ui.js',
   './src/ui/notebook_studio_ui.js',
+  './src/ui/pronunciation_studio_ui.js',
+  './src/ui/gmail_sync_modal.js',
   './src/ui/vanphong_badge_ui.js',
 ];
 
@@ -77,14 +85,21 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Never cache version.json, live Google APIs, Cloudflare traffic API, or external Wikipedia/Wikimedia image APIs
+  // Never cache version.json, live Cloudflare Worker APIs, Google APIs, or external image search APIs
   if (
     url.pathname.endsWith('/version.json') ||
     url.pathname.includes('/api/traffic/') ||
+    url.pathname.includes('/api/tts') ||
+    url.pathname.includes('/api/translate') ||
+    url.pathname.includes('/api/image-search') ||
+    url.pathname.includes('/api/image-proxy') ||
+    url.hostname.includes('workers.dev') ||
     url.hostname.includes('googleapis.com') ||
     url.hostname.includes('script.google.com') ||
     url.hostname.includes('wikipedia.org') ||
-    url.hostname.includes('wikimedia.org')
+    url.hostname.includes('wikimedia.org') ||
+    url.hostname.includes('wikidata.org') ||
+    url.hostname.includes('openverse.org')
   ) {
     event.respondWith(fetch(req));
     return;
