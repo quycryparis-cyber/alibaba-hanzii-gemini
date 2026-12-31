@@ -39,9 +39,14 @@ import {
   generateStudyExercises,
 } from './services/gemini_client.js';
 import {
+  getVoicePrefs,
+  setVoicePrefs,
   speakChinese,
   startChineseListening,
 } from './services/speech_engine.js';
+import {
+  autoTranslateText,
+} from './services/auto_translate_engine.js';
 import {
   WritingBoardController,
   extractHanziChars,
@@ -54,6 +59,7 @@ import {
   formatScriptText,
   getCuratedShowcaseWords,
   getDictMeta,
+  getIndexEntrySync,
   getLookupCount,
   getRadicalsList,
   getUserNotes,
@@ -129,13 +135,54 @@ import {
   renderVanPhongWidget,
 } from './ui/vanphong_badge_ui.js';
 import {
+  auditChineseNaturalness,
   cleanDictGlossNatural,
+  getNaturalnessBadgeInfo,
 } from './core/van_phong_tu_nhien.js';
+import {
+  SIMPLE_HSK12_RADICALS,
+  getCurriculumForLevel,
+} from './core/hsk_curriculum_matrix.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGE_SIZE = 24;
 const TRAFFIC_WORKER_URL_KEY = 'hancidian_traffic_worker_url_v5';
+const APPEARANCE_V6_KEY = 'hancidian_appearance_v6';
+const VOICE_PREFS_EVENT = 'hancidian:voice-prefs-changed';
 let homeworkSeed = 0;
+
+function loadAppearanceV6() {
+  const defaults = { bgTheme: 'tet2027', bgBrightness: 92 };
+  try {
+    const raw = window.localStorage.getItem(APPEARANCE_V6_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    const bgTheme = parsed?.bgTheme === 'minimal' ? 'minimal' : 'tet2027';
+    const num = Number(parsed?.bgBrightness);
+    const bgBrightness = Number.isFinite(num) ? Math.max(60, Math.min(110, Math.round(num))) : 92;
+    return { bgTheme, bgBrightness };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveAppearanceV6(partial = {}) {
+  const cur = loadAppearanceV6();
+  const next = {
+    bgTheme: partial.bgTheme !== undefined
+      ? (partial.bgTheme === 'minimal' ? 'minimal' : 'tet2027')
+      : cur.bgTheme,
+    bgBrightness: partial.bgBrightness !== undefined
+      ? Math.max(60, Math.min(110, Math.round(Number(partial.bgBrightness) || 92)))
+      : cur.bgBrightness,
+  };
+  try {
+    window.localStorage.setItem(APPEARANCE_V6_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
 
 function loadTrafficWorkerUrl() {
   try {
@@ -173,6 +220,7 @@ function resolveReminderLabel(rawLabel) {
 const state = {
   settings: loadSettings(),
   profile: getUserProfile(),
+  appearance: loadAppearanceV6(),
   reminder: loadReminderConfig(),
   streak: loadStreakState(),
   vocab: loadLocalVocab(),
@@ -210,6 +258,7 @@ const state = {
   // Translate & Tutor state
   transDirection: 'auto',
   lastTransText: '',
+  lastTransChinese: '',
 
   // Homework Studio state
   activeHwSubpane: 'hsk600',
@@ -293,16 +342,33 @@ function syncExercisePinyinScopes(prefs) {
   const active = prefs || getDisplayPrefs();
   const hideEx = Boolean(active.hideExercisePinyin);
   const hideVi = Boolean(active.hideVietnamese);
+  const hwForcePinyin = Boolean(state.homeworkPack?.force_show_pinyin);
+
   ['hwWorkspace', 'detailInlinePracticeBanner', 'exerciseWorkspace'].forEach((id) => {
     const el = $(id);
-    if (el) el.classList.toggle('exercise-hide-pinyin', hideEx);
+    if (!el) return;
+    if (id === 'hwWorkspace') {
+      el.classList.toggle('vp-pinyin-no-hide', hwForcePinyin);
+      el.dataset.forceShowPinyin = hwForcePinyin ? '1' : '0';
+      el.classList.toggle('exercise-hide-pinyin', hwForcePinyin ? false : hideEx);
+    } else {
+      el.classList.toggle('exercise-hide-pinyin', hideEx);
+    }
   });
 
   const pyBtnHw = $('btnHwTogglePinyin');
   if (pyBtnHw) {
-    pyBtnHw.classList.toggle('active', hideEx);
-    pyBtnHw.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
-    pyBtnHw.textContent = hideEx ? '👁 Hiện Pinyin bài tập' : '👁 Ẩn Pinyin bài tập';
+    if (hwForcePinyin) {
+      pyBtnHw.classList.remove('active');
+      pyBtnHw.setAttribute('aria-pressed', 'false');
+      pyBtnHw.textContent = '📌 Pinyin luôn bật (HSK 1–2)';
+      pyBtnHw.title = 'HSK 1–2 luôn hiển thị Pinyin hỗ trợ đọc thanh điệu';
+    } else {
+      pyBtnHw.classList.toggle('active', hideEx);
+      pyBtnHw.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
+      pyBtnHw.textContent = hideEx ? '👁 Hiện Pinyin bài tập' : '👁 Ẩn Pinyin bài tập';
+      pyBtnHw.title = 'Ẩn hoặc hiện Pinyin trong khung bài tập';
+    }
   }
   const pyBtnSkills = $('btnSkills4TogglePinyin');
   if (pyBtnSkills) {
@@ -533,9 +599,38 @@ function formatNumberVi(n) {
 function applyProfileAndTheme() {
   const p = state.profile;
   const theme = p.theme === 'light' ? 'light' : 'dark';
+  const appCfg = state.appearance || loadAppearanceV6();
+  const bgTheme = appCfg.bgTheme === 'minimal' ? 'minimal' : 'tet2027';
+  const bgBrightness = Number.isFinite(Number(appCfg.bgBrightness))
+    ? Math.max(60, Math.min(110, Math.round(Number(appCfg.bgBrightness))))
+    : 92;
+
   document.documentElement.dataset.theme = theme;
+  document.documentElement.setAttribute('data-bg-theme', bgTheme);
+  document.documentElement.style.setProperty('--hc-bg-brightness', String(bgBrightness / 100));
+
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) metaTheme.content = theme === 'light' ? '#FFFFFF' : '#0D9488';
+
+  const quickThemeBtn = $('btnThemeQuickToggle');
+  if (quickThemeBtn) {
+    quickThemeBtn.textContent = theme === 'light' ? '☀️' : '🌙';
+    quickThemeBtn.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
+    quickThemeBtn.title = theme === 'light'
+      ? 'Đang ở chế độ Sáng — bấm để chuyển Tối'
+      : 'Đang ở chế độ Tối — bấm để chuyển Sáng';
+  }
+
+  const bgThemeBtn = $('btnBgThemeToggle');
+  if (bgThemeBtn) {
+    const isTet = bgTheme === 'tet2027';
+    bgThemeBtn.classList.toggle('active', isTet);
+    bgThemeBtn.setAttribute('aria-pressed', isTet ? 'true' : 'false');
+    bgThemeBtn.textContent = isTet ? '🏮 Tết 2027' : '🎨 Nền tối giản';
+    bgThemeBtn.title = isTet
+      ? 'Đang bật nền Tết Đinh Mùi 2027 — bấm để chuyển nền tối giản'
+      : 'Đang ở nền tối giản — bấm để bật nền Tết Đinh Mùi 2027';
+  }
 
   const displayName = resolveDisplayUserName(p.name);
   if ($('topAvatar')) $('topAvatar').textContent = p.avatar || '🥑';
@@ -2385,6 +2480,75 @@ function renderDetailHanziTab(w) {
   });
 }
 
+function renderWritingScoreCard(cardEl, result) {
+  if (!cardEl) return;
+  if (!result || result.empty) {
+    cardEl.classList.add('hidden');
+    cardEl.innerHTML = '';
+    return;
+  }
+  const score = Math.max(0, Math.min(100, Math.round(Number(result.score) || 0)));
+  const matchPct = Math.max(0, Math.min(100, Math.round(Number(result.matchPct ?? (100 - (result.deviationPct || 0))))));
+  const deviationPct = Math.max(0, Math.min(100, Math.round(Number(result.deviationPct) || 0)));
+  const centerScore = Math.max(0, Math.min(100, Math.round(Number(result.centerScore) || 0)));
+
+  const toneClass = score >= 75 ? 'is-great' : score >= 50 ? 'is-good' : 'is-retry';
+  const matchTone = matchPct >= 75 ? 'is-good' : matchPct >= 50 ? 'is-warn' : 'is-bad';
+  const devTone = deviationPct <= 25 ? 'is-good' : deviationPct <= 48 ? 'is-warn' : 'is-bad';
+  const balTone = centerScore >= 75 ? 'is-good' : centerScore >= 50 ? 'is-warn' : 'is-bad';
+
+  const headline = score >= 88
+    ? `Xuất sắc! Chữ "${result.char || ''}" viết cân đối và rất chuẩn nét.`
+    : score >= 75
+      ? `Khá chuẩn! Chữ "${result.char || ''}" đẹp mắt, chỉ hơi lệch nhẹ vài đoạn.`
+      : score >= 55
+        ? `Đã ra dáng chữ "${result.char || ''}" — chỉnh nhẹ các nét vàng/đỏ để tròn hơn nhé!`
+        : `Chữ "${result.char || ''}" còn lệch khá nhiều — bấm "Xem nét mẫu" rồi viết lại nhé!`;
+
+  cardEl.className = `wb-score-card ${toneClass}`;
+  cardEl.innerHTML = `
+    <div class="wb-score-ring" style="--wb-score-pct:${score};">
+      ${score}
+      <small>/100</small>
+    </div>
+    <div class="wb-score-body">
+      <div class="wb-score-headline">${escapeHtml(headline)}</div>
+      <div class="wb-metrics-row">
+        <span class="wb-metric-pill ${matchTone}">Độ khớp nét ${matchPct}%</span>
+        <span class="wb-metric-pill ${devTone}">Độ lệch ${deviationPct}%</span>
+        <span class="wb-metric-pill ${balTone}">Cân đối ${centerScore}%</span>
+      </div>
+    </div>
+  `;
+}
+
+function syncWritingModeControls(prefix, mode) {
+  const isFreehand = mode !== 'guided';
+  const btnFree = $(prefix === 'modal' ? 'btnHwModeFreehand' : 'btnDetailHwModeFreehand');
+  const btnGuided = $(prefix === 'modal' ? 'btnHwModeGuided' : 'btnDetailHwModeGuided');
+  const btnEval = $(prefix === 'modal' ? 'btnHwModalEvaluate' : 'btnDetailHwEvaluate');
+  const btnUndo = $(prefix === 'modal' ? 'btnHwModalUndo' : 'btnDetailHwUndo');
+  const btnClear = $(prefix === 'modal' ? 'btnHwModalClear' : 'btnDetailHwClear');
+  const btnQuiz = $(prefix === 'modal' ? 'btnHwModalQuiz' : 'btnDetailHwQuiz');
+  const scoreCard = $(prefix === 'modal' ? 'hwModalScoreCard' : 'detailHwScoreCard');
+
+  if (btnFree) {
+    btnFree.className = `btn ${isFreehand ? 'btn-coral-sm active' : 'btn-surface-sm'}`;
+    btnFree.setAttribute('aria-pressed', isFreehand ? 'true' : 'false');
+  }
+  if (btnGuided) {
+    btnGuided.className = `btn ${!isFreehand ? 'btn-coral-sm active' : 'btn-surface-sm'}`;
+    btnGuided.setAttribute('aria-pressed', !isFreehand ? 'true' : 'false');
+  }
+  btnEval?.classList.toggle('hidden', !isFreehand);
+  btnUndo?.classList.toggle('hidden', !isFreehand);
+  btnClear?.classList.toggle('hidden', !isFreehand);
+  btnQuiz?.classList.toggle('hidden', isFreehand);
+  if (!isFreehand && scoreCard) {
+    scoreCard.classList.add('hidden');
+  }
+}
+
 function mountDetailHanziChar() {
   if (!state.currentWord) return;
   const mode = getDisplayPrefs().scriptMode;
@@ -2395,12 +2559,17 @@ function mountDetailHanziChar() {
       $('detailHanziBoard'),
       $('detailHanziStatus'),
       (summary) => {
+        if (summary?.mode === 'freehand') {
+          renderWritingScoreCard($('detailHwScoreCard'), summary);
+        }
         showToast(`Viết xong chữ "${summary.char}" (${summary.score}/100 điểm)!`);
         recordTodayActivity('writing', false);
       },
-      { scriptMode: mode }
+      { scriptMode: mode, practiceMode: 'freehand' }
     );
   }
+  $('detailHwScoreCard')?.classList.add('hidden');
+  syncWritingModeControls('detail', state.detailWritingBoard.getPracticeMode());
   state.detailWritingBoard.mountChar(ch, { showOutline: true, startQuiz: true, scriptMode: mode });
 }
 
@@ -2735,9 +2904,18 @@ function mountHandwritingModalChar() {
     state.hwModalBoard = new WritingBoardController(
       $('hwModalBoard'),
       $('hwModalStatus'),
-      (summary) => showToast(`Viết xong chữ "${summary.char}" (${summary.score}/100 điểm)!`)
+      (summary) => {
+        if (summary?.mode === 'freehand') {
+          renderWritingScoreCard($('hwModalScoreCard'), summary);
+        }
+        showToast(`Viết xong chữ "${summary.char}" (${summary.score}/100 điểm)!`);
+        recordTodayActivity('writing', false);
+      },
+      { practiceMode: 'freehand' }
     );
   }
+  $('hwModalScoreCard')?.classList.add('hidden');
+  syncWritingModeControls('modal', state.hwModalBoard.getPracticeMode());
   state.hwModalBoard.mountChar(ch, { showOutline: true, startQuiz: true });
 }
 
@@ -2756,6 +2934,67 @@ function openPronounceModal(wordObj) {
 /* ==========================================================================
    TAB 2: TRANSLATOR & FREE-FORM AI TUTOR
    ========================================================================== */
+function extractChineseWordChipsLocal(zhText, maxChips = 10) {
+  const raw = String(zhText || '').trim();
+  if (!raw || !HANZI_ANY_RE.test(raw)) return [];
+  const chips = [];
+  const seen = new Set();
+  let i = 0;
+  while (i < raw.length && chips.length < maxChips) {
+    if (!HANZI_ANY_RE.test(raw[i])) {
+      i += 1;
+      continue;
+    }
+    let matched = null;
+    const lim = Math.min(4, raw.length - i);
+    for (let len = lim; len >= 1; len -= 1) {
+      const sub = raw.slice(i, i + len);
+      const entry = getIndexEntrySync(sub);
+      if (entry && entry.w) {
+        matched = { len, entry };
+        break;
+      }
+    }
+    if (matched) {
+      if (!seen.has(matched.entry.w) && (matched.entry.w.length >= 2 || matched.entry.vi)) {
+        seen.add(matched.entry.w);
+        chips.push({
+          w: matched.entry.w,
+          py: matched.entry.py || '',
+          vi: cleanDictGlossNatural(matched.entry.vi || '').split(/[;；]/)[0] || '',
+        });
+      }
+      i += matched.len;
+    } else {
+      i += 1;
+    }
+  }
+  return chips;
+}
+
+function renderChineseNaturalAuditCard(mountEl, audit, improvements = []) {
+  if (!mountEl || !audit) return;
+  const meta = getNaturalnessBadgeInfo(audit);
+  const items = [];
+  if (Array.isArray(improvements) && improvements.length > 0) {
+    items.push(...improvements.map((s) => `✨ ${s}`));
+  }
+  if (Array.isArray(audit.issues) && audit.issues.length > 0) {
+    items.push(...audit.issues);
+  }
+  mountEl.innerHTML = `
+    <div class="auto-tr-diff" style="margin-top:10px;">
+      <div class="auto-tr-diff-head">
+        <span>Văn Phong Tự Nhiên (Tiếng Trung)</span>
+        <span class="auto-tr-badge ${meta.tone === 'good' ? 'is-natural' : meta.tone === 'ok' ? '' : 'is-formal'}">
+          ${escapeHtml(meta.icon)} ${escapeHtml(meta.grade)} · Mùi AI ${meta.aiRiskScore}/100 · Dễ hiểu ${meta.readabilityScore}/100
+        </span>
+      </div>
+      ${items.length ? `<div class="muted-sm" style="margin:0;">${items.slice(0, 3).map((x) => `<div>• ${escapeHtml(x)}</div>`).join('')}</div>` : ''}
+    </div>
+  `;
+}
+
 async function handleRunTranslate() {
   const text = ($('transInput')?.value || '').trim();
   if (!text) {
@@ -2767,59 +3006,114 @@ async function handleRunTranslate() {
   btn.textContent = 'Đang dịch...';
 
   try {
-    const dirMap = { auto: 'auto', vi2zh: 'vi_to_zh', zh2vi: 'zh_to_vi' };
-    const res = await askTutorOrTranslate({
-      mode: 'translate',
-      text,
-      direction: dirMap[state.transDirection] || 'auto',
-      vocabContext: activeNotebookWords().slice(0, 15),
-      settings: state.settings,
+    const dirMap = { auto: 'auto', vi2zh: 'vi-zh', zh2vi: 'zh-vi' };
+    const applyNaturalStyle = $('chkTransNaturalStyle') ? Boolean($('chkTransNaturalStyle').checked) : true;
+    const style = $('transChineseStyle')?.value === 'formal' ? 'formal' : 'natural';
+    const directionOpt = dirMap[state.transDirection] || 'auto';
+
+    // 100% Automatic 0-API-Key Bidirectional Translation + VanPhongTuNhien (ZH <-> VI)
+    const autoRes = await autoTranslateText(text, {
+      direction: directionOpt,
+      style,
+      applyNaturalStyle,
+      workerBaseUrl: state.trafficWorkerUrl || '',
     });
 
-    state.lastTransText = res.translated_text || '';
+    if (!autoRes || !autoRes.ok) {
+      throw new Error(autoRes?.error || 'Không thể dịch nội dung lúc này.');
+    }
+
+    const finalText = autoRes.translation || '';
+    const rawText = autoRes.raw_translation || '';
+    const direction = autoRes.direction || (HANZI_ANY_RE.test(finalText) ? 'vi-zh' : 'zh-vi');
+    const chineseSide = direction === 'vi-zh' ? finalText : text;
+
+    state.lastTransText = finalText;
+    state.lastTransChinese = chineseSide;
     $('transResultCard').classList.remove('hidden');
+
+    const badgeEl = $('transSourceBadge');
+    if (badgeEl) {
+      badgeEl.textContent = autoRes.mode_label || 'Dịch tự động + Văn Phong Tự Nhiên';
+      badgeEl.className = `auto-tr-badge ${applyNaturalStyle ? 'is-natural' : ''}`;
+    }
+
     const mainOut = $('transOutputMain');
-    if (HANZI_ANY_RE.test(state.lastTransText)) {
-      setCnElement(mainOut, state.lastTransText);
+    if (HANZI_ANY_RE.test(finalText)) {
+      setCnElement(mainOut, finalText);
     } else {
       mainOut.removeAttribute('data-cn-simp');
       mainOut.removeAttribute('data-cn-trad');
-      mainOut.textContent = state.lastTransText || '(Không có bản dịch)';
+      mainOut.textContent = finalText || '(Không có bản dịch)';
     }
-    $('transOutputPinyin').textContent = res.pinyin || '';
-    $('transOutputLiteral').textContent = res.literal_vi ? `Dịch sát nghĩa: ${res.literal_vi}` : '';
-    $('transOutputNote').textContent = res.usage_note_vi || '';
 
-    // Mount VanPhongTuNhien 1-click audit & naturalizer on Tab 2 translation output
+    $('transOutputPinyin').textContent = autoRes.pinyin || '';
+    $('transOutputLiteral').textContent = '';
+
+    const diffBox = $('transDiffBox');
+    const hasDiff = Boolean(applyNaturalStyle && rawText && finalText && rawText.trim() !== finalText.trim());
+    if (diffBox) {
+      if (hasDiff) {
+        const impList = Array.isArray(autoRes.improvements) ? autoRes.improvements : [];
+        diffBox.classList.remove('hidden');
+        diffBox.innerHTML = `
+          <div class="auto-tr-diff-head">
+            <span>✨ So sánh Trước / Sau khi tinh chỉnh Văn Phong Tự Nhiên</span>
+            <span class="auto-tr-badge is-natural">${direction === 'vi-zh' ? 'Việt → Trung' : 'Trung → Việt'}</span>
+          </div>
+          <div class="auto-tr-diff-grid">
+            <div class="auto-tr-diff-col is-raw">
+              <span class="auto-tr-diff-label">Bản dịch thô</span>
+              <div>${escapeHtml(rawText)}</div>
+            </div>
+            <div class="auto-tr-diff-col is-natural">
+              <span class="auto-tr-diff-label">Sau khi làm tự nhiên</span>
+              <div>${escapeHtml(finalText)}</div>
+            </div>
+          </div>
+          ${impList.length ? `<div class="muted-sm" style="margin:0;">${impList.slice(0, 3).map((it) => `• ${escapeHtml(it)}`).join('<br>')}</div>` : ''}
+        `;
+      } else {
+        diffBox.classList.add('hidden');
+        diffBox.innerHTML = '';
+      }
+    }
+
+    const noteEl = $('transOutputNote');
+    if (noteEl) {
+      const impSummary = Array.isArray(autoRes.improvements) && autoRes.improvements.length > 0
+        ? `Tinh chỉnh tự nhiên: ${autoRes.improvements[0]}`
+        : '';
+      noteEl.textContent = impSummary;
+    }
+
+    // Mount VanPhongTuNhien naturalness audit widget for BOTH ZH->VI and VI->ZH
     const vpMount = $('transVanPhongMount');
     if (vpMount) {
-      const isViOutput = Boolean(state.lastTransText && !HANZI_ANY_RE.test(state.lastTransText));
-      const auditText = isViOutput
-        ? state.lastTransText
-        : (res.usage_note_vi || res.literal_vi || '');
-      if (auditText.trim()) {
-        renderVanPhongWidget(vpMount, auditText, {
+      if (direction === 'zh-vi' && finalText) {
+        renderVanPhongWidget(vpMount, finalText, {
           compact: false,
           showIssues: true,
           showPreview: true,
           onPolished(polished) {
-            if (isViOutput) {
-              state.lastTransText = polished;
-              $('transOutputMain').textContent = polished;
-            } else {
-              $('transOutputNote').textContent = polished;
-            }
+            state.lastTransText = polished;
+            $('transOutputMain').textContent = polished;
             showToast('✨ Đã chuẩn hóa bản dịch sang Văn Phong Tự Nhiên!');
           },
         });
+      } else if (direction === 'vi-zh' && finalText) {
+        const zhAudit = autoRes.natural_audit || auditChineseNaturalness(finalText);
+        renderChineseNaturalAuditCard(vpMount, zhAudit, autoRes.improvements);
       } else {
         vpMount.textContent = '';
       }
     }
 
+    // Extract clickable HanCidian dictionary word chips from the Chinese side (0-Token)
     const chipsWrap = $('transWordChips');
     chipsWrap.innerHTML = '';
-    (res.key_words || []).forEach((kw) => {
+    const keyWords = extractChineseWordChipsLocal(chineseSide, 10);
+    keyWords.forEach((kw) => {
       const btnChip = document.createElement('button');
       btnChip.type = 'button';
       btnChip.className = 'trans-word-chip';
@@ -3030,6 +3324,32 @@ function renderHwWordPicker() {
   });
 }
 
+function renderHwCurriculumBanner(difficultyStr, pack = null) {
+  const banner = $('hwCurriculumBanner');
+  if (!banner) return;
+  const levelStr = difficultyStr || pack?.hsk_level_used || pack?.difficulty || $('hwDifficultySelect')?.value || 'HSK 3-4';
+  const cur = getCurriculumForLevel(levelStr);
+  const forcePy = Boolean(pack?.force_show_pinyin ?? cur.forceShowPinyin);
+  const types = Array.isArray(cur.recommended_exercise_types) ? cur.recommended_exercise_types : [];
+  const sampleRadicals = cur.band === 'hsk1-2'
+    ? SIMPLE_HSK12_RADICALS.slice(0, 12).map((r) => `${r.display} (${r.han_viet})`).join(' · ')
+    : '';
+
+  banner.innerHTML = `
+    <div class="hsk-roadmap-head">
+      <h3 class="hsk-roadmap-title">🧭 Lộ trình ${escapeHtml(cur.label)} (${escapeHtml(cur.cefr_approx)} · ~${formatNumberVi(cur.vocab_target)} từ)</h3>
+      <span class="hsk-roadmap-pill ${forcePy ? 'is-pinyin-on' : ''}">
+        ${forcePy ? '📌 Pinyin bắt buộc bật (HSK 1–2)' : '🎯 Luyện đọc trực tiếp chữ Hán'}
+      </span>
+    </div>
+    <p class="hsk-roadmap-desc"><strong>${escapeHtml(cur.stage_name_vi)}</strong> — ${escapeHtml(cur.study_tips_vi)}</p>
+    <div class="hsk-roadmap-pills">
+      ${types.map((t) => `<span class="hsk-roadmap-pill" title="${escapeHtml(t.description_vi || '')}">✓ ${escapeHtml(t.label_vi)}</span>`).join('')}
+    </div>
+    ${sampleRadicals ? `<div class="hsk-roadmap-radicals"><strong>🧩 50 bộ thủ đơn giản HSK 1–2:</strong> <span>${escapeHtml(sampleRadicals)}…</span></div>` : ''}
+  `;
+}
+
 function renderActiveHomeworkPack(pack, { badgeText = '', noticeText = '' } = {}) {
   if (!pack) return;
   state.homeworkPack = pack;
@@ -3048,6 +3368,8 @@ function renderActiveHomeworkPack(pack, { badgeText = '', noticeText = '' } = {}
       `Đề ${pack.seed_code || '#0000'} · ${pack.hsk_level_used || pack.difficulty || 'HSK 3-4'}`;
   }
 
+  renderHwCurriculumBanner(pack.hsk_level_used || pack.difficulty || $('hwDifficultySelect')?.value, pack);
+
   const ws = $('hwWorkspace');
   if (ws) {
     ws.classList.remove('hidden');
@@ -3057,8 +3379,8 @@ function renderActiveHomeworkPack(pack, { badgeText = '', noticeText = '' } = {}
   }
   syncExercisePinyinScopes();
 
-  renderHomeworkMcSection(pack.mc_quizzes || []);
-  renderHomeworkTransSection(pack.vi_to_zh_tasks || []);
+  renderHomeworkMcSection(pack.mc_quizzes || [], Boolean(pack.force_show_pinyin));
+  renderHomeworkTransSection(pack.vi_to_zh_tasks || [], Boolean(pack.force_show_pinyin));
   renderWordOrderPuzzleList($('hwWordOrderList'), pack.word_order_puzzles || [], {
     scoreEl: $('hwWordOrderScore'),
     activityTag: 'homework_word_order',
@@ -3143,26 +3465,34 @@ async function handleGenerateHomework() {
   }
 }
 
-function renderHomeworkMcSection(quizzes) {
+function renderHomeworkMcSection(quizzes, forceShowPinyin = false) {
   const listEl = $('hwMcList');
   listEl.innerHTML = '';
   state.hwMcScore = { correct: 0, total: quizzes.length, answered: new Set() };
   $('hwMcScore').textContent = `0 / ${quizzes.length} đúng`;
 
   quizzes.forEach((q, idx) => {
-    const isToneQ = Boolean(q.pinyinRequired || q.type === 'pinyin_tone' || q.type === 'tone_pinyin');
+    const isToneQ = Boolean(
+      forceShowPinyin || q.force_show_pinyin || q.pinyinRequired || q.type === 'pinyin_tone' || q.type === 'tone_pinyin'
+    );
     const card = document.createElement('div');
     card.className = 'quiz-card';
 
     const qEl = document.createElement('div');
     qEl.className = 'quiz-q';
-    appendAppStructuredText(qEl, `Câu ${idx + 1}: ${q.question_vi || ''}`, { enableScriptSwitch: true });
+    appendAppStructuredText(qEl, `Câu ${idx + 1}: ${q.question_vi || ''}`, {
+      protectPinyin: isToneQ,
+      enableScriptSwitch: true,
+    });
     card.appendChild(qEl);
 
     if (q.sentence_cn) {
       const sent = document.createElement('div');
       sent.className = 'quiz-sent';
-      appendAppStructuredText(sent, q.sentence_cn, { enableScriptSwitch: true });
+      appendAppStructuredText(sent, q.sentence_cn, {
+        protectPinyin: isToneQ,
+        enableScriptSwitch: true,
+      });
       card.appendChild(sent);
     }
 
@@ -3218,7 +3548,7 @@ function renderHomeworkMcSection(quizzes) {
   });
 }
 
-function renderHomeworkTransSection(tasks) {
+function renderHomeworkTransSection(tasks, forceShowPinyin = false) {
   const listEl = $('hwTransList');
   listEl.innerHTML = '';
 
@@ -3228,7 +3558,9 @@ function renderHomeworkTransSection(tasks) {
 
     const prompt = document.createElement('div');
     prompt.className = 'trans-task-prompt';
-    appendAppStructuredText(prompt, `Câu ${idx + 1}: "${task.vietnamese_prompt || ''}"`);
+    appendAppStructuredText(prompt, `Câu ${idx + 1}: "${task.vietnamese_prompt || ''}"`, {
+      protectPinyin: Boolean(forceShowPinyin),
+    });
     card.appendChild(prompt);
 
     if (Array.isArray(task.required_words) && task.required_words.length > 0) {
@@ -3249,7 +3581,8 @@ function renderHomeworkTransSection(tasks) {
     if (task.hint_pinyin) {
       const hint = document.createElement('div');
       hint.className = 'muted-sm';
-      hint.innerHTML = `Gợi ý Pinyin: <span class="vp-pinyin" title="Chạm để hé xem Pinyin">${escapeHtml(task.hint_pinyin)}</span>`;
+      const pyCls = forceShowPinyin ? 'vp-pinyin vp-pinyin-required' : 'vp-pinyin';
+      hint.innerHTML = `Gợi ý Pinyin: <span class="${pyCls}" title="Chạm để hé xem Pinyin">${escapeHtml(task.hint_pinyin)}</span>`;
       card.appendChild(hint);
     }
 
@@ -4224,9 +4557,15 @@ function updateSettingsSheetPreview(rawAccountName) {
 
 function hydrateSettingsForm() {
   const identity = getOrCreateUserIdentity();
+  const appCfg = state.appearance || loadAppearanceV6();
+  const voicePrefs = getVoicePrefs();
   if ($('cfgUserName')) $('cfgUserName').value = resolveDisplayUserName(state.profile.name);
   if ($('cfgUserAvatar')) $('cfgUserAvatar').value = state.profile.avatar || '🥑';
   if ($('cfgTheme')) $('cfgTheme').value = state.profile.theme || 'dark';
+  if ($('cfgBgTheme')) $('cfgBgTheme').value = appCfg.bgTheme || 'tet2027';
+  if ($('cfgBgBrightnessRange')) $('cfgBgBrightnessRange').value = String(appCfg.bgBrightness ?? 92);
+  if ($('cfgBgBrightnessVal')) $('cfgBgBrightnessVal').textContent = `${appCfg.bgBrightness ?? 92}%`;
+  if ($('cfgVoiceGender')) $('cfgVoiceGender').value = voicePrefs.gender || 'female';
   if ($('cfgUserAccountInput')) $('cfgUserAccountInput').value = identity.accountName || '';
   updateSettingsSheetPreview(identity.accountName || '');
 
@@ -4300,6 +4639,46 @@ function bindEvents() {
   $('btnHomeSettings')?.addEventListener('click', openSettings);
   $('btnHomeReminder')?.addEventListener('click', openSettings);
   $('btnStudyReminderCfg')?.addEventListener('click', openSettings);
+
+  // 1-Tap Dark/Light Theme & Tết 2027 Background Toggles
+  $('btnThemeQuickToggle')?.addEventListener('click', () => {
+    const nextTheme = state.profile.theme === 'light' ? 'dark' : 'light';
+    state.profile = saveUserProfile({ theme: nextTheme });
+    applyProfileAndTheme();
+    if ($('cfgTheme')) $('cfgTheme').value = nextTheme;
+    showToast(nextTheme === 'light' ? '☀️ Đã chuyển sang chế độ Sáng dịu mắt!' : '🌙 Đã chuyển sang chế độ Tối bảo vệ mắt!');
+  });
+
+  $('btnBgThemeToggle')?.addEventListener('click', () => {
+    const curBg = state.appearance?.bgTheme === 'minimal' ? 'minimal' : 'tet2027';
+    const nextBg = curBg === 'tet2027' ? 'minimal' : 'tet2027';
+    state.appearance = saveAppearanceV6({ bgTheme: nextBg });
+    applyProfileAndTheme();
+    if ($('cfgBgTheme')) $('cfgBgTheme').value = nextBg;
+    showToast(
+      nextBg === 'tet2027'
+        ? '🏮 Đã bật hình nền Tết Đinh Mùi 2027 dịu mắt!'
+        : '🎨 Đã chuyển sang nền tối giản không họa tiết.'
+    );
+  });
+
+  $('cfgBgBrightnessRange')?.addEventListener('input', (ev) => {
+    const val = Math.max(60, Math.min(110, Math.round(Number(ev.target.value) || 92)));
+    if ($('cfgBgBrightnessVal')) $('cfgBgBrightnessVal').textContent = `${val}%`;
+    state.appearance = saveAppearanceV6({ bgBrightness: val });
+    applyProfileAndTheme();
+  });
+
+  $('cfgBgTheme')?.addEventListener('change', (ev) => {
+    const nextBg = ev.target.value === 'minimal' ? 'minimal' : 'tet2027';
+    state.appearance = saveAppearanceV6({ bgTheme: nextBg });
+    applyProfileAndTheme();
+  });
+
+  window.addEventListener(VOICE_PREFS_EVENT, (ev) => {
+    const gender = ev?.detail?.gender || getVoicePrefs().gender;
+    if ($('cfgVoiceGender')) $('cfgVoiceGender').value = gender;
+  });
 
   // Edit profile name inline / modal
   $('btnEditProfile')?.addEventListener('click', () => {
@@ -4570,7 +4949,31 @@ function bindEvents() {
     showToast('Đã lưu ghi chú cá nhân cho từ này!');
   });
 
-  // Detail Hanzi Writer controls
+  // Detail Hanzi Writer controls (Freehand default + Guided mode)
+  $('btnDetailHwModeFreehand')?.addEventListener('click', () => {
+    state.detailWritingBoard?.setPracticeMode('freehand');
+    syncWritingModeControls('detail', 'freehand');
+    $('detailHwScoreCard')?.classList.add('hidden');
+  });
+  $('btnDetailHwModeGuided')?.addEventListener('click', () => {
+    state.detailWritingBoard?.setPracticeMode('guided');
+    syncWritingModeControls('detail', 'guided');
+    $('detailHwScoreCard')?.classList.add('hidden');
+  });
+  $('btnDetailHwEvaluate')?.addEventListener('click', () => {
+    const res = state.detailWritingBoard?.evaluateFreehand();
+    if (res && !res.empty) {
+      renderWritingScoreCard($('detailHwScoreCard'), res);
+    }
+  });
+  $('btnDetailHwUndo')?.addEventListener('click', () => {
+    state.detailWritingBoard?.undoStroke();
+    $('detailHwScoreCard')?.classList.add('hidden');
+  });
+  $('btnDetailHwClear')?.addEventListener('click', () => {
+    state.detailWritingBoard?.clearBoard();
+    $('detailHwScoreCard')?.classList.add('hidden');
+  });
   $('btnDetailHwAnimate')?.addEventListener('click', () => state.detailWritingBoard?.animate());
   $('btnDetailHwQuiz')?.addEventListener('click', () => state.detailWritingBoard?.startQuiz());
   $('btnDetailHwOutline')?.addEventListener('click', () => state.detailWritingBoard?.toggleOutline());
@@ -4589,13 +4992,37 @@ function bindEvents() {
   });
   $('btnClearRadicalSelect')?.addEventListener('click', renderRadicalsGrid);
 
-  // Handwriting Modal controls
+  // Handwriting Modal controls (Freehand default + Guided mode)
   $('btnHwModalLoad')?.addEventListener('click', () => loadHandwritingModalText($('hwModalInput').value));
   $('btnHwModalLookup')?.addEventListener('click', () => {
     const val = $('hwModalInput').value.trim();
     if (!val) return;
     closeModal('handwritingModal');
     openWordDetail(val);
+  });
+  $('btnHwModeFreehand')?.addEventListener('click', () => {
+    state.hwModalBoard?.setPracticeMode('freehand');
+    syncWritingModeControls('modal', 'freehand');
+    $('hwModalScoreCard')?.classList.add('hidden');
+  });
+  $('btnHwModeGuided')?.addEventListener('click', () => {
+    state.hwModalBoard?.setPracticeMode('guided');
+    syncWritingModeControls('modal', 'guided');
+    $('hwModalScoreCard')?.classList.add('hidden');
+  });
+  $('btnHwModalEvaluate')?.addEventListener('click', () => {
+    const res = state.hwModalBoard?.evaluateFreehand();
+    if (res && !res.empty) {
+      renderWritingScoreCard($('hwModalScoreCard'), res);
+    }
+  });
+  $('btnHwModalUndo')?.addEventListener('click', () => {
+    state.hwModalBoard?.undoStroke();
+    $('hwModalScoreCard')?.classList.add('hidden');
+  });
+  $('btnHwModalClear')?.addEventListener('click', () => {
+    state.hwModalBoard?.clearBoard();
+    $('hwModalScoreCard')?.classList.add('hidden');
   });
   $('btnHwModalAnimate')?.addEventListener('click', () => state.hwModalBoard?.animate());
   $('btnHwModalQuiz')?.addEventListener('click', () => state.hwModalBoard?.startQuiz());
@@ -4649,6 +5076,10 @@ function bindEvents() {
   $('btnTransClear')?.addEventListener('click', () => {
     $('transInput').value = '';
     $('transResultCard').classList.add('hidden');
+    if ($('transDiffBox')) {
+      $('transDiffBox').classList.add('hidden');
+      $('transDiffBox').innerHTML = '';
+    }
     if ($('transVanPhongMount')) $('transVanPhongMount').textContent = '';
   });
   $('btnTransVoice')?.addEventListener('click', () => {
@@ -4660,7 +5091,8 @@ function bindEvents() {
     });
   });
   $('btnTransSpeak')?.addEventListener('click', () => {
-    if (state.lastTransText) speakChinese(state.lastTransText, 0.9);
+    const toSpeak = state.lastTransChinese || state.lastTransText;
+    if (toSpeak) speakChinese(toSpeak, 0.9);
   });
   $('btnTransCopy')?.addEventListener('click', async () => {
     if (!state.lastTransText) return;
@@ -4704,6 +5136,8 @@ function bindEvents() {
     }
   });
   $('hwDifficultySelect')?.addEventListener('change', () => {
+    const difficulty = $('hwDifficultySelect')?.value || 'HSK 3-4';
+    renderHwCurriculumBanner(difficulty);
     const val = $('hwTopicSelect')?.value || state.activeHwTopicId || 'unique_china';
     if (val !== 'custom') {
       loadPrebuiltHomeworkInstant(val);
@@ -4712,6 +5146,11 @@ function bindEvents() {
   $('btnGenerateHomework')?.addEventListener('click', handleGenerateHomework);
   $('btnBuildHomework')?.addEventListener('click', handleGenerateHomework);
   const handleToggleExercisePinyinClick = () => {
+    if (state.homeworkPack?.force_show_pinyin) {
+      showToast('📌 HSK 1–2 luôn hiển thị Pinyin để hỗ trợ đọc chuẩn thanh điệu!');
+      syncExercisePinyinScopes();
+      return;
+    }
     const next = toggleHideExercisePinyin();
     syncExercisePinyinScopes(next);
     showToast(
@@ -5119,6 +5558,10 @@ function bindEvents() {
       avatar: $('cfgUserAvatar').value || '🥑',
       theme: $('cfgTheme').value === 'light' ? 'light' : 'dark',
     });
+    state.appearance = saveAppearanceV6({
+      bgTheme: $('cfgBgTheme')?.value === 'minimal' ? 'minimal' : 'tet2027',
+      bgBrightness: Number($('cfgBgBrightnessRange')?.value) || 92,
+    });
     const nextIdentity = saveUserIdentity({
       accountName: $('cfgUserAccountInput')?.value.trim() || '',
     });
@@ -5129,6 +5572,14 @@ function bindEvents() {
     });
     state.trafficWorkerUrl = saveTrafficWorkerUrl($('cfgTrafficWorkerUrl')?.value || '');
     state.trafficGuardCtrl?.setWorkerUrl?.(state.trafficWorkerUrl);
+    const updatedVoice = setVoicePrefs({
+      gender: $('cfgVoiceGender')?.value === 'male' ? 'male' : 'female',
+      ttsProxyUrl: state.trafficWorkerUrl || '',
+    });
+    if (typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(VOICE_PREFS_EVENT, { detail: updatedVoice }));
+    }
+    state.displayToolbarCtrl?.sync?.();
 
     state.settings = saveSettings({
       geminiApiKey: $('cfgGeminiKey').value.trim(),
@@ -5321,6 +5772,7 @@ function initPwaInstallController() {
 async function init() {
   applyProfileAndTheme();
   applyDisplayPrefsToDocument();
+  setVoicePrefs({ ttsProxyUrl: state.trafficWorkerUrl || '' });
   initPwaInstallController();
   state.uiHostAdapter = createUiHostAdapter();
   state.displayToolbarCtrl = mountDisplayToolbar($('globalDisplayToolbar'), state.uiHostAdapter);

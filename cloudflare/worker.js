@@ -1,11 +1,13 @@
 /**
- * HanCidian v5.0.0 — Cloudflare Worker Traffic Guard & Real-Time Presence Counter
+ * HanCidian v6.0.0 — Cloudflare Worker Traffic Guard, CORS-Safe Auto-Translate & Neural TTS Proxy
  * Pure ES Module · 0 external dependencies · KV Binding: `TRAFFIC_KV`
  *
  * Endpoints:
  *   - POST /api/traffic/enter     : Enforces hard hourly cap (default 300 new visits/hour, TTL 7200s)
  *   - POST /api/traffic/heartbeat : Tracks real-time online sessions (TTL 90s) & returns exact `online_now`
  *   - GET  /api/traffic/status    : Returns live `online_now`, `hourly_visits`, `hourly_cap`, `hour_label`
+ *   - GET/POST /api/translate     : CORS-safe bidirectional forwarder to Google Translate (`client=gtx`)
+ *   - GET/POST /api/tts           : CORS-safe Mandarin Neural/MP3 audio proxy (`voice=female|male`, `rate`)
  *
  * Deploy: `cd cloudflare && npx wrangler deploy`
  */
@@ -14,6 +16,11 @@ const DEFAULT_HOURLY_CAP = 300;
 const DEFAULT_TZ_OFFSET_HOURS = 7; // Asia/Ho_Chi_Minh (UTC+7)
 const HOURLY_COUNTER_TTL_SEC = 7200; // 2 hours
 const ONLINE_SESSION_TTL_SEC = 90; // 90 seconds
+
+const NEURAL_VOICE_MAP = Object.freeze({
+  female: 'zh-CN-XiaoxiaoNeural',
+  male: 'zh-CN-YunxiNeural',
+});
 
 // Fallback in-memory KV for local testing without Miniflare/Wrangler
 const _fallbackKvMap = new Map();
@@ -131,6 +138,198 @@ async function readJsonBody(request) {
   } catch {
     return {};
   }
+}
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function normalizeTtsVoice(rawVoice) {
+  const s = String(rawVoice || '').trim().toLowerCase();
+  if (s === 'male' || s === 'm' || s === 'nam' || s === 'zh-cn-yunxineural') {
+    return { gender: 'male', voiceId: NEURAL_VOICE_MAP.male };
+  }
+  return { gender: 'female', voiceId: NEURAL_VOICE_MAP.female };
+}
+
+function parseTtsRate(rawRate) {
+  const str = String(rawRate ?? '').trim();
+  if (!str) return { numeric: 0.92, percent: '-8%' };
+  if (/^[+-]?\d+%$/.test(str)) {
+    const pct = Math.max(-50, Math.min(50, Number.parseInt(str, 10) || 0));
+    const numeric = Number(Math.max(0.5, Math.min(1.5, 1 + pct / 100)).toFixed(2));
+    return { numeric, percent: `${pct >= 0 ? '+' : ''}${pct}%` };
+  }
+  const num = Number(str);
+  const clamped = Number.isFinite(num) && num > 0 ? Number(Math.max(0.5, Math.min(1.5, num)).toFixed(2)) : 0.92;
+  const pct = Math.round((clamped - 1) * 100);
+  return { numeric: clamped, percent: `${pct >= 0 ? '+' : ''}${pct}%` };
+}
+
+async function handleTranslateRoute(request, url, corsHeaders) {
+  const body = request.method === 'POST' ? await readJsonBody(request) : {};
+  const rawText = String(body.text ?? body.q ?? url.searchParams.get('text') ?? url.searchParams.get('q') ?? '').trim();
+  if (!rawText) {
+    return jsonResponse({ ok: false, error: 'MISSING_TEXT' }, 400, corsHeaders);
+  }
+  const clippedText = rawText.slice(0, 4000);
+  const dir = String(body.direction ?? url.searchParams.get('direction') ?? '').trim().toLowerCase();
+
+  let sl = String(body.sl ?? url.searchParams.get('sl') ?? '').trim();
+  let tl = String(body.tl ?? url.searchParams.get('tl') ?? '').trim();
+  if (!sl || !tl) {
+    if (dir === 'zh-vi') {
+      sl = sl || 'zh-CN';
+      tl = tl || 'vi';
+    } else if (dir === 'vi-zh') {
+      sl = sl || 'vi';
+      tl = tl || 'zh-CN';
+    } else {
+      sl = sl || 'auto';
+      tl = tl || 'vi';
+    }
+  }
+
+  const upstreamUrl =
+    `https://translate.googleapis.com/translate_a/single?client=gtx` +
+    `&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&dt=rm&q=${encodeURIComponent(clippedText)}`;
+
+  const upstreamResp = await fetch(upstreamUrl, {
+    method: 'GET',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      Accept: 'application/json,text/plain,*/*',
+    },
+  });
+
+  if (!upstreamResp.ok) {
+    return jsonResponse(
+      { ok: false, error: `UPSTREAM_HTTP_${upstreamResp.status}` },
+      502,
+      corsHeaders,
+    );
+  }
+
+  const data = await upstreamResp.json();
+  const segments = Array.isArray(data?.[0]) ? data[0] : [];
+  const translatedParts = [];
+  let targetRoman = '';
+  let sourceRoman = '';
+  for (const row of segments) {
+    if (!Array.isArray(row)) continue;
+    if (typeof row[0] === 'string' && row[0]) translatedParts.push(row[0]);
+    if (typeof row[2] === 'string' && row[2]) targetRoman = row[2];
+    if (typeof row[3] === 'string' && row[3]) sourceRoman = row[3];
+  }
+  const translation = translatedParts.join('').trim();
+  if (!translation) {
+    return jsonResponse({ ok: false, error: 'EMPTY_TRANSLATION' }, 502, corsHeaders);
+  }
+
+  const detectedSl = typeof data?.[2] === 'string' ? data[2] : sl;
+  const pinyin = /^zh/i.test(tl) ? targetRoman : sourceRoman;
+
+  return jsonResponse(
+    {
+      ok: true,
+      source: 'google_gtx',
+      sl,
+      tl,
+      detected_sl: detectedSl,
+      translation,
+      pinyin: String(pinyin || '').trim(),
+    },
+    200,
+    corsHeaders,
+  );
+}
+
+async function handleTtsRoute(request, url, env, corsHeaders) {
+  const body = request.method === 'POST' ? await readJsonBody(request) : {};
+  const rawText = String(body.text ?? url.searchParams.get('text') ?? '').trim();
+  if (!rawText) {
+    return jsonResponse({ ok: false, error: 'MISSING_TEXT' }, 400, corsHeaders);
+  }
+  const text = rawText.slice(0, 500);
+  const rawVoice = body.voice ?? body.speaker ?? body.gender ?? url.searchParams.get('voice') ?? url.searchParams.get('gender') ?? 'female';
+  const { gender, voiceId } = normalizeTtsVoice(rawVoice);
+  const rate = parseTtsRate(body.rate ?? url.searchParams.get('rate'));
+
+  const audioCorsHeaders = {
+    ...corsHeaders,
+    'Content-Type': 'audio/mpeg',
+    'Cache-Control': 'public, max-age=86400',
+    'X-Voice-Id': voiceId,
+    'X-Voice-Gender': gender,
+  };
+
+  // Option A: Official Azure Neural TTS if Worker secret `AZURE_TTS_KEY` + `AZURE_TTS_REGION` configured
+  if (env?.AZURE_TTS_KEY && env?.AZURE_TTS_REGION) {
+    const region = String(env.AZURE_TTS_REGION).trim();
+    const ssml =
+      `<speak version="1.0" xml:lang="zh-CN">` +
+      `<voice xml:lang="zh-CN" name="${voiceId}">` +
+      `<prosody rate="${rate.percent}">${escapeXml(text)}</prosody>` +
+      `</voice></speak>`;
+    const azureResp = await fetch(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+      method: 'POST',
+      headers: {
+        'Ocp-Apim-Subscription-Key': String(env.AZURE_TTS_KEY),
+        'Content-Type': 'application/ssml+xml',
+        'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+        'User-Agent': 'HanCidian-v6',
+      },
+      body: ssml,
+    });
+    if (azureResp.ok) {
+      const buf = await azureResp.arrayBuffer();
+      return new Response(buf, { status: 200, headers: audioCorsHeaders });
+    }
+  }
+
+  // Option B: Custom Neural TTS upstream URL if configured via Worker env `TTS_UPSTREAM_URL`
+  if (env?.TTS_UPSTREAM_URL) {
+    const customBase = String(env.TTS_UPSTREAM_URL).trim().replace(/\/+$/, '');
+    const customResp = await fetch(customBase, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice: voiceId, gender, rate: rate.percent }),
+    });
+    if (customResp.ok) {
+      const buf = await customResp.arrayBuffer();
+      return new Response(buf, { status: 200, headers: audioCorsHeaders });
+    }
+  }
+
+  // Option C (Default 0-Key): Clean CORS-safe MP3 audio proxy via Google Translate TTS
+  const ttsSpeed = rate.numeric < 0.82 ? '0.6' : '1';
+  const upstreamUrl =
+    `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=zh-CN` +
+    `&ttsspeed=${encodeURIComponent(ttsSpeed)}&q=${encodeURIComponent(text)}`;
+
+  const ttsResp = await fetch(upstreamUrl, {
+    method: 'GET',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      Referer: 'https://translate.google.com/',
+    },
+  });
+
+  if (!ttsResp.ok) {
+    return jsonResponse(
+      { ok: false, error: `TTS_UPSTREAM_HTTP_${ttsResp.status}` },
+      502,
+      corsHeaders,
+    );
+  }
+
+  const audioBuf = await ttsResp.arrayBuffer();
+  return new Response(audioBuf, { status: 200, headers: audioCorsHeaders });
 }
 
 export default {
@@ -267,7 +466,7 @@ export default {
           countOnlineSessions(kv),
         ]);
         const hourlyVisits = Math.max(0, Number.parseInt(rawCount || '0', 10) || 0);
-        const onlineNow = Math.max(0, onlineCount);
+        const onlineNow = Math.max(1, onlineCount);
 
         return jsonResponse(
           {
@@ -285,12 +484,20 @@ export default {
         );
       }
 
+      if (pathname === '/api/translate' && (request.method === 'GET' || request.method === 'POST')) {
+        return await handleTranslateRoute(request, url, corsHeaders);
+      }
+
+      if (pathname === '/api/tts' && (request.method === 'GET' || request.method === 'POST')) {
+        return await handleTtsRoute(request, url, env, corsHeaders);
+      }
+
       if (pathname === '/' || pathname === '/health') {
         return jsonResponse(
           {
             ok: true,
             service: 'hancidian-traffic-guard',
-            version: '5.0.0',
+            version: '6.0.0',
             hourly_cap: hourlyCap,
             hour_slot: slot.key,
             hour_label: slot.label,
@@ -298,6 +505,10 @@ export default {
               'POST /api/traffic/enter',
               'POST /api/traffic/heartbeat',
               'GET /api/traffic/status',
+              'GET /api/translate',
+              'POST /api/translate',
+              'GET /api/tts',
+              'POST /api/tts',
             ],
           },
           200,

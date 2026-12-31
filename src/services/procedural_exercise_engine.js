@@ -54,7 +54,14 @@ const GEO_CHAR_SUFFIX_RE = /[省市县区江河湖海山岛洲国京州港湾镇
 const FUNCTION_VI_RE = /^(?:nhưng|tuy nhiên|bởi vì|vì vậy|cho nên|nếu|mặc dù|dù|càng|đã|đang|sẽ|vẫn|đều|rất|quá|không|chưa|chỉ|bị|được|của|ở|tại|từ|đến|cho|với|và|hoặc|này|kia|đó|nào|ai|gì|sao|thế nào|bên trong|bên ngoài|trên|dưới|trước|sau|lấy|dĩ)(?!\p{L})/iu;
 const VERB_VI_RE = /^(?:làm|đi|đến|nói|viết|đọc|nghe|nhìn|xem|mua|bán|giao|gửi|nhận|thu mua|báo giá|đặt|may|khâu|học|dạy|ăn|uống|chạy|bay|mở|đóng|tìm|chọn|kiểm tra|xác nhận|giải quyết|phát triển|sử dụng|thực hiện|tạo|xây|chuyển|đổi|mang|đưa|lấy|giữ|bắt|nối|giúp|hỗ trợ|yêu|thích|nghĩ|biết|hiểu|nhớ|quên|hỏi|trả lời|thông quan|vận chuyển|chào|cảm ơn|xin|mời|chờ|đợi|ngồi|đứng|nằm|ngủ|chơi|tập|luyện|rửa|nấu|cắt|dán|đánh|đẩy|kéo|ném|bấm|nhấn|tải|lưu|xóa|sửa|cập nhật|tăng|giảm|so sánh|phân tích|đánh giá|lừa|lắc|rung|quay|xoay|trượt|rơi|đổ|vỡ|gãy|phải|nên|nợ|trở thành|bắt đầu|kết thúc|tiếp tục|hoàn thành|chuẩn bị|tham gia|tổ chức|quản lý|bảo vệ|chia sẻ|giới thiệu|giải thích)(?!\p{L})/iu;
 const ADJ_VI_RE = /^(?:đẹp|xấu|tốt|tệ|lớn|to|nhỏ|bé|cao|thấp|dài|ngắn|nhanh|chậm|nóng|lạnh|ấm|mát|mới|cũ|già|trẻ|sáng|tối|rộng|hẹp|sâu|nông|nặng|nhẹ|cứng|mềm|khô|ướt|sạch|bẩn|rẻ|đắt|giàu|nghèo|khó|dễ|quan trọng|thuận tiện|tiện lợi|an toàn|nguy hiểm|vui|buồn|giận|sợ|mệt|khỏe|yếu|mạnh|đúng|sai|thật|giả|rõ ràng|đơn giản|phức tạp|tự nhiên|chính xác|hiệu quả|bền|chắc|ngon|dở|ngọt|đắng|cay|mặn|chua|thơm|hôi|trắng|đen|đỏ|xanh|vàng|hồng|tím|xám|nâu|yên tĩnh|ồn ào|bận|rảnh|đông|vắng|đầy|rỗng|sẵn sàng|thân thiện|lịch sự|nghiêm túc|cẩn thận|thông minh|chăm chỉ|lười|kiên nhẫn|tự tin|lo lắng|hài lòng|thất vọng|ngạc nhiên|quen thuộc|lạ|đặc biệt|bình thường|phổ biến|hiếm|quý|ven biển|giáp biển|cổ điển|hiện đại|chuyên nghiệp)(?!\p{L})/iu;
-const CONCRETE_VI_RE = /(?<!\p{L})(?:người|bạn|thầy|cô|bác sĩ|nhà cung cấp|khách hàng|công ty|nhà máy|cửa hàng|bụng|tay|chân|đầu|mắt|tim|áo|quần|giày|mũ|bàn|ghế|giường|nhà|phòng|cửa|xe|tàu|máy bay|điện thoại|máy tính|sách|bút|giấy|hàng|mẫu|sản phẩm|bảng báo giá|trà|cà phê|cơm|phở|bánh|nước|cây|hoa|quả|cá|thịt|chó|mèo|chim|núi|sông|biển|đường|cầu|tiền|học phí|kẽ hở|đường may|túi|hộp|thùng|vải|da|gỗ|đá|sắt|vàng|bạc|thuốc|món ăn|đồ uống|dụng cụ|thiết bị|tài liệu|hồ sơ|hợp đồng|hóa đơn|kiện hàng|lô hàng|thư viện|trường học|bệnh viện)(?!\p{L})/iu;
+const PLACEHOLDER_VI_RE = /^(?:từ\s+vựng\s+tiếng\s+trung|từ\s+tiếng\s+trung|từ\s+vựng|từ\s+mới)$/i;
+const ABSTRACT_VI_RE = /(?<!\p{L})(?:ảnh hưởng|tác động|thái độ|quan hệ|mối quan hệ|kinh nghiệm|văn hóa|thói quen|môi trường|kế hoạch|chất lượng|giá cả|hiệu suất|trách nhiệm|ấn tượng|chi tiết|thời gian|vấn đề|phương pháp|ý kiến|cơ hội|áp lực|mục đích|lý do|nguyên tắc|xu hướng|tiêu chuẩn|rủi ro|uy tín|thương hiệu|chiến lược|đồng thuận|lợi nhuận|chi phí|năng lực|tinh thần|cảm xúc|tình cảm|suy nghĩ|quy luật|cơ chế|cục diện|kiến thức|thông tin|dịch vụ|quy trình|ý nghĩa|nội dung|tình hình|trạng thái|kết quả|nguyên nhân|điều kiện|tiêu chí|phong cách|tín nhiệm|niềm tin|sự nghiệp|tương lai|quá khứ|hiện tại|khái niệm|lý thuyết|học thuật|giá trị|vai trò|chức năng|mục tiêu|kỷ luật|quy định|chính sách|pháp luật)(?!\p{L})/iu;
+const PERSON_ROLE_VI_RE = /(?<!\p{L})(?:sinh viên|học sinh|giáo viên|thầy giáo|cô giáo|thầy cô|giảng viên|bác sĩ|y tá|nhân viên|quản lý|giám đốc|nhà cung cấp|khách hàng|người bạn|bạn bè|bạn học|đồng nghiệp|kỹ sư|tài xế|du khách|thợ may|thợ|chủ tiệm|ông chủ|bà chủ|người trẻ|giới trẻ|đối tác|lãnh đạo|chuyên gia|tác giả|diễn viên|ca sĩ|vận động viên|luật sư|kế toán|phiên dịch|cư dân|người dân|nhà văn|nhà khoa học|bố|mẹ|cha|anh trai|chị gái|em trai|em gái|ông nội|bà nội|con trai|con gái|trẻ em|em bé|người lớn|người già|phụ nữ|đàn ông|thanh niên|thiếu niên|phóng viên|đầu bếp|nông dân|công nhân|cảnh sát|học viên|ứng viên)(?!\p{L})/iu;
+const PLACE_ORG_VI_RE = /(?<!\p{L})(?:thư viện|bệnh viện|trường học|đại học|công ty|nhà máy|công xưởng|nhà xưởng|cửa hàng|cửa tiệm|nhà hàng|quán ăn|quán trà|quán cà phê|sân bay|khách sạn|căn phòng|phòng họp|phòng học|văn phòng|ngân hàng|siêu thị|công viên|thành phố|thị trấn|cổ trấn|lớp học|nhà ga|bến xe|bảo tàng|rạp chiếu phim|khu chợ|chợ|tòa nhà|chung cư|cây cầu|con đường|khu phố|vườn hoa|nhà kho|kho hàng|hiệu sách|tiệm thuốc|trạm|sân vận động|quảng trường|ký túc xá|phòng khám)(?!\p{L})/iu;
+const FOOD_DRINK_VI_RE = /(?<!\p{L})(?:quả táo|trái cây|hoa quả|cơm|phở|bún|mì|bánh|cà phê|sữa|trà sữa|nước trà|trà|lẩu|món ăn|ẩm thực|điểm tâm|dimsum|dầu mè|hoa tiêu|bánh trôi|bia|rượu|nước ngọt|nước ép|thịt|cá biển|tôm|trứng|rau|củ|đậu phụ|súp|canh|cháo|kẹo|đường|muối|giấm|tương|món ngon|đồ uống|thức uống|đồ ăn|thức ăn|trái cam|quả chuối|dưa hấu|nho)(?!\p{L})/iu;
+const BODY_HEALTH_VI_RE = /(?<!\p{L})(?:bụng|dạ dày|đôi mắt|con mắt|cơ thể|sức khỏe|bàn tay|bàn chân|ngón tay|cánh tay|cái đầu|khuôn mặt|trái tim|lá phổi|làn da|hàm răng|mái tóc|đôi tai|cái mũi|cái miệng|đôi môi|bờ vai|tấm lưng|cổ họng|xương khớp|máu)(?!\p{L})/iu;
+const GOODS_OBJECT_VI_RE = /(?<!\p{L})(?:hàng mẫu|mẫu thử|sản phẩm|lô hàng|kiện hàng|hàng hóa|máy tính|điện thoại|quần áo|áo khoác|váy|giày|mũ|túi xách|đồng hồ|tờ báo|quyển sách|cuốn sách|từ điển|sổ tay|vali|hành lý|hộ chiếu|bản đồ|hóa đơn|bảng báo giá|báo giá|hợp đồng|đơn hàng|danh thiếp|quà tặng|đèn lồng|bao bì|hồ sơ|tài liệu|chiếc bàn|cái ghế|giường|tủ|xe đạp|xe buýt|ô tô|xe tải|tàu điện|máy bay|cây bút|tờ giấy|cái cốc|cái bát|cái hộp|thùng hàng|thiết bị|dụng cụ|máy móc|vải vóc|chìa khóa|kính mắt|chiếc ô|cái đèn)(?!\p{L})/iu;
+const CONCRETE_VI_RE = /(?<!\p{L})(?:người|bạn|thầy|cô|bác sĩ|sinh viên|học sinh|nhà cung cấp|khách hàng|công ty|nhà máy|cửa hàng|bụng|tay|chân|đầu|mắt|tim|áo|quần|giày|mũ|bàn|ghế|giường|nhà|phòng|cửa|xe|tàu|máy bay|điện thoại|máy tính|sách|bút|giấy|hàng|mẫu|sản phẩm|bảng báo giá|trà|cà phê|cơm|phở|bánh|nước|cây|hoa|quả|cá|thịt|chó|mèo|chim|núi|sông|biển|đường|cầu|tiền|học phí|kẽ hở|đường may|túi|hộp|thùng|vải|da|gỗ|đá|sắt|vàng|bạc|thuốc|món ăn|đồ uống|dụng cụ|thiết bị|tài liệu|hồ sơ|hợp đồng|hóa đơn|kiện hàng|lô hàng|thư viện|trường học|bệnh viện)(?!\p{L})/iu;
 const VERB_RADICALS = new Set(['手', '扌', '辶', '走', '足', '言', '讠', '欠', '攵', '彳', '力', '刀', '刂', '打']);
 const CONCRETE_RADICALS = new Set([
   '木', '水', '火', '土', '金', '石', '山', '肉', '月', '目', '耳', '身', '衣', '糸', '食', '米',
@@ -375,35 +382,62 @@ const SUBJECT_SLOTS = [
   { cn: '经理', py: 'jīnglǐ', vi: 'quản lý' },
 ];
 
-const TIME_SLOTS = [
-  { cn: '今天', py: 'jīntiān', vi: 'hôm nay' },
+// Tense-safe Time Slots & Idiomatic Place/Context Slots (0 tense clash, 0 unnatural "在工作里")
+const PAST_TIME_SLOTS = [
   { cn: '昨天', py: 'zuótiān', vi: 'hôm qua' },
-  { cn: '明天', py: 'míngtiān', vi: 'ngày mai' },
-  { cn: '最近', py: 'zuìjìn', vi: 'gần đây' },
-  { cn: '这周', py: 'zhè zhōu', vi: 'tuần này' },
-  { cn: '每天', py: 'měitiān', vi: 'mỗi ngày' },
-  { cn: '上午', py: 'shàngwǔ', vi: 'sáng nay' },
-  { cn: '下午', py: 'xiàwǔ', vi: 'chiều nay' },
-  { cn: '晚上', py: 'wǎnshang', vi: 'tối nay' },
-  { cn: '周末', py: 'zhōumò', vi: 'cuối tuần' },
   { cn: '刚才', py: 'gāngcái', vi: 'vừa nãy' },
-  { cn: '平时', py: 'píngshí', vi: 'bình thường' },
+  { cn: '今天上午', py: 'jīntiān shàngwǔ', vi: 'sáng nay' },
+  { cn: '前天', py: 'qiántiān', vi: 'hôm kia' },
+  { cn: '上周', py: 'shàngzhōu', vi: 'tuần trước' },
+  { cn: '昨天下午', py: 'zuótiān xiàwǔ', vi: 'chiều hôm qua' },
 ];
 
-const PLACE_SLOTS = [
-  { cn: '在公司里', py: 'zài gōngsī lǐ', vi: 'ở công ty' },
-  { cn: '在课堂上', py: 'zài kètáng shàng', vi: 'trên lớp học' },
-  { cn: '在办公室里', py: 'zài bàngōngshì lǐ', vi: 'trong văn phòng' },
-  { cn: '在会议上', py: 'zài huìyì shàng', vi: 'trong cuộc họp' },
-  { cn: '在家里', py: 'zài jiā lǐ', vi: 'ở nhà' },
-  { cn: '在图书馆里', py: 'zài túshūguǎn lǐ', vi: 'ở thư viện' },
-  { cn: '在市场上', py: 'zài shìchǎng shàng', vi: 'trên thị trường' },
-  { cn: '在网上', py: 'zài wǎngshàng', vi: 'trên mạng' },
-  { cn: '在工厂里', py: 'zài gōngchǎng lǐ', vi: 'tại nhà máy' },
-  { cn: '在生活中', py: 'zài shēnghuó zhōng', vi: 'trong đời sống' },
-  { cn: '在聊天时', py: 'zài liáotiān shí', vi: 'khi trò chuyện' },
-  { cn: '在工作里', py: 'zài gōngzuò lǐ', vi: 'trong công việc' },
+const HABIT_TIME_SLOTS = [
+  { cn: '平时', py: 'píngshí', vi: 'bình thường' },
+  { cn: '每天', py: 'měitiān', vi: 'mỗi ngày' },
+  { cn: '最近', py: 'zuìjìn', vi: 'gần đây' },
+  { cn: '这周', py: 'zhè zhōu', vi: 'tuần này' },
+  { cn: '周末', py: 'zhōumò', vi: 'cuối tuần' },
+  { cn: '现在', py: 'xiànzài', vi: 'hiện tại' },
 ];
+
+const FUTURE_TIME_SLOTS = [
+  { cn: '明天', py: 'míngtiān', vi: 'ngày mai' },
+  { cn: '明天下午', py: 'míngtiān xiàwǔ', vi: 'chiều mai' },
+  { cn: '下周', py: 'xiàzhōu', vi: 'tuần tới' },
+  { cn: '这个周末', py: 'zhège zhōumò', vi: 'cuối tuần này' },
+  { cn: '今天下午', py: 'jīntiān xiàwǔ', vi: 'chiều nay' },
+  { cn: '下个月', py: 'xià gè yuè', vi: 'tháng tới' },
+];
+
+const TIME_SLOTS = [
+  ...PAST_TIME_SLOTS,
+  ...HABIT_TIME_SLOTS,
+];
+
+const PHYSICAL_PLACE_SLOTS = [
+  { cn: '在公司', py: 'zài gōngsī', vi: 'ở công ty' },
+  { cn: '在办公室', py: 'zài bàngōngshì', vi: 'trong văn phòng' },
+  { cn: '在教室里', py: 'zài jiàoshì lǐ', vi: 'trong lớp học' },
+  { cn: '在图书馆', py: 'zài túshūguǎn', vi: 'ở thư viện' },
+  { cn: '在家里', py: 'zài jiā lǐ', vi: 'ở nhà' },
+  { cn: '在会议室', py: 'zài huìyìshì', vi: 'trong phòng họp' },
+  { cn: '在学校里', py: 'zài xuéxiào lǐ', vi: 'ở trường' },
+  { cn: '在工厂里', py: 'zài gōngchǎng lǐ', vi: 'tại nhà máy' },
+];
+
+const CONTEXT_PLACE_SLOTS = [
+  { cn: '在工作中', py: 'zài gōngzuò zhōng', vi: 'trong công việc' },
+  { cn: '在课堂上', py: 'zài kètáng shàng', vi: 'trên lớp' },
+  { cn: '在会议上', py: 'zài huìyì shàng', vi: 'trong cuộc họp' },
+  { cn: '在日常生活中', py: 'zài rìcháng shēnghuó zhōng', vi: 'trong đời sống hằng ngày' },
+  { cn: '在日常交流中', py: 'zài rìcháng jiāoliú zhōng', vi: 'trong giao tiếp hằng ngày' },
+  { cn: '在网上', py: 'zài wǎngshàng', vi: 'trên mạng' },
+  { cn: '在市场上', py: 'zài shìchǎng shàng', vi: 'trên thị trường' },
+  { cn: '在学习中', py: 'zài xuéxí zhōng', vi: 'trong lúc học' },
+];
+
+const PLACE_SLOTS = CONTEXT_PLACE_SLOTS;
 
 // ============================================================================
 // 1. Deterministic Mulberry32 PRNG & Seed Utilities
@@ -507,14 +541,18 @@ function truncateClean(str, maxLen = 46) {
 
 function cleanGlossV3(rawVi) {
   const pre = String(rawVi ?? '').replace(LT_TAG_RE, ' ').trim();
-  if (!pre) return 'từ vựng tiếng Trung';
+  if (!pre || PLACEHOLDER_VI_RE.test(pre)) return '';
   const cleaned = cleanDictGlossNatural(pre);
-  return cleaned || pre.replace(/\[[^\]]*\]/g, '').trim() || 'từ vựng tiếng Trung';
+  const out = (cleaned || pre.replace(/\[[^\]]*\]/g, '').trim()).trim();
+  if (!out || PLACEHOLDER_VI_RE.test(out)) return '';
+  return out;
 }
 
 function shortGlossFromCleaned(cleaned, maxLen = 40) {
-  const first = String(cleaned || '').split(/[;；(（]/)[0].trim();
-  let chosen = first || String(cleaned || '').trim();
+  const raw = String(cleaned || '').trim();
+  if (!raw || PLACEHOLDER_VI_RE.test(raw)) return '';
+  const first = raw.split(/[;；(（]/)[0].trim();
+  let chosen = first || raw;
   if (chosen.includes(',')) {
     const parts = chosen.split(',').map((p) => p.trim()).filter(Boolean);
     chosen = parts.length >= 2 && (parts[0].length + parts[1].length + 2) <= maxLen
@@ -522,17 +560,48 @@ function shortGlossFromCleaned(cleaned, maxLen = 40) {
       : (parts[0] || chosen);
   }
   chosen = chosen.replace(/[:：,\-–—\s]+$/, '').trim();
-  return truncateClean(chosen || 'từ vựng tiếng Trung', maxLen);
+  if (!chosen || PLACEHOLDER_VI_RE.test(chosen)) return '';
+  return truncateClean(chosen, maxLen);
 }
 
 function shortGlossV3(rawVi, maxLen = 40) {
   const s = String(rawVi ?? '').trim();
-  if (!s) return 'từ vựng tiếng Trung';
+  if (!s || PLACEHOLDER_VI_RE.test(s)) return '';
   // Fast path: skip heavy regex cleaner when gloss has no dict metadata markers
   if (!s.includes('[') && !s.includes('<') && !s.includes('CL:') && !s.includes('LT:') && !ARCHAIC_RE.test(s)) {
     return shortGlossFromCleaned(s, maxLen);
   }
   return shortGlossFromCleaned(cleanGlossV3(s), maxLen);
+}
+
+function extractPosDefsVi(posDefs) {
+  if (!Array.isArray(posDefs)) return '';
+  for (let i = 0; i < posDefs.length; i += 1) {
+    const items = posDefs[i]?.items;
+    if (!Array.isArray(items)) continue;
+    for (let j = 0; j < items.length; j += 1) {
+      const candidate = cleanGlossV3(items[j]?.vi || '');
+      if (candidate) return candidate;
+    }
+  }
+  return '';
+}
+
+function synthesizeFallbackViFromChars(w, hv) {
+  const chars = Array.from(String(w || '')).filter((c) => HANZI_CHAR_RE.test(c));
+  if (chars.length >= 1 && chars.length <= 4) {
+    const parts = [];
+    for (let i = 0; i < chars.length; i += 1) {
+      const ce = getIndexEntrySync(chars[i]);
+      const cVi = shortGlossV3(ce?.vi || '', 18);
+      if (cVi) parts.push(cVi);
+    }
+    if (parts.length > 0) {
+      return truncateClean(Array.from(new Set(parts)).join(', '), 38);
+    }
+  }
+  if (hv) return `nghĩa gốc Hán Việt: ${hv.toLowerCase()}`;
+  return 'khái niệm cần ghi nhớ';
 }
 
 const DIRTY_VI_HINT_RE = /\[[^\]]*\]|CL:|LT:|được sử dụng để|nhằm mục đích|rất là|\s{2,}/i;
@@ -611,11 +680,16 @@ function preparePoolEntry(raw) {
   if (!raw || !raw.w) return null;
   const w = String(raw.w).trim();
   if (!w) return null;
-  const shortVi = shortGlossV3(raw.vi, 38);
-  const py = String(raw.py || '').trim() || synthesizePinyinFast(w, raw);
-  const tr = toTraditional(w, raw.tr || '');
-  const hv = String(raw.hv || '').trim().toUpperCase();
-  const isCleanVi = Boolean(raw.vi && !ARCHAIC_RE.test(String(raw.vi).trim()) && shortVi.length >= 2);
+  const rawViInput = String(raw.vi || raw.meaning_vi || '').trim();
+  const idx = (!rawViInput || PLACEHOLDER_VI_RE.test(rawViInput) || !raw.py) ? getIndexEntrySync(w) : null;
+  const effectiveRawVi = (!rawViInput || PLACEHOLDER_VI_RE.test(rawViInput))
+    ? (extractPosDefsVi(raw.pos_defs) || String(idx?.vi || '').trim())
+    : rawViInput;
+  const shortVi = shortGlossV3(effectiveRawVi, 38);
+  const py = String(raw.py || idx?.py || '').trim() || synthesizePinyinFast(w, raw);
+  const tr = toTraditional(w, raw.tr || idx?.tr || '');
+  const hv = String(raw.hv || idx?.hv || '').trim().toUpperCase();
+  const isCleanVi = Boolean(effectiveRawVi && !ARCHAIC_RE.test(effectiveRawVi) && shortVi.length >= 2);
   return {
     w,
     tr,
@@ -728,16 +802,23 @@ function normalizeWordObj(wordObj) {
   if (typeof wordObj === 'string') {
     const rawW = wordObj.trim() || '学习';
     const w = HANZI_CHAR_RE.test(rawW) ? toSimplified(rawW) : rawW;
+    const idx = getIndexEntrySync(w);
+    const hv = String(idx?.hv || '').trim().toUpperCase();
+    const rawVi = String(idx?.vi || '').trim();
+    const cleanVi = cleanGlossV3(rawVi) || synthesizeFallbackViFromChars(w, hv);
+    const py = String(idx?.py || '').trim() || synthesizePinyinFast(w, { w });
     return {
+      _v3_norm: true,
       w,
-      tr: toTraditional(w),
-      py: synthesizePinyinFast(w, { w }),
-      pys: [],
-      hv: '',
-      vi: '',
-      raw_vi: '',
-      hsk: '',
-      rad: '',
+      tr: toTraditional(w, idx?.tr || ''),
+      py,
+      pys: py ? [py] : [],
+      hv,
+      vi: cleanVi,
+      raw_vi: rawVi,
+      short_vi: shortGlossFromCleaned(cleanVi, 38) || cleanVi,
+      hsk: String(idx?.hsk || '').trim(),
+      rad: String(idx?.rad || '').trim(),
       pos_defs: [],
       mw: [],
       syn: [],
@@ -749,15 +830,21 @@ function normalizeWordObj(wordObj) {
   const src = wordObj && typeof wordObj === 'object' ? wordObj : {};
   const rawW = String(src.w || src.hanzi || src.hanzi_key || '').trim() || '学习';
   const w = HANZI_CHAR_RE.test(rawW) ? toSimplified(rawW) : rawW;
-  const tr = toTraditional(w, src.tr || src.traditional || '');
-  const rawVi = String(src.vi || src.meaning_vi || src.pos_defs?.[0]?.items?.[0]?.vi || '').trim();
-  const cleanVi = cleanGlossV3(rawVi);
-  const py = String(src.py || src.pinyin || (Array.isArray(src.pys) ? src.pys[0] : '') || '').trim()
+  const directVi = String(src.vi || src.meaning_vi || '').trim();
+  const hasRealDirectVi = Boolean(directVi && !PLACEHOLDER_VI_RE.test(directVi));
+  const needsIdx = !hasRealDirectVi || !src.py || !src.hv || !src.hsk;
+  const idx = needsIdx ? getIndexEntrySync(w) : null;
+  const tr = toTraditional(w, src.tr || src.traditional || idx?.tr || '');
+  const rawVi = hasRealDirectVi
+    ? directVi
+    : (extractPosDefsVi(src.pos_defs) || String(idx?.vi || '').trim());
+  const hv = String(src.hv || src.sino_vi || idx?.hv || '').trim().toUpperCase();
+  const cleanVi = cleanGlossV3(rawVi) || synthesizeFallbackViFromChars(w, hv);
+  const py = String(src.py || src.pinyin || (Array.isArray(src.pys) ? src.pys[0] : '') || idx?.py || '').trim()
     || synthesizePinyinFast(w, { w });
   const pys = Array.isArray(src.pys) && src.pys.length > 0
     ? Array.from(new Set(src.pys.map((p) => String(p || '').trim()).filter(Boolean)))
     : (py ? [py] : []);
-  const hv = String(src.hv || src.sino_vi || '').trim().toUpperCase();
   return {
     ...src,
     _v3_norm: true,
@@ -768,9 +855,9 @@ function normalizeWordObj(wordObj) {
     hv,
     raw_vi: rawVi,
     vi: cleanVi,
-    short_vi: shortGlossFromCleaned(cleanVi, 38),
-    hsk: String(src.hsk || '').trim(),
-    rad: String(src.rad || src.char_breakdown?.[0]?.rad || '').trim(),
+    short_vi: shortGlossFromCleaned(cleanVi, 38) || cleanVi,
+    hsk: String(src.hsk || idx?.hsk || '').trim(),
+    rad: String(src.rad || src.char_breakdown?.[0]?.rad || idx?.rad || '').trim(),
     pos_defs: Array.isArray(src.pos_defs) ? src.pos_defs : [],
     mw: Array.isArray(src.mw) ? src.mw : [],
     syn: Array.isArray(src.syn) ? src.syn : [],
@@ -873,11 +960,23 @@ export function classifyPosProfile(wordObj) {
     return POS_PROFILES.ADJ_STATE;
   }
 
+  // Abstract nouns must NOT be misclassified as concrete objects just because of a generic MW/radical
+  if (
+    ABSTRACT_VI_RE.test(cleanVi) &&
+    !PERSON_ROLE_VI_RE.test(cleanVi) &&
+    !PLACE_ORG_VI_RE.test(cleanVi) &&
+    !FOOD_DRINK_VI_RE.test(cleanVi) &&
+    !BODY_HEALTH_VI_RE.test(cleanVi) &&
+    !GOODS_OBJECT_VI_RE.test(cleanVi)
+  ) {
+    return POS_PROFILES.NOUN_ABSTRACT;
+  }
+
   const firstMw = getFirstMeasureWord(norm);
   if (
-    (firstMw && CONCRETE_MW_SET.has(firstMw.w)) ||
+    (firstMw && CONCRETE_MW_SET.has(firstMw.w) && !ABSTRACT_VI_RE.test(cleanVi)) ||
     CONCRETE_VI_RE.test(cleanVi) ||
-    (norm.rad && CONCRETE_RADICALS.has(norm.rad) && !VERB_RADICALS.has(norm.rad))
+    (norm.rad && CONCRETE_RADICALS.has(norm.rad) && !VERB_RADICALS.has(norm.rad) && !ABSTRACT_VI_RE.test(cleanVi))
   ) {
     return POS_PROFILES.NOUN_CONCRETE;
   }
@@ -889,91 +988,432 @@ export function classifyPosProfile(wordObj) {
   return POS_PROFILES.NOUN_ABSTRACT;
 }
 
+function classifyConcreteSubtype(wordObj) {
+  const vi = String(wordObj?.vi || wordObj?.short_vi || '').trim();
+  const w = String(wordObj?.w || '').trim();
+  if (PERSON_ROLE_VI_RE.test(vi)) return 'person_role';
+  if (PLACE_ORG_VI_RE.test(vi)) return 'place_org';
+  if (FOOD_DRINK_VI_RE.test(vi)) return 'food_drink';
+  if (BODY_HEALTH_VI_RE.test(vi)) return 'body_health';
+  if (GOODS_OBJECT_VI_RE.test(vi)) return 'goods_object';
+  if (w.length >= 2 && /[馆院店校厂场室厅站楼桥园街村镇]$/.test(w)) return 'place_org';
+  return 'general_concrete';
+}
+
 // ============================================================================
-// 4. Combinatorial Bilingual Sentence Bank (>= 44 Frames x 12x12x12 Slots)
+// 4. Combinatorial Bilingual Sentence Bank (>= 44 Frames x 12x6x8 Slots)
 // ============================================================================
 
 function buildProfileFrames(profile, ctx) {
-  const { w, py, shortVi, mw, s1, s2, tm, pl } = ctx;
+  const { w, py, shortVi, mw, s1, s2, tmPast, tmHabit, tmFuture, plPhys, plCtx, concreteSubtype } = ctx;
+  const tm = tmHabit;
+  const pl = plCtx;
   const mwW = mw ? mw.w : (POS_PROFILE_META[profile]?.default_mw || '个');
   const mwPy = mw ? (mw.py || getSingleCharPinyin(mw.w) || 'gè') : (getSingleCharPinyin(mwW) || 'gè');
 
   switch (profile) {
-    case POS_PROFILES.NOUN_CONCRETE:
+    case POS_PROFILES.NOUN_CONCRETE: {
+      if (concreteSubtype === 'person_role') {
+        return [
+          {
+            tag: 'giao_tiep', fam: 'nc_p1',
+            cn: `${tmPast.cn}${s1.cn}${plPhys.cn}认识了一位热情的${w}。`,
+            py: `${capFirst(tmPast.py)} ${s1.py} ${plPhys.py} rènshi le yí wèi rèqíng de ${py}.`,
+            vi: `${capFirst(tmPast.vi)}, ${s1.vi} quen một ${shortVi} rất nhiệt tình ${plPhys.vi}.`,
+          },
+          {
+            tag: 'giao_tiep', fam: 'nc_p2',
+            cn: `这位${w}做事非常细心，大家都愿意和他配合。`,
+            py: `Zhè wèi ${py} zuòshì fēicháng xìxīn, dàjiā dōu yuànyì hé tā pèihé.`,
+            vi: `${capFirst(shortVi)} này làm việc rất chu đáo, ai cũng thích phối hợp cùng.`,
+          },
+          {
+            tag: 'nghi_van', fam: 'nc_p3',
+            cn: `${s2.cn}以前见过那位新来的${w}吗？`,
+            py: `${capFirst(s2.py)} yǐqián jiànguò nà wèi xīnlái de ${py} ma?`,
+            vi: `${capFirst(s2.vi)} đã gặp ${shortVi} mới đến kia bao giờ chưa?`,
+          },
+          {
+            tag: 'phu_dinh', fam: 'nc_p4',
+            cn: `那位${w}今天不在办公室，${s1.cn}先留个口信。`,
+            py: `Nà wèi ${py} jīntiān búzài bàngōngshì, ${s1.py} xiān liú gè kǒuxìn.`,
+            vi: `Hôm nay ${shortVi} đó không có ở văn phòng nên ${s1.vi} nhắn lại lời nhắn trước.`,
+          },
+          {
+            tag: 'so_sanh', fam: 'nc_p5',
+            cn: `相比去年，今年主动来交流的${w}明显多了不少。`,
+            py: `Xiāngbǐ qùnián, jīnnián zhǔdòng lái jiāoliú de ${py} míngxiǎn duō le bùshǎo.`,
+            vi: `So với năm ngoái, năm nay số ${shortVi} chủ động trao đổi tăng lên rõ rệt.`,
+          },
+          {
+            tag: 'dieu_kien', fam: 'nc_p6',
+            cn: `如果遇到难题，${s1.cn}可以先向有经验的${w}请教。`,
+            py: `Rúguǒ yùdào nántí, ${s1.py} kěyǐ xiān xiàng yǒu jīngyàn de ${py} qǐngjiào.`,
+            vi: `Nếu gặp việc khó, ${s1.vi} có thể hỏi kinh nghiệm từ những ${shortVi} lâu năm trước.`,
+          },
+          {
+            tag: 'qua_khu', fam: 'nc_p7',
+            cn: `${tmPast.cn}${s1.cn}和那位${w}聊了半个多小时，收获很大。`,
+            py: `${capFirst(tmPast.py)} ${s1.py} hé nà wèi ${py} liáo le bàn gè duō xiǎoshí, shōuhuò hěn dà.`,
+            vi: `${capFirst(tmPast.vi)}, ${s1.vi} trò chuyện với ${shortVi} ấy hơn nửa tiếng, học được rất nhiều điều.`,
+          },
+          {
+            tag: 'tuong_lai', fam: 'nc_p8',
+            cn: `${tmFuture.cn}${s1.cn}打算约几位${w}一起吃顿饭。`,
+            py: `${capFirst(tmFuture.py)} ${s1.py} dǎsuàn yuē jǐ wèi ${py} yìqǐ chī dùn fàn.`,
+            vi: `${capFirst(tmFuture.vi)}, ${s1.vi} định hẹn vài ${shortVi} đi ăn cùng nhau.`,
+          },
+          {
+            tag: 'doi_thoai', fam: 'nc_p9',
+            cn: `A：刚才打电话的是谁？B：是上次帮过我们的那位${w}。`,
+            py: `A: Gāngcái dǎ diànhuà de shì shéi? B: Shì shàngcì bāngguò wǒmen de nà wèi ${py}.`,
+            vi: `A: Vừa nãy ai gọi điện thế? B: Là ${shortVi} lần trước từng giúp chúng ta đấy.`,
+          },
+          {
+            tag: 'hoc_thuat', fam: 'nc_p10',
+            cn: `在活动现场，很多${w}都在认真做记录。`,
+            py: `Zài huódòng xiànchǎng, hěn duō ${py} dōu zài rènzhēn zuò jìlù.`,
+            vi: `Tại buổi giao lưu, rất nhiều ${shortVi} đang chăm chú ghi chép.`,
+          },
+          {
+            tag: 'khuyen_nhu', fam: 'nc_p11',
+            cn: `和${w}沟通时语气真诚一点，双方都会更舒服。`,
+            py: `Hé ${py} gōutōng shí yǔqì zhēnchéng yìdiǎn, shuāngfāng dōu huì gèng shūfu.`,
+            vi: `Khi trò chuyện với ${shortVi}, giữ giọng điệu chân thành thì đôi bên đều thấy dễ chịu hơn.`,
+          },
+          {
+            tag: 'giao_tiep', fam: 'nc_p12',
+            cn: `${s2.cn}特意把那位靠谱的${w}介绍给了${s1.cn}。`,
+            py: `${capFirst(s2.py)} tèyì bǎ nà wèi kàopǔ de ${py} jièshào gěi le ${s1.py}.`,
+            vi: `${capFirst(s2.vi)} đã cố ý giới thiệu ${shortVi} rất đáng tin cậy kia cho ${s1.vi}.`,
+          },
+        ];
+      }
+
+      if (concreteSubtype === 'place_org') {
+        return [
+          {
+            tag: 'giao_tiep', fam: 'nc_l1',
+            cn: `附近那个${w}环境很整洁，交通也非常方便。`,
+            py: `Fùjìn nàge ${py} huánjìng hěn zhěngjié, jiāotōng yě fēicháng fāngbiàn.`,
+            vi: `${capFirst(shortVi)} ở gần đây không gian sạch sẽ mà đi lại cũng rất tiện.`,
+          },
+          {
+            tag: 'tuong_lai', fam: 'nc_l2',
+            cn: `${tmFuture.cn}${s1.cn}打算顺路去${w}办点事。`,
+            py: `${capFirst(tmFuture.py)} ${s1.py} dǎsuàn shùnlù qù ${py} bàn diǎn shì.`,
+            vi: `${capFirst(tmFuture.vi)}, ${s1.vi} định tiện đường ghé qua ${shortVi} giải quyết chút việc.`,
+          },
+          {
+            tag: 'nghi_van', fam: 'nc_l3',
+            cn: `请问从地铁口走到那个${w}大概需要几分钟？`,
+            py: `Qǐngwèn cóng dìtiěkǒu zǒudào nàge ${py} dàgài xūyào jǐ fēnzhōng?`,
+            vi: `Cho hỏi đi bộ từ cửa tàu điện ngầm tới ${shortVi} kia mất khoảng mấy phút ạ?`,
+          },
+          {
+            tag: 'phu_dinh', fam: 'nc_l4',
+            cn: `今天那个${w}提前关门了，${s1.cn}只好改天再去。`,
+            py: `Jīntiān nàge ${py} tíqián guānmén le, ${s1.py} zhǐhǎo gǎitiān zài qù.`,
+            vi: `Hôm nay ${shortVi} đó đóng cửa sớm nên ${s1.vi} đành để hôm khác quay lại.`,
+          },
+          {
+            tag: 'so_sanh', fam: 'nc_l5',
+            cn: `新开的${w}比老城区那边宽敞明亮得多。`,
+            py: `Xīn kāi de ${py} bǐ lǎo chéngqū nàbiān kuānchang míngliàng de duō.`,
+            vi: `${capFirst(shortVi)} mới mở rộng rãi và sáng sủa hơn hẳn khu phố cũ.`,
+          },
+          {
+            tag: 'dieu_kien', fam: 'nc_l6',
+            cn: `如果路过那个${w}，记得顺便拍几张照片发给${s1.cn}。`,
+            py: `Rúguǒ lùguò nàge ${py}, jìde shùnbiàn pāi jǐ zhāng zhàopiàn fāgěi ${s1.py}.`,
+            vi: `Nếu đi ngang qua ${shortVi} đó, nhớ chụp mấy tấm ảnh gửi cho ${s1.vi} xem với nhé.`,
+          },
+          {
+            tag: 'qua_khu', fam: 'nc_l7',
+            cn: `${tmPast.cn}${s1.cn}和${s2.cn}一起去参观了那个${w}。`,
+            py: `${capFirst(tmPast.py)} ${s1.py} hé ${s2.py} yìqǐ qù cānguān le nàge ${py}.`,
+            vi: `${capFirst(tmPast.vi)}, ${s1.vi} cùng ${s2.vi} đã ghé thăm ${shortVi} đó.`,
+          },
+          {
+            tag: 'doi_thoai', fam: 'nc_l8',
+            cn: `A：我们一会儿在哪儿碰面？B：就在${w}门口见吧。`,
+            py: `A: Wǒmen yíhuìr zài nǎr pèngmiàn? B: Jiù zài ${py} ménkǒu jiàn ba.`,
+            vi: `A: Lát nữa mình gặp nhau ở đâu? B: Gặp ngay trước cổng ${shortVi} nhé.`,
+          },
+          {
+            tag: 'giao_tiep', fam: 'nc_l9',
+            cn: `${tmHabit.cn}周末来这个${w}的人特别多，建议早点出发。`,
+            py: `${capFirst(tmHabit.py)} zhōumò lái zhège ${py} de rén tèbié duō, jiànyì zǎodiǎn chūfā.`,
+            vi: `Cuối tuần khách đến ${shortVi} này rất đông, nên xuất phát sớm một chút.`,
+          },
+          {
+            tag: 'hoc_thuat', fam: 'nc_l10',
+            cn: `地图上把前往${w}的公交路线标得很清楚。`,
+            py: `Dìtú shàng bǎ qiánwǎng ${py} de gōngjiāo lùxiàn biāo de hěn qīngchu.`,
+            vi: `Trên bản đồ ghi rất rõ tuyến xe buýt đi tới ${shortVi}.`,
+          },
+        ];
+      }
+
+      if (concreteSubtype === 'food_drink') {
+        return [
+          {
+            tag: 'giao_tiep', fam: 'nc_f1',
+            cn: `这家小店的${w}味道很地道，${s2.cn}吃过一次就赞不绝口。`,
+            py: `Zhè jiā xiǎodiàn de ${py} wèidao hěn dìdào, ${s2.py} chīguò yí cì jiù zànbùjuékǒu.`,
+            vi: `${capFirst(shortVi)} ở quán nhỏ này rất chuẩn vị, ${s2.vi} thử một lần là khen nức nở.`,
+          },
+          {
+            tag: 'qua_khu', fam: 'nc_f2',
+            cn: `${tmPast.cn}${s1.cn}顺路买了一些新鲜的${w}带回家。`,
+            py: `${capFirst(tmPast.py)} ${s1.py} shùnlù mǎi le yìxiē xīnxiān de ${py} dài huíjiā.`,
+            vi: `${capFirst(tmPast.vi)}, ${s1.vi} tiện đường mua ít ${shortVi} tươi mang về nhà.`,
+          },
+          {
+            tag: 'nghi_van', fam: 'nc_f3',
+            cn: `${s2.cn}${tmHabit.cn}喜欢${w}吗？`,
+            py: `${capFirst(s2.py)} ${tmHabit.py} xǐhuan ${py} ma?`,
+            vi: `${capFirst(tmHabit.vi)} ${s2.vi} có hay dùng ${shortVi} không?`,
+          },
+          {
+            tag: 'phu_dinh', fam: 'nc_f4',
+            cn: `桌上的${w}已经凉了，先别急着动筷子。`,
+            py: `Zhuō shàng de ${py} yǐjīng liáng le, xiān bié jízhe dòng kuàizi.`,
+            vi: `${capFirst(shortVi)} trên bàn nguội mất rồi, khoan ăn vội nhé.`,
+          },
+          {
+            tag: 'so_sanh', fam: 'nc_f5',
+            cn: `自己在家准备的${w}比外面的更清淡健康。`,
+            py: `Zìjǐ zài jiā zhǔnbèi de ${py} bǐ wàimiàn de gèng qīngdàn jiànkāng.`,
+            vi: `${capFirst(shortVi)} tự làm ở nhà thanh đạm và tốt cho sức khỏe hơn ngoài hàng.`,
+          },
+          {
+            tag: 'dieu_kien', fam: 'nc_f6',
+            cn: `如果超市里还有新鲜${w}，${s1.cn}就多拿一点。`,
+            py: `Rúguǒ chāoshì lǐ hái yǒu xīnxiān ${py}, ${s1.py} jiù duō ná yìdiǎn.`,
+            vi: `Nếu siêu thị vẫn còn ${shortVi} tươi thì ${s1.vi} lấy thêm một chút.`,
+          },
+          {
+            tag: 'tuong_lai', fam: 'nc_f7',
+            cn: `${tmFuture.cn}聚餐的时候，${s1.cn}想尝尝这里的特色${w}。`,
+            py: `${capFirst(tmFuture.py)} jùcān de shíhou, ${s1.py} xiǎng chángchang zhèlǐ de tèsè ${py}.`,
+            vi: `Buổi liên hoan ${tmFuture.vi}, ${s1.vi} muốn nếm thử món ${shortVi} đặc trưng ở đây.`,
+          },
+          {
+            tag: 'doi_thoai', fam: 'nc_f8',
+            cn: `A：今天想来点什么？B：先给我们来一份${w}吧。`,
+            py: `A: Jīntiān xiǎng lái diǎn shénme? B: Xiān gěi wǒmen lái yí fèn ${py} ba.`,
+            vi: `A: Hôm nay bạn muốn gọi gì? B: Cho tụi mình một phần ${shortVi} trước nhé.`,
+          },
+          {
+            tag: 'khuyen_nhu', fam: 'nc_f9',
+            cn: `${w}虽然好吃，但也要适量，别一次贪多。`,
+            py: `${capFirst(py)} suīrán hǎochī, dàn yě yào shìliàng, bié yícì tānduō.`,
+            vi: `${capFirst(shortVi)} ngon thật nhưng cũng nên dùng vừa phải thôi nhé.`,
+          },
+          {
+            tag: 'giao_tiep', fam: 'nc_f10',
+            cn: `${s2.cn}招待客人时总是端上热腾腾的${w}。`,
+            py: `${capFirst(s2.py)} zhāodài kèrén shí zǒngshì duānshàng rèténgténg de ${py}.`,
+            vi: `Mỗi lần tiếp khách, ${s2.vi} luôn chuẩn bị ${shortVi} nóng hổi mời mọi người.`,
+          },
+        ];
+      }
+
+      if (concreteSubtype === 'body_health') {
+        return [
+          {
+            tag: 'khuyen_nhu', fam: 'nc_b1',
+            cn: `工作再忙也要按时休息，好好保护自己的${w}。`,
+            py: `Gōngzuò zài máng yě yào ànshí xiūxi, hǎohǎo bǎohù zìjǐ de ${py}.`,
+            vi: `Công việc bận đến đâu cũng nhớ nghỉ ngơi đúng giờ, giữ gìn ${shortVi} thật tốt.`,
+          },
+          {
+            tag: 'qua_khu', fam: 'nc_b2',
+            cn: `${tmPast.cn}受了点凉，${s1.cn}感觉${w}不太舒服。`,
+            py: `${capFirst(tmPast.py)} shòu le diǎn liáng, ${s1.py} gǎnjué ${py} bú tài shūfu.`,
+            vi: `${capFirst(tmPast.vi)} bị nhiễm lạnh nên ${s1.vi} thấy ${shortVi} hơi khó chịu.`,
+          },
+          {
+            tag: 'nghi_van', fam: 'nc_b3',
+            cn: `休息了一晚上，${s2.cn}的${w}好一点了吗？`,
+            py: `Xiūxi le yì wǎnshang, ${s2.py} de ${py} hǎo yìdiǎn le ma?`,
+            vi: `Nghỉ ngơi một đêm rồi, ${shortVi} của ${s2.vi} đã đỡ hơn chút nào chưa?`,
+          },
+          {
+            tag: 'phu_dinh', fam: 'nc_b4',
+            cn: `别总熬夜玩手机，这样对${w}一点好处都没有。`,
+            py: `Bié zǒng áoyè wán shǒujī, zhèyàng duì ${py} yìdiǎn hǎochù dōu méiyǒu.`,
+            vi: `Đừng thức khuya bấm điện thoại mãi, hại ${shortVi} lắm đấy.`,
+          },
+          {
+            tag: 'so_sanh', fam: 'nc_b5',
+            cn: `坚持运动三个月后，${s1.cn}的${w}比以前有活力多了。`,
+            py: `Jiānchí yùndòng sān gè yuè hòu, ${s1.py} de ${py} bǐ yǐqián yǒu huólì duō le.`,
+            vi: `Sau ba tháng kiên trì tập luyện, ${shortVi} của ${s1.vi} khỏe khoắn hơn trước nhiều.`,
+          },
+          {
+            tag: 'dieu_kien', fam: 'nc_b6',
+            cn: `如果${w}一直觉得发酸，最好早点去医院看看。`,
+            py: `Rúguǒ ${py} yìzhí juéde fāsuān, zuìhǎo zǎodiǎn qù yīyuàn kànkan.`,
+            vi: `Nếu thấy ${shortVi} cứ mỏi kéo dài thì tốt nhất nên đi khám sớm.`,
+          },
+          {
+            tag: 'doi_thoai', fam: 'nc_b7',
+            cn: `A：你怎么脸色不太好？B：刚才吹了冷风，${w}有点不舒服。`,
+            py: `A: Nǐ zěnme liǎnsè bú tài hǎo? B: Gāngcái chuī le lěngfēng, ${py} yǒudiǎn bù shūfu.`,
+            vi: `A: Sao sắc mặt bạn trông hơi mệt thế? B: Vừa trúng gió lạnh nên ${shortVi} hơi khó chịu.`,
+          },
+          {
+            tag: 'hoc_thuat', fam: 'nc_b8',
+            cn: `医生在健康讲座上提醒大家平时多留意${w}的信号。`,
+            py: `Yīshēng zài jiànkāng jiǎngzuò shàng tíxǐng dàjiā píngshí duō liúyì ${py} de xìnhào.`,
+            vi: `Trong buổi chia sẻ sức khỏe, bác sĩ dặn mọi người nên chú ý các dấu hiệu từ ${shortVi}.`,
+          },
+          {
+            tag: 'tuong_lai', fam: 'nc_b9',
+            cn: `从这周起，${s1.cn}每天早睡半小时，让${w}充分放松。`,
+            py: `Cóng zhè zhōu qǐ, ${s1.py} měitiān zǎoshuì bàn xiǎoshí, ràng ${py} chōngfèn fàngsōng.`,
+            vi: `Từ tuần này ${s1.vi} sẽ ngủ sớm hơn nửa tiếng mỗi tối để ${shortVi} được thả lỏng hoàn toàn.`,
+          },
+          {
+            tag: 'giao_tiep', fam: 'nc_b10',
+            cn: `冬天出门记得多穿一件外套，别让${w}着凉了。`,
+            py: `Dōngtiān chūmén jìde duō chuān yí jiàn wàitào, bié ràng ${py} zháoliáng le.`,
+            vi: `Mùa đông ra ngoài nhớ khoác thêm áo ấm, đừng để lạnh ${shortVi} nhé.`,
+          },
+        ];
+      }
+
+      if (concreteSubtype === 'goods_object') {
+        return [
+          {
+            tag: 'giao_tiep', fam: 'nc_g1',
+            cn: `请帮${s1.cn}准备一${mwW}${w}，下午开会要用。`,
+            py: `Qǐng bāng ${s1.py} zhǔnbèi yī ${mwPy} ${py}, xiàwǔ kāihuì yào yòng.`,
+            vi: `Nhờ bạn chuẩn bị giúp ${s1.vi} một ${shortVi}, chiều nay họp cần dùng tới.`,
+          },
+          {
+            tag: 'thuong_mai', fam: 'nc_g2',
+            cn: `${tmPast.cn}${s1.cn}${plPhys.cn}认真核对了这批${w}的细节。`,
+            py: `${capFirst(tmPast.py)} ${s1.py} ${plPhys.py} rènzhēn héduì le zhè pī ${py} de xìjié.`,
+            vi: `${capFirst(tmPast.vi)}, ${s1.vi} đã đối chiếu kỹ từng chi tiết của ${shortVi} này ${plPhys.vi}.`,
+          },
+          {
+            tag: 'nghi_van', fam: 'nc_g3',
+            cn: `${s2.cn}${plPhys.cn}用过这种新的${w}吗？`,
+            py: `${capFirst(s2.py)} ${plPhys.py} yòngguò zhè zhǒng xīn de ${py} ma?`,
+            vi: `${capFirst(s2.vi)} đã dùng thử loại ${shortVi} mới này ${plPhys.vi} chưa?`,
+          },
+          {
+            tag: 'phu_dinh', fam: 'nc_g4',
+            cn: `桌上暂时没有多余的${w}，${s1.cn}去储物柜里拿一${mwW}。`,
+            py: `Zhuō shàng zànshí méiyǒu duōyú de ${py}, ${s1.py} qù chǔwùguì lǐ ná yī ${mwPy}.`,
+            vi: `Trên bàn tạm hết ${shortVi} dự phòng rồi, để ${s1.vi} ra tủ lấy thêm một ${shortVi}.`,
+          },
+          {
+            tag: 'so_sanh', fam: 'nc_g5',
+            cn: `新换的${w}比原来那个更顺手，价格也公道。`,
+            py: `Xīn huàn de ${py} bǐ yuánlái nàge gèng shùnshǒu, jiàgé yě gōngdao.`,
+            vi: `${capFirst(shortVi)} mới đổi dùng vừa tay hơn hẳn cái cũ mà giá cũng phải chăng.`,
+          },
+          {
+            tag: 'dieu_kien', fam: 'nc_g6',
+            cn: `如果客户还需要确认${w}，${s1.cn}马上拍照发过去。`,
+            py: `Rúguǒ kèhù hái xūyào quèrèn ${py}, ${s1.py} mǎshàng pāizhào fā guòqù.`,
+            vi: `Nếu khách hàng cần kiểm tra thêm ${shortVi}, ${s1.vi} chụp ảnh gửi sang ngay.`,
+          },
+          {
+            tag: 'qua_khu', fam: 'nc_g7',
+            cn: `${tmPast.cn}${s2.cn}特意给${s1.cn}带了一${mwW}实用的${w}。`,
+            py: `${capFirst(tmPast.py)} ${s2.py} tèyì gěi ${s1.py} dài le yī ${mwPy} shíyòng de ${py}.`,
+            vi: `${capFirst(tmPast.vi)}, ${s2.vi} có mang tặng ${s1.vi} một ${shortVi} rất tiện dụng.`,
+          },
+          {
+            tag: 'tuong_lai', fam: 'nc_g8',
+            cn: `${tmFuture.cn}${s1.cn}打算去店里挑一${mwW}更耐用的${w}。`,
+            py: `${capFirst(tmFuture.py)} ${s1.py} dǎsuàn qù diàn lǐ tiāo yī ${mwPy} gèng nàiyòng de ${py}.`,
+            vi: `${capFirst(tmFuture.vi)}, ${s1.vi} định ghé tiệm chọn một ${shortVi} bền hơn.`,
+          },
+          {
+            tag: 'doi_thoai', fam: 'nc_g9',
+            cn: `A：${w}整理好了吗？B：都放${plPhys.cn}了。`,
+            py: `A: ${capFirst(py)} zhěnglǐ hǎo le ma? B: Dōu fàng ${plPhys.py} le.`,
+            vi: `A: Sắp xếp ${shortVi} xong chưa? B: Để gọn ${plPhys.vi} hết rồi.`,
+          },
+          {
+            tag: 'khuyen_nhu', fam: 'nc_g10',
+            cn: `用完${w}记得放回原位，下次找起来才省事。`,
+            py: `Yòngwán ${py} jìde fànghuí yuánwèi, xiàcì zhǎo qǐlái cái shěngshì.`,
+            vi: `Dùng xong ${shortVi} nhớ đặt lại chỗ cũ để lần sau đỡ mất công tìm.`,
+          },
+        ];
+      }
+
+      // General concrete noun (animals, nature, materials, everyday physical things) — 100% semantically safe
       return [
         {
           tag: 'giao_tiep', fam: 'nc_1',
-          cn: `${tm.cn}请帮${s1.cn}准备一${mwW}${w}，待会儿马上要用。`,
-          py: `${capFirst(tm.py)} qǐng bāng ${s1.py} zhǔnbèi yī ${mwPy} ${py}, dāihuìr mǎshàng yào yòng.`,
-          vi: `${capFirst(tm.vi)} nhờ bạn chuẩn bị giúp ${s1.vi} một ${shortVi}, lát nữa cần dùng ngay.`,
+          cn: `${tmPast.cn}${s1.cn}在户外亲眼见到了“${w}”。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} zài hùwài qīnyǎn jiàndào le "${py}".`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} tận mắt nhìn thấy ${shortVi} ngoài trời.`,
         },
         {
-          tag: 'thuong_mai', fam: 'nc_2',
-          cn: `供应商${tm.cn}发来了这批${w}，质量看着很扎实。`,
-          py: `Gōngyìngshāng ${tm.py} fālái le zhè pī ${py}, zhìliàng kànzhe hěn zhāshi.`,
-          vi: `Nhà cung cấp đã gửi lô ${shortVi} này ${tm.vi}, chất lượng trông rất chắc chắn.`,
+          tag: 'hoc_thuat', fam: 'nc_2',
+          cn: `这本图鉴把关于“${w}”的特点介绍得很生动。`,
+          py: `Zhè běn tújiàn bǎ guānyú "${py}" de tèdiǎn jièshào de hěn shēngdòng.`,
+          vi: `Cuốn sách ảnh này mô tả đặc điểm của ${shortVi} rất sinh động.`,
         },
         {
           tag: 'nghi_van', fam: 'nc_3',
-          cn: `${s2.cn}${pl.cn}见过这种${w}吗？`,
-          py: `${capFirst(s2.py)} ${pl.py} jiànguò zhè zhǒng ${py} ma?`,
-          vi: `${capFirst(s2.vi)} đã từng thấy loại ${shortVi} này ${pl.vi} chưa?`,
+          cn: `${s2.cn}平时在生活里注意过“${w}”吗？`,
+          py: `${capFirst(s2.py)} píngshí zài shēnghuó lǐ zhùyì guò "${py}" ma?`,
+          vi: `Thường ngày ${s2.vi} có để ý tới ${shortVi} không?`,
         },
         {
           tag: 'phu_dinh', fam: 'nc_4',
-          cn: `这里暂时没有多余的${w}，${s1.cn}再去仓库看看。`,
-          py: `Zhèlǐ zànshí méiyǒu duōyú de ${py}, ${s1.py} zài qù cāngkù kànkan.`,
-          vi: `Ở đây tạm thời không còn dư ${shortVi}, để ${s1.vi} ra kho xem lại.`,
+          cn: `这一带很少能看到“${w}”，所以大家都觉得挺新鲜。`,
+          py: `Zhè yídài hěn shǎo néng kàndào "${py}", suǒyǐ dàjiā dōu juéde tǐng xīnxiān.`,
+          vi: `Khu vực này hiếm khi thấy ${shortVi} nên ai cũng thấy lạ mắt.`,
         },
         {
           tag: 'so_sanh', fam: 'nc_5',
-          cn: `新到的${w}比上次买的更耐用，价格也合适。`,
-          py: `Xīn dào de ${py} bǐ shàngcì mǎi de gèng nàiyòng, jiàgé yě héshì.`,
-          vi: `${capFirst(shortVi)} mới về bền hơn đợt mua trước mà giá cũng hợp lý.`,
+          cn: `照片里拍到的“${w}”比书上的插图清楚多了。`,
+          py: `Zhàopiàn lǐ pāidào de "${py}" bǐ shū shàng de chātú qīngchu duō le.`,
+          vi: `Hình chụp ${shortVi} ngoài đời rõ nét hơn tranh minh họa trong sách nhiều.`,
         },
         {
           tag: 'dieu_kien', fam: 'nc_6',
-          cn: `如果客户还需要${w}，${s1.cn}可以立刻安排发货。`,
-          py: `Rúguǒ kèhù hái xūyào ${py}, ${s1.py} kěyǐ lìkè ānpái fāhuò.`,
-          vi: `Nếu khách hàng vẫn cần ${shortVi}, ${s1.vi} có thể sắp xếp giao hàng ngay.`,
+          cn: `如果路过时碰见“${w}”，记得拍张照片留作纪念。`,
+          py: `Rúguǒ lùguò shí pèngjiàn "${py}", jìde pāi zhāng zhàopiàn liúzuò jìniàn.`,
+          vi: `Nếu đi ngang mà bắt gặp ${shortVi}, nhớ chụp tấm ảnh làm kỷ niệm nhé.`,
         },
         {
           tag: 'qua_khu', fam: 'nc_7',
-          cn: `${tm.cn}${s1.cn}${pl.cn}仔细检查了这个${w}。`,
-          py: `${capFirst(tm.py)} ${s1.py} ${pl.py} zǐxì jiǎnchá le zhège ${py}.`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} đã kiểm tra kỹ ${shortVi} này ${pl.vi}.`,
+          cn: `${tmPast.cn}${s1.cn}${plCtx.cn}跟${s2.cn}聊起了“${w}”。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} ${plCtx.py} gēn ${s2.py} liáoqǐ le "${py}".`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} có trò chuyện với ${s2.vi} về ${shortVi} ${plCtx.vi}.`,
         },
         {
           tag: 'tuong_lai', fam: 'nc_8',
-          cn: `明天下午${s1.cn}打算再去挑选一${mwW}更好的${w}。`,
-          py: `Míngtiān xiàwǔ ${s1.py} dǎsuàn zài qù tiāoxuǎn yī ${mwPy} gèng hǎo de ${py}.`,
-          vi: `Chiều mai ${s1.vi} định đi chọn thêm một ${shortVi} tốt hơn.`,
+          cn: `${tmFuture.cn}${s1.cn}想去博物馆看看关于“${w}”的展览。`,
+          py: `${capFirst(tmFuture.py)} ${s1.py} xiǎng qù bówùguǎn kànkan guānyú "${py}" de zhǎnlǎn.`,
+          vi: `${capFirst(tmFuture.vi)}, ${s1.vi} muốn ghé bảo tàng xem triển lãm về ${shortVi}.`,
         },
         {
           tag: 'doi_thoai', fam: 'nc_9',
-          cn: `A：${w}准备好了吗？B：已经放${pl.cn}了。`,
-          py: `A: ${capFirst(py)} zhǔnbèi hǎo le ma? B: Yǐjīng fàng ${pl.py} le.`,
-          vi: `A: Đã chuẩn bị ${shortVi} xong chưa? B: Đặt sẵn ${pl.vi} rồi.`,
+          cn: `A：图片里画的是什么？B：那是“${w}”，特征很明显。`,
+          py: `A: Túpiàn lǐ huà de shì shénme? B: Nà shì "${py}", tèzhēng hěn míngxiǎn.`,
+          vi: `A: Trong tranh vẽ gì thế? B: Là ${shortVi} đấy, đặc điểm dễ nhận ra lắm.`,
         },
         {
-          tag: 'thuong_mai', fam: 'nc_10',
-          cn: `下单前，${s1.cn}先核对清楚${w}的规格和数量。`,
-          py: `Xiàdān qián, ${s1.py} xiān héduì qīngchu ${py} de guīgé hé shùliàng.`,
-          vi: `Trước khi chốt đơn, ${s1.vi} đối chiếu rõ quy cách và số lượng của ${shortVi}.`,
-        },
-        {
-          tag: 'giao_tiep', fam: 'nc_11',
-          cn: `${s2.cn}送的这个${w}既轻便又实用。`,
-          py: `${capFirst(s2.py)} sòng de zhège ${py} jì qīngbiàn yòu shíyòng.`,
-          vi: `${capFirst(shortVi)} mà ${s2.vi} tặng vừa gọn nhẹ vừa tiện dụng.`,
-        },
-        {
-          tag: 'khuyen_nhu', fam: 'nc_12',
-          cn: `请把${w}收好，免得要用的时候找不到。`,
-          py: `Qǐng bǎ ${py} shōuhǎo, miǎnde yào yòng de shíhou zhǎo bú dào.`,
-          vi: `Nhớ cất gọn ${shortVi} để lúc cần khỏi mất công tìm.`,
+          tag: 'giao_tiep', fam: 'nc_10',
+          cn: `孩子们看到关于“${w}”的纪录片时特别入迷。`,
+          py: `Háizimen kàndào guānyú "${py}" de jìlùpiàn shí tèbié rùmí.`,
+          vi: `Mấy đứa nhỏ xem phim tài liệu về ${shortVi} say mê hẳn.`,
         },
       ];
+    }
 
     case POS_PROFILES.NOUN_ABSTRACT:
       return [
@@ -985,51 +1425,51 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'thuong_mai', fam: 'na_2',
-          cn: `在跨境电商合作里，${w}直接关系到客户的信任。`,
-          py: `Zài kuàjìng diànshāng hézuò lǐ, ${py} zhíjiē guānxì dào kèhù de xìnrèn.`,
-          vi: `Trong hợp tác thương mại xuyên biên giới, ${shortVi} ảnh hưởng trực tiếp tới niềm tin khách hàng.`,
+          cn: `在长期合作里，${w}直接关系到双方的信任。`,
+          py: `Zài chángqī hézuò lǐ, ${py} zhíjiē guānxì dào shuāngfāng de xìnrèn.`,
+          vi: `Trong hợp tác lâu dài, ${shortVi} gắn liền với niềm tin giữa hai bên.`,
         },
         {
           tag: 'nghi_van', fam: 'na_3',
-          cn: `关于${w}，${s2.cn}还有哪些新的想法吗？`,
-          py: `Guānyú ${py}, ${s2.py} hái yǒu nǎxiē xīn de xiǎngfǎ ma?`,
-          vi: `Về vấn đề ${shortVi}, ${s2.vi} còn ý tưởng nào mới không?`,
+          cn: `关于${w}，${s2.cn}还有哪些新的看法吗？`,
+          py: `Guānyú ${py}, ${s2.py} hái yǒu nǎxiē xīn de kànfǎ ma?`,
+          vi: `Về mặt ${shortVi}, ${s2.vi} còn góc nhìn nào mới không?`,
         },
         {
           tag: 'phu_dinh', fam: 'na_4',
-          cn: `如果没有清晰的${w}，事情就很难顺利推进。`,
-          py: `Rúguǒ méiyǒu qīngxī de ${py}, shìqing jiù hěn nán shùnlì tuījìn.`,
-          vi: `Nếu thiếu ${shortVi} rõ ràng thì công việc rất khó trôi chảy.`,
+          cn: `如果忽视了${w}，很多计划就很难顺利推进。`,
+          py: `Rúguǒ hūshì le ${py}, hěn duō jìhuà jiù hěn nán shùnlì tuījìn.`,
+          vi: `Nếu xem nhẹ ${shortVi} thì nhiều kế hoạch sẽ rất khó trôi chảy.`,
         },
         {
           tag: 'so_sanh', fam: 'na_5',
-          cn: `现在的${w}比去年明显提升了一大截。`,
-          py: `Xiànzài de ${py} bǐ qùnián míngxiǎn tíshēng le yí dà jié.`,
-          vi: `${capFirst(shortVi)} hiện nay đã tiến bộ rõ rệt so với năm ngoái.`,
+          cn: `比起去年，大家今年对${w}的关注明显多了不少。`,
+          py: `Bǐqǐ qùnián, dàjiā jīnnián duì ${py} de guānzhù míngxiǎn duō le bùshǎo.`,
+          vi: `So với năm ngoái, năm nay mọi người quan tâm tới ${shortVi} nhiều hơn hẳn.`,
         },
         {
           tag: 'dieu_kien', fam: 'na_6',
           cn: `只要重视${w}，${s1.cn}就能少走很多弯路。`,
           py: `Zhǐyào zhòngshì ${py}, ${s1.py} jiù néng shǎo zǒu hěn duō wānlù.`,
-          vi: `Chỉ cần coi trọng ${shortVi}, ${s1.vi} sẽ tránh được nhiều đường vòng.`,
+          vi: `Chỉ cần coi trọng ${shortVi}, ${s1.vi} sẽ tránh được khối đường vòng.`,
         },
         {
           tag: 'qua_khu', fam: 'na_7',
-          cn: `${tm.cn}${s1.cn}${pl.cn}重点讨论了${w}。`,
-          py: `${capFirst(tm.py)} ${s1.py} ${pl.py} zhòngdiǎn tǎolùn le ${py}.`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} đã tập trung bàn về ${shortVi} ${pl.vi}.`,
+          cn: `${tmPast.cn}${s1.cn}${pl.cn}重点讨论了${w}。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} ${pl.py} zhòngdiǎn tǎolùn le ${py}.`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} đã tập trung bàn về ${shortVi} ${pl.vi}.`,
         },
         {
           tag: 'tuong_lai', fam: 'na_8',
-          cn: `下个季度，${s1.cn}会继续围绕${w}优化流程。`,
-          py: `Xià gè jìdù, ${s1.py} huì jìxù wéirào ${py} yōuhuà liúchéng.`,
-          vi: `Quý tới, ${s1.vi} sẽ tiếp tục tối ưu quy trình xoay quanh ${shortVi}.`,
+          cn: `下个季度，${s1.cn}会继续围绕${w}优化方案。`,
+          py: `Xià gè jìdù, ${s1.py} huì jìxù wéirào ${py} yōuhuà fāng'àn.`,
+          vi: `Quý tới, ${s1.vi} sẽ tiếp tục hoàn thiện phương án xoay quanh ${shortVi}.`,
         },
         {
           tag: 'doi_thoai', fam: 'na_9',
           cn: `A：这次最关键的是什么？B：还是${w}。`,
           py: `A: Zhè cì zuì guānjiàn de shì shénme? B: Háishì ${py}.`,
-          vi: `A: Đợt này yếu tố then chốt nhất là gì? B: Vẫn là ${shortVi}.`,
+          vi: `A: Đợt này điều cốt lõi nhất là gì? B: Vẫn là ${shortVi} thôi.`,
         },
         {
           tag: 'hoc_thuat', fam: 'na_10',
@@ -1039,15 +1479,15 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'khuyen_nhu', fam: 'na_11',
-          cn: `别忽视细节里的${w}，往往决定成败。`,
-          py: `Bié hūshì xìjié lǐ de ${py}, wǎngwǎng juédìng chéngbài.`,
-          vi: `Đừng bỏ qua ${shortVi} trong các chi tiết nhỏ, vì nó thường quyết định thành bại.`,
+          cn: `做决定前多考虑${w}，结果往往更稳妥。`,
+          py: `Zuò juédìng qián duō kǎolǜ ${py}, jiéguǒ wǎngwǎng gèng wěntuǒ.`,
+          vi: `Trước khi chốt quyết định mà cân nhắc kỹ ${shortVi} thì kết quả sẽ chắc chắn hơn.`,
         },
         {
           tag: 'giao_tiep', fam: 'na_12',
           cn: `${s1.cn}从${s2.cn}那里学到了不少关于${w}的经验。`,
           py: `${capFirst(s1.py)} cóng ${s2.py} nàlǐ xuédào le bùshǎo guānyú ${py} de jīngyàn.`,
-          vi: `${capFirst(s1.vi)} học hỏi được nhiều kinh nghiệm về ${shortVi} từ ${s2.vi}.`,
+          vi: `${capFirst(s1.vi)} học hỏi được rất nhiều kinh nghiệm về ${shortVi} từ ${s2.vi}.`,
         },
       ];
 
@@ -1055,27 +1495,27 @@ function buildProfileFrames(profile, ctx) {
       return [
         {
           tag: 'giao_tiep', fam: 'va_1',
-          cn: `${tm.cn}${s1.cn}计划${pl.cn}认真${w}一下。`,
-          py: `${capFirst(tm.py)} ${s1.py} jìhuà ${pl.py} rènzhēn ${py} yíxià.`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} dự định nghiêm túc ${shortVi} một chút ${pl.vi}.`,
+          cn: `${tmFuture.cn}${s1.cn}计划${pl.cn}认真${w}一下。`,
+          py: `${capFirst(tmFuture.py)} ${s1.py} jìhuà ${pl.py} rènzhēn ${py} yíxià.`,
+          vi: `${capFirst(tmFuture.vi)}, ${s1.vi} dự định dành chút thời gian ${shortVi} thật kỹ ${pl.vi}.`,
         },
         {
           tag: 'thuong_mai', fam: 'va_2',
-          cn: `跟海外供应商对接时，最好提前${w}清楚。`,
-          py: `Gēn hǎiwài gōngyìngshāng duìjiē shí, zuìhǎo tíqián ${py} qīngchu.`,
-          vi: `Khi làm việc với nhà cung cấp quốc tế, tốt nhất nên ${shortVi} rõ từ sớm.`,
+          cn: `跟合作伙伴对接时，最好提前${w}清楚。`,
+          py: `Gēn hézuò huǒbàn duìjiē shí, zuìhǎo tíqián ${py} qīngchu.`,
+          vi: `Khi làm việc với đối tác, tốt nhất nên ${shortVi} rõ ràng từ sớm.`,
         },
         {
           tag: 'nghi_van', fam: 'va_3',
-          cn: `${s2.cn}${tm.cn}有空一起${w}吗？`,
-          py: `${capFirst(s2.py)} ${tm.py} yǒukòng yìqǐ ${py} ma?`,
-          vi: `${capFirst(tm.vi)}, ${s2.vi} có rảnh cùng nhau ${shortVi} không?`,
+          cn: `${s2.cn}${tmFuture.cn}有空一起${w}吗？`,
+          py: `${capFirst(s2.py)} ${tmFuture.py} yǒukòng yìqǐ ${py} ma?`,
+          vi: `${capFirst(tmFuture.vi)}, ${s2.vi} có rảnh cùng nhau ${shortVi} không?`,
         },
         {
           tag: 'phu_dinh', fam: 'va_4',
           cn: `情况还没核实好，先不要急着${w}。`,
           py: `Qíngkuàng hái méi héshí hǎo, xiān búyào jízhe ${py}.`,
-          vi: `Tình hình chưa kiểm chứng xong, khoan vội ${shortVi} đã.`,
+          vi: `Chưa kiểm chứng xong tình hình thì khoan vội ${shortVi} nhé.`,
         },
         {
           tag: 'so_sanh', fam: 'va_5',
@@ -1085,15 +1525,15 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'dieu_kien', fam: 'va_6',
-          cn: `如果能及时${w}，就能省下不少时间和成本。`,
-          py: `Rúguǒ néng jíshí ${py}, jiù néng shěngxià bùshǎo shíjiān hé chéngběn.`,
-          vi: `Nếu kịp thời ${shortVi}, chúng ta sẽ tiết kiệm được khối thời gian và chi phí.`,
+          cn: `如果能及时${w}，就能省下不少时间和精力。`,
+          py: `Rúguǒ néng jíshí ${py}, jiù néng shěngxià bùshǎo shíjiān hé jīnglì.`,
+          vi: `Nếu kịp thời ${shortVi}, chúng ta sẽ đỡ tốn khối thời gian và công sức.`,
         },
         {
           tag: 'qua_khu', fam: 'va_7',
-          cn: `${tm.cn}${s1.cn}已经顺利${w}完了，请放心。`,
-          py: `${capFirst(tm.py)} ${s1.py} yǐjīng shùnlì ${py} wán le, qǐng fàngxīn.`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} đã ${shortVi} xong xuôi rồi, cứ yên tâm nhé.`,
+          cn: `${tmPast.cn}${s1.cn}已经顺利${w}完了，请放心。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} yǐjīng shùnlì ${py} wán le, qǐng fàngxīn.`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} đã ${shortVi} xong xuôi rồi, cứ yên tâm nhé.`,
         },
         {
           tag: 'tuong_lai', fam: 'va_8',
@@ -1105,25 +1545,25 @@ function buildProfileFrames(profile, ctx) {
           tag: 'doi_thoai', fam: 'va_9',
           cn: `A：这件事谁负责${w}？B：交给${s1.cn}来处理吧。`,
           py: `A: Zhè jiàn shì shéi fùzé ${py}? B: Jiāogěi ${s1.py} lái chǔlǐ ba.`,
-          vi: `A: Việc này ai phụ trách ${shortVi}? B: Cứ giao cho ${s1.vi} lo nhé.`,
+          vi: `A: Việc này ai phụ trách ${shortVi}? B: Cứ để ${s1.vi} lo cho.`,
         },
         {
           tag: 'khuyen_nhu', fam: 'va_10',
           cn: `${pl.cn}一定要按步骤慢慢${w}，别漏掉关键点。`,
           py: `${capFirst(pl.py)} yídìng yào àn bùzhòu mànmàn ${py}, bié lòudiào guānjiàndiǎn.`,
-          vi: `${capFirst(pl.vi)}, nhớ ${shortVi} tuần tự từng bước, đừng bỏ sót điểm quan trọng.`,
+          vi: `${capFirst(pl.vi)}, cứ ${shortVi} lần lượt từng bước để khỏi bỏ sót chi tiết quan trọng.`,
         },
         {
           tag: 'hoc_thuat', fam: 'va_11',
           cn: `${s2.cn}非常擅长${w}，大家都愿意向他请教。`,
           py: `${capFirst(s2.py)} fēicháng shàncháng ${py}, dàjiā dōu yuànyì xiàng tā qǐngjiào.`,
-          vi: `${capFirst(s2.vi)} rất giỏi ${shortVi}, ai cũng thích hỏi kinh nghiệm.`,
+          vi: `${capFirst(s2.vi)} rất giỏi ${shortVi}, ai cũng hay hỏi kinh nghiệm.`,
         },
         {
           tag: 'giao_tiep', fam: 'va_12',
           cn: `正在${w}的时候，突然收到了一条新消息。`,
           py: `Zhèngzài ${py} de shíhou, tūrán shōudào le yì tiáo xīn xiāoxi.`,
-          vi: `Đang lúc ${shortVi} thì bất ngờ nhận được một tin nhắn mới.`,
+          vi: `Đang lúc ${shortVi} thì bất ngờ nhận được tin nhắn mới.`,
         },
       ];
 
@@ -1137,69 +1577,69 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'thuong_mai', fam: 'aj_2',
-          cn: `这批样品的细节做得特别${w}，客户很满意。`,
-          py: `Zhè pī yàngpǐn de xìjié zuò de tèbié ${py}, kèhù hěn mǎnyì.`,
-          vi: `Chi tiết của lô hàng mẫu này làm cực kỳ ${shortVi}, khách hàng rất ưng ý.`,
+          cn: `这次整体的细节处理得特别${w}，客户很满意。`,
+          py: `Zhè cì zhěngtǐ de xìjié chǔlǐ de tèbié ${py}, kèhù hěn mǎnyì.`,
+          vi: `Đợt này các chi tiết được xử lý rất ${shortVi}, khách hàng cực kỳ ưng ý.`,
         },
         {
           tag: 'nghi_van', fam: 'aj_3',
-          cn: `${s2.cn}觉得${tm.cn}的安排够${w}了吗？`,
-          py: `${capFirst(s2.py)} juéde ${tm.py} de ānpái gòu ${py} le ma?`,
-          vi: `${capFirst(s2.vi)} thấy lịch sắp xếp ${tm.vi} đã đủ ${shortVi} chưa?`,
+          cn: `${s2.cn}觉得${tmFuture.cn}的安排够${w}了吗？`,
+          py: `${capFirst(s2.py)} juéde ${tmFuture.py} de ānpái gòu ${py} le ma?`,
+          vi: `${capFirst(s2.vi)} thấy lịch trình ${tmFuture.vi} đã đủ ${shortVi} chưa?`,
         },
         {
           tag: 'phu_dinh', fam: 'aj_4',
           cn: `目前的做法还不够${w}，需要再调整一下。`,
           py: `Mùqián de zuòfǎ hái búgòu ${py}, xūyào zài tiáozhěng yíxià.`,
-          vi: `Cách làm hiện tại vẫn chưa đủ ${shortVi}, cần điều chỉnh thêm chút nữa.`,
+          vi: `Cách làm hiện tại vẫn chưa đủ ${shortVi}, cần chỉnh lại thêm chút nữa.`,
         },
         {
           tag: 'so_sanh', fam: 'aj_5',
           cn: `改进以后，整体效果比之前更${w}了。`,
           py: `Gǎijìn yǐhòu, zhěngtǐ xiàoguǒ bǐ zhīqián gèng ${py} le.`,
-          vi: `Sau khi cải thiện, hiệu quả tổng thể trông ${shortVi} hơn trước hẳn.`,
+          vi: `Sau khi cải thiện, kết quả chung trông ${shortVi} hơn trước hẳn.`,
         },
         {
           tag: 'dieu_kien', fam: 'aj_6',
           cn: `如果条件能再${w}一点，合作成功率会更高。`,
           py: `Rúguǒ tiáojiàn néng zài ${py} yìdiǎn, hézuò chénggōnglǜ huì gèng gāo.`,
-          vi: `Nếu điều kiện ${shortVi} hơn chút nữa thì khả năng chốt hợp tác sẽ cao hơn.`,
+          vi: `Nếu điều kiện ${shortVi} hơn chút nữa thì khả năng chốt hợp tác sẽ cao hơn nhiều.`,
         },
         {
           tag: 'qua_khu', fam: 'aj_7',
-          cn: `${tm.cn}${pl.cn}的气氛一直很${w}。`,
-          py: `${capFirst(tm.py)} ${pl.py} de qìfēn yìzhí hěn ${py}.`,
-          vi: `${capFirst(tm.vi)}, bầu không khí ${pl.vi} lúc nào cũng rất ${shortVi}.`,
+          cn: `${tmPast.cn}${plPhys.cn}的气氛一直很${w}。`,
+          py: `${capFirst(tmPast.py)} ${plPhys.py} de qìfēn yìzhí hěn ${py}.`,
+          vi: `${capFirst(tmPast.vi)}, bầu không khí ${plPhys.vi} lúc nào cũng rất ${shortVi}.`,
         },
         {
           tag: 'tuong_lai', fam: 'aj_8',
           cn: `相信过一段时间，情况会越来越${w}。`,
           py: `Xiāngxìn guò yí duàn shíjiān, qíngkuàng huì yuèláiyuè ${py}.`,
-          vi: `Tin rằng sau một thời gian nữa, tình hình sẽ ngày càng ${shortVi}.`,
+          vi: `Tin rằng thêm một thời gian nữa, tình hình sẽ ngày càng ${shortVi}.`,
         },
         {
           tag: 'doi_thoai', fam: 'aj_9',
           cn: `A：你对新版本满意吗？B：挺满意的，看起来很${w}。`,
           py: `A: Nǐ duì xīn bǎnběn mǎnyì ma? B: Tǐng mǎnyì de, kàn qǐlái hěn ${py}.`,
-          vi: `A: Bạn hài lòng với bản mới không? B: Khá ưng, nhìn rất ${shortVi}.`,
+          vi: `A: Bạn ưng bản mới không? B: Khá hài lòng, trông rất ${shortVi}.`,
         },
         {
           tag: 'giao_tiep', fam: 'aj_10',
           cn: `这个设计既实用又${w}，非常适合日常使用。`,
           py: `Zhège shèjì jì shíyòng yòu ${py}, fēicháng shìhé rìcháng shǐyòng.`,
-          vi: `Thiết kế này vừa thực dụng vừa ${shortVi}, rất hợp dùng hằng ngày.`,
+          vi: `Thiết kế này vừa thực dụng vừa ${shortVi}, rất hợp dùng mỗi ngày.`,
         },
         {
           tag: 'khuyen_nhu', fam: 'aj_11',
-          cn: `处理重要订单时，心态一定要保持${w}。`,
-          py: `Chǔlǐ zhòngyào dìngdān shí, xīntài yídìng yào bǎochí ${py}.`,
-          vi: `Lúc xử lý đơn hàng lớn, tâm thế cần luôn giữ ${shortVi}.`,
+          cn: `处理重要事情时，整体节奏尽量保持${w}。`,
+          py: `Chǔlǐ zhòngyào shìqing shí, zhěngtǐ jiézòu jǐnliàng bǎochí ${py}.`,
+          vi: `Khi giải quyết việc quan trọng, nên giữ nhịp độ luôn ${shortVi}.`,
         },
         {
           tag: 'hoc_thuat', fam: 'aj_12',
           cn: `用“很${w}”来描述这种状态，听起来特别贴切。`,
           py: `Yòng "hěn ${py}" lái miáoshù zhè zhǒng zhuàngtài, tīng qǐlái tèbié tiēqiè.`,
-          vi: `Dùng cụm "rất ${shortVi}" để tả trạng thái này nghe cực kỳ sát nghĩa.`,
+          vi: `Dùng cụm "rất ${shortVi}" để tả trạng thái này nghe rất sát nghĩa.`,
         },
       ];
 
@@ -1213,15 +1653,15 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'thuong_mai', fam: 'mw_2',
-          cn: `这三${w}货源资料已经整理好发给客户了。`,
-          py: `Zhè sān ${py} huòyuán zīliào yǐjīng zhěnglǐ hǎo fāgěi kèhù le.`,
-          vi: `Ba ${shortVi} hồ sơ nguồn hàng này đã soạn xong và gửi cho khách rồi.`,
+          cn: `这三${w}整理好的资料已经发给同事了。`,
+          py: `Zhè sān ${py} zhěnglǐ hǎo de zīliào yǐjīng fāgěi tóngshì le.`,
+          vi: `Ba ${shortVi} tài liệu soạn sẵn này đã được gửi sang cho đồng nghiệp rồi.`,
         },
         {
           tag: 'nghi_van', fam: 'mw_3',
-          cn: `${tm.cn}我们一共需要准备几${w}？`,
-          py: `${capFirst(tm.py)} wǒmen yígòng xūyào zhǔnbèi jǐ ${py}?`,
-          vi: `${capFirst(tm.vi)} chúng ta cần chuẩn bị tổng cộng mấy ${shortVi}?`,
+          cn: `${tmFuture.cn}我们一共需要准备几${w}？`,
+          py: `${capFirst(tmFuture.py)} wǒmen yígòng xūyào zhǔnbèi jǐ ${py}?`,
+          vi: `${capFirst(tmFuture.vi)} chúng ta cần chuẩn bị tổng cộng mấy ${shortVi}?`,
         },
         {
           tag: 'phu_dinh', fam: 'mw_4',
@@ -1237,9 +1677,9 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'qua_khu', fam: 'mw_6',
-          cn: `${tm.cn}${s1.cn}刚清点了两${w}新到的物品。`,
-          py: `${capFirst(tm.py)} ${s1.py} gāng qīngdiǎn le liǎng ${py} xīn dào de wùpǐn.`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} vừa kiểm đếm hai ${shortVi} hàng mới về.`,
+          cn: `${tmPast.cn}${s1.cn}刚清点了两${w}新到的物品。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} gāng qīngdiǎn le liǎng ${py} xīn dào de wùpǐn.`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} vừa kiểm đếm xong hai ${shortVi} hàng mới về.`,
         },
         {
           tag: 'doi_thoai', fam: 'mw_7',
@@ -1255,9 +1695,9 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'dieu_kien', fam: 'mw_9',
-          cn: `如果每一${w}都核对仔细，发货就不会出错。`,
-          py: `Rúguǒ měi yī ${py} dōu héduì zǐxì, fāhuò jiù búhuì chūcuò.`,
-          vi: `Nếu kiểm kỹ từng ${shortVi} một thì khi xuất hàng sẽ không nhầm lẫn.`,
+          cn: `如果每一${w}都核对仔细，后面就不容易出错。`,
+          py: `Rúguǒ měi yī ${py} dōu héduì zǐxì, hòumiàn jiù bù róngyì chūcuò.`,
+          vi: `Nếu đối chiếu cẩn thận từng ${shortVi} một thì về sau rất ít khi nhầm lẫn.`,
         },
         {
           tag: 'tuong_lai', fam: 'mw_10',
@@ -1273,25 +1713,25 @@ function buildProfileFrames(profile, ctx) {
           tag: 'giao_tiep', fam: 'id_1',
           cn: `${s2.cn}用“${w}”来形容这次难忘的经历。`,
           py: `${capFirst(s2.py)} yòng "${py}" lái xíngróng zhè cì nánwàng de jīnglì.`,
-          vi: `${capFirst(s2.vi)} dùng thành ngữ "${w}" (${shortVi}) để tả trải nghiệm khó quên này.`,
+          vi: `${capFirst(s2.vi)} dùng thành ngữ "${w}" (${shortVi}) để tả trải nghiệm khó quên lần này.`,
         },
         {
           tag: 'hoc_thuat', fam: 'id_2',
           cn: `在作文里恰当运用“${w}”，句子会更有表现力。`,
           py: `Zài zuòwén lǐ qiàdàng yùnyòng "${py}", jùzi huì gèng yǒu biǎoxiànlì.`,
-          vi: `Dùng khéo thành ngữ "${w}" (${shortVi}) trong bài viết sẽ giúp câu văn giàu sức gợi hơn.`,
+          vi: `Lồng khéo thành ngữ "${w}" (${shortVi}) vào bài viết sẽ giúp câu văn giàu sức gợi hơn hẳn.`,
         },
         {
           tag: 'doi_thoai', fam: 'id_3',
           cn: `A：这种情况怎么形容最贴切？B：正好可以用“${w}”。`,
           py: `A: Zhè zhǒng qíngkuàng zěnme xíngróng zuì tiēqiè? B: Zhènghǎo kěyǐ yòng "${py}".`,
-          vi: `A: Tình huống này tả thế nào cho sát nhất? B: Dùng đúng thành ngữ "${w}" (${shortVi}) là chuẩn.`,
+          vi: `A: Tình huống này tả thế nào cho sát nhất? B: Dùng đúng thành ngữ "${w}" (${shortVi}) là chuẩn nhất.`,
         },
         {
           tag: 'thuong_mai', fam: 'id_4',
-          cn: `做跨境生意讲究实在，绝不能忽视“${w}”背后的道理。`,
-          py: `Zuò kuàjìng shēngyi jiǎngjiu shízài, jué bù néng hūshì "${py}" bèihòu de dàolǐ.`,
-          vi: `Làm thương mại xuyên biên giới cần thực tế, rất nên nhớ bài học đằng sau "${w}" (${shortVi}).`,
+          cn: `做项目讲究踏实，千万别忘了“${w}”背后的道理。`,
+          py: `Zuò xiàngmù jiǎngjiu tāshi, qiānwàn bié wàng le "${py}" bèihòu de dàolǐ.`,
+          vi: `Làm dự án cần sự chắc chắn, rất nên nhớ bài học đằng sau thành ngữ "${w}" (${shortVi}).`,
         },
         {
           tag: 'nghi_van', fam: 'id_5',
@@ -1303,7 +1743,7 @@ function buildProfileFrames(profile, ctx) {
           tag: 'phu_dinh', fam: 'id_6',
           cn: `如果不懂“${w}”的典故，很容易用错场合。`,
           py: `Rúguǒ bù dǒng "${py}" de diǎngù, hěn róngyì yòngcuò chǎnghé.`,
-          vi: `Nếu chưa hiểu điển tích của "${w}" (${shortVi}) thì rất dễ dùng sai ngữ cảnh.`,
+          vi: `Nếu chưa hiểu điển tích của "${w}" (${shortVi}) thì rất dễ dùng sai hoàn cảnh.`,
         },
         {
           tag: 'so_sanh', fam: 'id_7',
@@ -1313,21 +1753,21 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'qua_khu', fam: 'id_8',
-          cn: `${tm.cn}${s1.cn}${pl.cn}刚学完四字成语“${w}”。`,
-          py: `${capFirst(tm.py)} ${s1.py} ${pl.py} gāng xuéwán sìzì chéngyǔ "${py}".`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} vừa học xong thành ngữ bốn chữ "${w}" (${shortVi}) ${pl.vi}.`,
+          cn: `${tmPast.cn}${s1.cn}${plPhys.cn}刚学完四字成语“${w}”。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} ${plPhys.py} gāng xuéwán sìzì chéngyǔ "${py}".`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} vừa học xong thành ngữ bốn chữ "${w}" (${shortVi}) ${plPhys.vi}.`,
         },
         {
           tag: 'dieu_kien', fam: 'id_9',
           cn: `如果演讲时顺手引用“${w}”，听众会印象深刻。`,
           py: `Rúguǒ yǎnjiǎng shí shùnshǒu yǐnyòng "${py}", tīngzhòng huì yìnxiàng shēnkè.`,
-          vi: `Nếu thuyết trình có lồng khéo "${w}" (${shortVi}), người nghe sẽ nhớ rất lâu.`,
+          vi: `Nếu lúc thuyết trình biết dẫn khéo "${w}" (${shortVi}), người nghe sẽ nhớ rất lâu.`,
         },
         {
           tag: 'tuong_lai', fam: 'id_10',
           cn: `下次写总结报告时，${s1.cn}也想用上“${w}”。`,
           py: `Xiàcì xiě zǒngjié bàogào shí, ${s1.py} yě xiǎng yòngshàng "${py}".`,
-          vi: `Lần tới viết báo cáo tổng kết, ${s1.vi} cũng muốn dùng "${w}" (${shortVi}).`,
+          vi: `Lần tới viết báo cáo tổng kết, ${s1.vi} cũng muốn vận dụng "${w}" (${shortVi}).`,
         },
       ];
 
@@ -1347,9 +1787,9 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'thuong_mai', fam: 'ps_3',
-          cn: `${tm.cn}${w}先生已经把新的报价单发到邮箱里了。`,
-          py: `${capFirst(tm.py)} ${py} xiānsheng yǐjīng bǎ xīn de bàojiàdān fādào yóuxiāng lǐ le.`,
-          vi: `${capFirst(tm.vi)}, anh ${w} đã gửi bảng báo giá mới vào hộp thư rồi.`,
+          cn: `${tmPast.cn}${w}先生已经把新的资料发到邮箱里了。`,
+          py: `${capFirst(tmPast.py)} ${py} xiānsheng yǐjīng bǎ xīn de zīliào fādào yóuxiāng lǐ le.`,
+          vi: `${capFirst(tmPast.vi)}, anh ${w} đã gửi tài liệu mới vào hộp thư rồi.`,
         },
         {
           tag: 'nghi_van', fam: 'ps_4',
@@ -1365,9 +1805,9 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'qua_khu', fam: 'ps_6',
-          cn: `${tm.cn}${s1.cn}${pl.cn}认识了一位热情的${w}老师。`,
-          py: `${capFirst(tm.py)} ${s1.py} ${pl.py} rènshi le yí wèi rèqíng de ${py} lǎoshī.`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} quen một thầy giáo họ ${w} rất nhiệt tình ${pl.vi}.`,
+          cn: `${tmPast.cn}${s1.cn}${plPhys.cn}认识了一位热情的${w}老师。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} ${plPhys.py} rènshi le yí wèi rèqíng de ${py} lǎoshī.`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} quen một thầy giáo họ ${w} rất nhiệt tình ${plPhys.vi}.`,
         },
         {
           tag: 'tuong_lai', fam: 'ps_7',
@@ -1405,9 +1845,9 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'qua_khu', fam: 'pg_4',
-          cn: `${tm.cn}${s1.cn}在网上看了一篇介绍“${w}”的文章。`,
-          py: `${capFirst(tm.py)} ${s1.py} zài wǎngshàng kàn le yì piān jièshào "${py}" de wénzhāng.`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} đọc được một bài giới thiệu khá hay về "${w}" (${shortVi}) trên mạng.`,
+          cn: `${tmPast.cn}${s1.cn}在网上看了一篇介绍“${w}”的文章。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} zài wǎngshàng kàn le yì piān jièshào "${py}" de wénzhāng.`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} đọc được một bài giới thiệu khá hay về "${w}" (${shortVi}) trên mạng.`,
         },
         {
           tag: 'doi_thoai', fam: 'pg_5',
@@ -1453,7 +1893,7 @@ function buildProfileFrames(profile, ctx) {
           tag: 'thuong_mai', fam: 'fw_3',
           cn: `写商务邮件时，“${w}”常用来理顺句子的逻辑关系。`,
           py: `Xiě shāngwù yóujiàn shí, "${py}" cháng yònglái lǐshùn jùzi de luójí guānxì.`,
-          vi: `Khi viết email thương mại, "${w}" (${shortVi}) thường dùng để làm rõ mạch logic của câu.`,
+          vi: `Khi viết email công việc, "${w}" (${shortVi}) thường dùng để làm rõ mạch logic của câu.`,
         },
         {
           tag: 'nghi_van', fam: 'fw_4',
@@ -1481,9 +1921,9 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'qua_khu', fam: 'fw_8',
-          cn: `${tm.cn}${s1.cn}专门练习了“${w}”的常见搭配。`,
-          py: `${capFirst(tm.py)} ${s1.py} zhuānmén liànxí le "${py}" de chángjiàn dāpèi.`,
-          vi: `${capFirst(tm.vi)}, ${s1.vi} đã luyện riêng các cách kết hợp quen thuộc của "${w}" (${shortVi}).`,
+          cn: `${tmPast.cn}${s1.cn}专门练习了“${w}”的常见搭配。`,
+          py: `${capFirst(tmPast.py)} ${s1.py} zhuānmén liànxí le "${py}" de chángjiàn dāpèi.`,
+          vi: `${capFirst(tmPast.vi)}, ${s1.vi} đã luyện riêng các cách kết hợp quen thuộc của "${w}" (${shortVi}).`,
         },
       ];
 
@@ -1504,9 +1944,9 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'giao_tiep', fam: 'sa_3',
-          cn: `${s1.cn}${pl.cn}查词典时顺便认识了“${w}”。`,
-          py: `${capFirst(s1.py)} ${pl.py} chá cídiǎn shí shùnbiàn rènshi le "${py}".`,
-          vi: `${capFirst(s1.vi)} tình cờ biết thêm chữ "${w}" (${shortVi}) lúc tra từ điển ${pl.vi}.`,
+          cn: `${s1.cn}${plPhys.cn}查词典时顺便认识了“${w}”。`,
+          py: `${capFirst(s1.py)} ${plPhys.py} chá cídiǎn shí shùnbiàn rènshi le "${py}".`,
+          vi: `${capFirst(s1.vi)} tình cờ biết thêm chữ "${w}" (${shortVi}) lúc tra từ điển ${plPhys.vi}.`,
         },
         {
           tag: 'nghi_van', fam: 'sa_4',
@@ -1532,29 +1972,29 @@ function buildProfileFrames(profile, ctx) {
 
 // Lazy per-template factory tables so each word invokes ONLY the 10 chosen frames (~15x fewer allocations!)
 const UNIVERSAL_FRAME_FNS = [
-  ({ w, py, shortVi, s1, tm, pl }) => ({
+  ({ w, py, shortVi, s1, tmPast, plCtx }) => ({
     tag: 'giao_tiep', fam: 'u_comm_1',
-    cn: `${tm.cn}${s1.cn}${pl.cn}提到了“${w}”。`,
-    py: `${capFirst(tm.py)} ${s1.py} ${pl.py} tídào le "${py}".`,
-    vi: `${capFirst(tm.vi)}, ${s1.vi} có nhắc tới "${shortVi}" ${pl.vi}.`,
+    cn: `${tmPast.cn}${s1.cn}${plCtx.cn}提到了“${w}”。`,
+    py: `${capFirst(tmPast.py)} ${s1.py} ${plCtx.py} tídào le "${py}".`,
+    vi: `${capFirst(tmPast.vi)}, ${s1.vi} có nhắc tới "${shortVi}" ${plCtx.vi}.`,
   }),
   ({ w, py, shortVi, s1 }) => ({
-    tag: 'thuong_mai', fam: 'u_b2b_1',
-    cn: `在商务洽谈合作时，${s1.cn}经常会用到“${w}”。`,
-    py: `Zài shāngwù qiàtán hézuò shí, ${s1.py} jīngcháng huì yòngdào "${py}".`,
-    vi: `Khi trao đổi hợp tác kinh doanh, ${s1.vi} thường xuyên dùng đến "${shortVi}".`,
+    tag: 'giao_tiep', fam: 'u_b2b_1',
+    cn: `在日常表达和书面总结里，${s1.cn}经常会用到“${w}”。`,
+    py: `Zài rìcháng biǎodá hé shūmiàn zǒngjié lǐ, ${s1.py} jīngcháng huì yòngdào "${py}".`,
+    vi: `Khi nói chuyện hay viết tóm tắt, ${s1.vi} rất hay dùng đến từ "${shortVi}".`,
   }),
   ({ w, py, shortVi, s1 }) => ({
     tag: 'phu_dinh', fam: 'u_neg_1',
-    cn: `${s1.cn}以前不太了解“${w}”，现在终于清楚了。`,
-    py: `${capFirst(s1.py)} yǐqián bú tài liǎojiě "${py}", xiànzài zhōngyú qīngchu le.`,
-    vi: `Trước đây ${s1.vi} chưa hiểu rõ về "${shortVi}", giờ thì nắm chắc rồi.`,
+    cn: `${s1.cn}以前不太熟悉“${w}”，现在终于记牢了。`,
+    py: `${capFirst(s1.py)} yǐqián bú tài shúxī "${py}", xiànzài zhōngyú jìláo le.`,
+    vi: `Trước đây ${s1.vi} chưa quen dùng "${shortVi}", giờ thì nhớ chắc rồi.`,
   }),
-  ({ w, py, shortVi, s2, pl }) => ({
+  ({ w, py, shortVi, s2, plCtx }) => ({
     tag: 'nghi_van', fam: 'u_q_1',
-    cn: `请问${s2.cn}${pl.cn}听说过“${w}”吗？`,
-    py: `Qǐngwèn ${s2.py} ${pl.py} tīngshuō guò "${py}" ma?`,
-    vi: `Xin hỏi ${s2.vi} từng nghe nói đến "${shortVi}" ${pl.vi} chưa?`,
+    cn: `请问${s2.cn}${plCtx.cn}听说过“${w}”吗？`,
+    py: `Qǐngwèn ${s2.py} ${plCtx.py} tīngshuō guò "${py}" ma?`,
+    vi: `Xin hỏi ${s2.vi} từng nghe nhắc đến "${shortVi}" ${plCtx.vi} chưa?`,
   }),
   ({ w, py, shortVi, s1 }) => ({
     tag: 'so_sanh', fam: 'u_cmp_1',
@@ -1568,11 +2008,11 @@ const UNIVERSAL_FRAME_FNS = [
     py: `Rúguǒ ${s1.py} měitiān fùxí "${py}", kǒuyǔ biǎodá jiù huì gèng dìdào.`,
     vi: `Nếu ${s1.vi} ôn từ "${shortVi}" mỗi ngày thì cách nói tiếng Trung sẽ tự nhiên hơn hẳn.`,
   }),
-  ({ w, py, shortVi, s1, tm, pl }) => ({
+  ({ w, py, shortVi, s1, tmPast, plCtx }) => ({
     tag: 'qua_khu', fam: 'u_past_1',
-    cn: `${tm.cn}${s1.cn}${pl.cn}专门整理了“${w}”的例句。`,
-    py: `${capFirst(tm.py)} ${s1.py} ${pl.py} zhuānmén zhěnglǐ le "${py}" de lìjù.`,
-    vi: `${capFirst(tm.vi)}, ${s1.vi} đã hệ thống lại các ví dụ về "${shortVi}" ${pl.vi}.`,
+    cn: `${tmPast.cn}${s1.cn}${plCtx.cn}专门整理了“${w}”的例句。`,
+    py: `${capFirst(tmPast.py)} ${s1.py} ${plCtx.py} zhuānmén zhěnglǐ le "${py}" de lìjù.`,
+    vi: `${capFirst(tmPast.vi)}, ${s1.vi} đã hệ thống lại các ví dụ về "${shortVi}" ${plCtx.vi}.`,
   }),
   ({ w, py, shortVi, s1 }) => ({
     tag: 'tuong_lai', fam: 'u_fut_1',
@@ -1586,11 +2026,11 @@ const UNIVERSAL_FRAME_FNS = [
     py: `A: "${py}" shì shénme yìsi? B: Jiùshì "${py}", píngshí jiāoliú hěn chángyòng.`,
     vi: `A: Từ "${w}" nghĩa là gì vậy? B: Nghĩa là "${shortVi}", giao tiếp hằng ngày dùng rất nhiều.`,
   }),
-  ({ w, py, shortVi, s1, tm }) => ({
+  ({ w, py, shortVi, s1, tmFuture }) => ({
     tag: 'hoc_thuat', fam: 'u_study_1',
-    cn: `${s1.cn}把“${w}”放进了生词本，${tm.cn}再巩固一遍。`,
-    py: `${capFirst(s1.py)} bǎ "${py}" fàng jìn le shēngcíběn, ${tm.py} zài gǒnggù yí biàn.`,
-    vi: `${capFirst(s1.vi)} đã lưu "${shortVi}" vào sổ từ vựng, ${tm.vi} ôn lại thêm một lượt.`,
+    cn: `${s1.cn}把“${w}”放进了生词本，${tmFuture.cn}再巩固一遍。`,
+    py: `${capFirst(s1.py)} bǎ "${py}" fàng jìn le shēngcíběn, ${tmFuture.py} zài gǒnggù yí biàn.`,
+    vi: `${capFirst(s1.vi)} đã lưu "${shortVi}" vào sổ từ vựng, ${tmFuture.vi} ôn lại thêm một lượt.`,
   }),
   ({ w, py, shortVi }) => ({
     tag: 'khuyen_nhu', fam: 'u_adv_1',
@@ -1599,10 +2039,10 @@ const UNIVERSAL_FRAME_FNS = [
     vi: `Khi gặp "${shortVi}", hãy dựa vào ngữ cảnh trước sau để hiểu đúng sắc thái.`,
   }),
   ({ w, py, shortVi, s2 }) => ({
-    tag: 'thuong_mai', fam: 'u_b2b_2',
-    cn: `${s2.cn}发来的报价说明里清楚写着“${w}”。`,
-    py: `${capFirst(s2.py)} fālái de bàojià shuōmíng lǐ qīngchu xiězhe "${py}".`,
-    vi: `Trong bản giải trình báo giá ${s2.vi} gửi sang có ghi rõ "${shortVi}".`,
+    tag: 'hoc_thuat', fam: 'u_b2b_2',
+    cn: `${s2.cn}发来的学习笔记里清楚标出了“${w}”。`,
+    py: `${capFirst(s2.py)} fālái de xuéxí bǐjì lǐ qīngchu biāochū le "${py}".`,
+    vi: `Trong ghi chú học tập ${s2.vi} gửi sang có đánh dấu rất rõ từ "${shortVi}".`,
   }),
   ({ w, py, shortVi }) => ({
     tag: 'doi_thoai', fam: 'u_dial_2',
@@ -1622,11 +2062,11 @@ const UNIVERSAL_FRAME_FNS = [
     py: `Rúguǒ bù zhùyì yǔjìng, "${py}" jiù róngyì bèi wùjiě.`,
     vi: `Nếu không để ý ngữ cảnh thì "${shortVi}" rất dễ bị hiểu nhầm.`,
   }),
-  ({ w, py, shortVi, s1, s2, tm }) => ({
+  ({ w, py, shortVi, s1, s2, tmPast }) => ({
     tag: 'giao_tiep', fam: 'u_comm_2',
-    cn: `${tm.cn}${s1.cn}和${s2.cn}讨论了“${w}”的实际例子。`,
-    py: `${capFirst(tm.py)} ${s1.py} hé ${s2.py} tǎolùn le "${py}" de shíjì lìzi.`,
-    vi: `${capFirst(tm.vi)}, ${s1.vi} cùng ${s2.vi} trao đổi thêm vài ví dụ thực tế về "${shortVi}".`,
+    cn: `${tmPast.cn}${s1.cn}和${s2.cn}讨论了“${w}”的实际例子。`,
+    py: `${capFirst(tmPast.py)} ${s1.py} hé ${s2.py} tǎolùn le "${py}" de shíjì lìzi.`,
+    vi: `${capFirst(tmPast.vi)}, ${s1.vi} cùng ${s2.vi} trao đổi thêm vài ví dụ thực tế về "${shortVi}".`,
   }),
 ];
 
@@ -1694,15 +2134,19 @@ function buildTenExamplesV3(wordObj, profile, seed, prng, relatedWords) {
   }
 
   // 2. Single-pass combinatorial generation: pick 2 distinct slot packs for profile frames + lazy universal fns!
+  const concreteSubtype = profile === POS_PROFILES.NOUN_CONCRETE ? classifyConcreteSubtype(wordObj) : '';
   const makeCtx = () => {
     const i1 = randInt(prng, SUBJECT_SLOTS.length);
     const i2 = (i1 + 1 + randInt(prng, SUBJECT_SLOTS.length - 1)) % SUBJECT_SLOTS.length;
     return {
-      w, py, shortVi, mw, cmp, syn,
+      w, py, shortVi, mw, cmp, syn, concreteSubtype,
       s1: SUBJECT_SLOTS[i1],
       s2: SUBJECT_SLOTS[i2],
-      tm: TIME_SLOTS[randInt(prng, TIME_SLOTS.length)],
-      pl: PLACE_SLOTS[randInt(prng, PLACE_SLOTS.length)],
+      tmPast: PAST_TIME_SLOTS[randInt(prng, PAST_TIME_SLOTS.length)],
+      tmHabit: HABIT_TIME_SLOTS[randInt(prng, HABIT_TIME_SLOTS.length)],
+      tmFuture: FUTURE_TIME_SLOTS[randInt(prng, FUTURE_TIME_SLOTS.length)],
+      plPhys: PHYSICAL_PLACE_SLOTS[randInt(prng, PHYSICAL_PLACE_SLOTS.length)],
+      plCtx: CONTEXT_PLACE_SLOTS[randInt(prng, CONTEXT_PLACE_SLOTS.length)],
     };
   };
 
@@ -1722,13 +2166,13 @@ function buildTenExamplesV3(wordObj, profile, seed, prng, relatedWords) {
       tag: 'tu_ghep', fam: 'u_cmp_word_1', src: 'compound',
       cn: `记住“${w}”以后，很快就能掌握常用词“${cmp.w}”。`,
       py: `Jìzhù "${py}" yǐhòu, hěn kuài jiù néng zhǎngwò chángyòngcí "${cmpPy}".`,
-      vi: `Nhớ được "${shortVi}" rồi, bạn sẽ nắm rất nhanh từ ghép "${cmp.w}" — ${cmpVi}.`,
+      vi: `Nhớ được "${shortVi}" rồi, bạn sẽ nắm rất nhanh từ ghép "${cmp.w}"${cmpVi ? ` — ${cmpVi}` : ''}.`,
     });
     extraDynamic.push({
       tag: 'tu_ghep', fam: 'u_cmp_word_2', src: 'compound',
-      cn: `${cCtx.s1.cn}${cCtx.pl.cn}常把“${w}”和“${cmp.w}”放在一起复习。`,
-      py: `${capFirst(cCtx.s1.py)} ${cCtx.pl.py} cháng bǎ "${py}" hé "${cmpPy}" fàng zài yìqǐ fùxí.`,
-      vi: `${capFirst(cCtx.s1.vi)} thường ôn ghép "${shortVi}" cùng từ mở rộng "${cmp.w}" — ${cmpVi} ${cCtx.pl.vi}.`,
+      cn: `${cCtx.s1.cn}${cCtx.plCtx.cn}常把“${w}”和“${cmp.w}”放在一起复习。`,
+      py: `${capFirst(cCtx.s1.py)} ${cCtx.plCtx.py} cháng bǎ "${py}" hé "${cmpPy}" fàng zài yìqǐ fùxí.`,
+      vi: `${capFirst(cCtx.s1.vi)} thường ôn ghép "${shortVi}" cùng từ mở rộng "${cmp.w}"${cmpVi ? ` — ${cmpVi}` : ''} ${cCtx.plCtx.vi}.`,
     });
   }
   if (syn) {
@@ -1738,7 +2182,7 @@ function buildTenExamplesV3(wordObj, profile, seed, prng, relatedWords) {
       tag: 'so_sanh', fam: 'u_syn_1', src: 'procedural',
       cn: `对比“${w}”和“${syn.w}”，能更快分清两者的语气差别。`,
       py: `Duìbǐ "${py}" hé "${synPy}", néng gèng kuài fēnqīng liǎngzhě de yǔqì chābié.`,
-      vi: `So sánh "${shortVi}" với từ cận nghĩa "${syn.w}" — ${synVi} giúp phân biệt sắc thái nhanh hơn.`,
+      vi: `So sánh "${shortVi}" với từ cận nghĩa "${syn.w}"${synVi ? ` — ${synVi}` : ''} giúp phân biệt sắc thái nhanh hơn.`,
     });
   }
 
@@ -1765,7 +2209,7 @@ function buildTenExamplesV3(wordObj, profile, seed, prng, relatedWords) {
   let emIdx = 1;
   while (collected.length < 10) {
     const s = SUBJECT_SLOTS[emIdx % SUBJECT_SLOTS.length];
-    const t = TIME_SLOTS[(emIdx * 3) % TIME_SLOTS.length];
+    const t = PAST_TIME_SLOTS[(emIdx * 3) % PAST_TIME_SLOTS.length];
     pushExample(
       `${t.cn}${s.cn}反复练习了第${emIdx}组包含“${w}”的句子。`,
       `${capFirst(t.py)} ${s.py} fǎnfù liànxí le dì ${emIdx} zǔ bāohán "${py}" de jùzi.`,
@@ -1825,35 +2269,124 @@ function ensureFourUniqueOptions(answer, candidates, fallbacks, prng) {
 
 function buildRealisticGrammarErrorDistractors(wordObj, profile, correctUsage, prng) {
   const w = wordObj.w;
-  const firstMw = getFirstMeasureWord(wordObj);
-  const wrongMw = firstMw && firstMw.w === '本' ? '条' : '本';
+  const concreteSubtype = profile === POS_PROFILES.NOUN_CONCRETE ? classifyConcreteSubtype(wordObj) : '';
   const candidates = [];
 
-  // 1. Word-order error (Vietnamese word-by-word: placing location/time after verb)
-  candidates.push(`我昨天讨论了这个${w}在办公室里。`);
-  // 2. Negation error (using 不 instead of 没 with completed past event 了)
-  candidates.push(`昨天我不了解关于${w}的情况了。`);
-  // 3. 把-sentence error (placing negation after 把 or missing verb complement)
-  candidates.push(`他已经把${w}不看就走了。`);
-  // 4. 比-comparison error (putting 很 directly after 比)
-  candidates.push(`这个${w}比那个很不错得多。`);
-
-  // 5-6. POS-specific Chinese grammar errors
   if (profile === POS_PROFILES.VERB_ACTION) {
-    candidates.push(`他正在教室里${w}昨天很认真。`);
-    candidates.push(`我买了三${wrongMw}非常${w}的新资料。`);
+    candidates.push(
+      `他昨天不${w}这件事了。`,
+      `我们准备一起${w}在会议室明天。`,
+      `现在他已经把任务不${w}就回去了。`,
+      `她${w}得比以前很熟练得多。`,
+      `昨天我${w}了以后在办公室休息。`,
+    );
   } else if (profile === POS_PROFILES.ADJ_STATE) {
-    candidates.push(`这件事非常${w}了很多同事和朋友。`);
-    candidates.push(`新方案比旧方案太很${w}了一点。`);
+    candidates.push(
+      `新方案比旧方案很${w}得多。`,
+      `这件事非常${w}了很多同事和朋友。`,
+      `昨天会议室的气氛不太很${w}了。`,
+      `大家觉得这个安排比以前太很${w}。`,
+      `他把报告写得不${w}在昨天。`,
+    );
   } else if (profile === POS_PROFILES.MEASURE_WORD) {
-    candidates.push(`请给我${w}三份刚整理好的文件。`);
-    candidates.push(`我们昨天不准备了两${w}新样品了。`);
+    candidates.push(
+      `请给我${w}三份刚整理好的材料。`,
+      `我们昨天不准备了两${w}新物品了。`,
+      `他买了二${w}新工具在商店昨天。`,
+      `这一${w}比那一${w}很实用得多。`,
+      `我把那两${w}资料不整理就走了。`,
+    );
   } else if (profile === POS_PROFILES.PROPER_SURNAME) {
-    candidates.push(`那位先生姓${w}在会议室昨天。`);
-    candidates.push(`我把${w}老师不认识以前。`);
+    candidates.push(
+      `那位先生姓${w}在会议室昨天。`,
+      `昨天我不认识老师${w}了。`,
+      `经理${w}比同事很准时得多。`,
+      `我们把${w}先生不通知就开会了。`,
+      `明天下午会来公司女士${w}。`,
+    );
+  } else if (profile === POS_PROFILES.PROPER_GEO_NAME) {
+    candidates.push(
+      `我去年不去了“${w}”旅游。`,
+      `他计划去“${w}”出差在下个月。`,
+      `现在的“${w}”比十年前很热闹得多。`,
+      `很多朋友都想去看看在“${w}”。`,
+      `昨天我不查过关于“${w}”的资料了。`,
+    );
+  } else if (profile === POS_PROFILES.IDIOM_4CHAR) {
+    candidates.push(
+      `昨天我不学过成语“${w}”了。`,
+      `他用“${w}”写文章在图书馆昨天。`,
+      `这个句子用“${w}”比以前很自然得多。`,
+      `老师把成语“${w}”不解释就下课了。`,
+      `我们正在很“${w}”地讨论明天的计划。`,
+    );
+  } else if (profile === POS_PROFILES.FUNCTION_WORD) {
+    candidates.push(
+      `昨天我不练习过“${w}”的常见例句了。`,
+      `他把虚词“${w}”不放对位置在句子里。`,
+      `加上“${w}”以后，这句话比原来很通顺得多。`,
+      `我们在课堂上学习了“${w}”昨天。`,
+      `学生们正在很“${w}”地写作业。`,
+    );
+  } else if (profile === POS_PROFILES.NOUN_CONCRETE) {
+    if (concreteSubtype === 'person_role') {
+      candidates.push(
+        `我昨天认识了一位${w}在学校里。`,
+        `昨天我不见到那位${w}了。`,
+        `这位${w}比以前很认真得多。`,
+        `我们聊了很久和那位${w}昨天。`,
+        `他把那位${w}不介绍给大家就走了。`,
+      );
+    } else if (concreteSubtype === 'place_org') {
+      candidates.push(
+        `我昨天不去了那个${w}办事。`,
+        `她打算去那个${w}在明天下午。`,
+        `新开的${w}比老的那家很宽敞得多。`,
+        `我们在门口见面了那个${w}昨天。`,
+        `昨天他没去在那个${w}附近。`,
+      );
+    } else if (concreteSubtype === 'food_drink') {
+      candidates.push(
+        `昨天我不尝过这家店的${w}了。`,
+        `这家店的${w}比那家很香得多。`,
+        `她买了新鲜的${w}在超市昨天。`,
+        `我们把热腾腾的${w}不吃就出门了。`,
+        `他每天吃在餐厅里${w}。`,
+      );
+    } else if (concreteSubtype === 'body_health') {
+      candidates.push(
+        `昨天我不注意保护${w}了。`,
+        `最近他的${w}比以前很舒服得多。`,
+        `医生提醒我好好照顾${w}在平时。`,
+        `她把${w}不休息好就继续加班。`,
+        `运动以后我感觉很${w}舒服了。`,
+      );
+    } else if (concreteSubtype === 'goods_object') {
+      candidates.push(
+        `我昨天检查了这个${w}在办公室。`,
+        `昨天我不收到这批${w}了。`,
+        `新到的${w}比上次买的很耐用得多。`,
+        `他已经把${w}不收好就下班了。`,
+        `我们准备好了${w}在会议室昨天。`,
+      );
+    } else {
+      candidates.push(
+        `我昨天看到了“${w}”在公园里。`,
+        `昨天我不了解关于“${w}”的特点了。`,
+        `这张关于“${w}”的照片比那张很清楚得多。`,
+        `他把关于“${w}”的笔记不保存就关机了。`,
+        `大家聊起了“${w}”在课堂上昨天。`,
+      );
+    }
   } else {
-    candidates.push(`我们正在很${w}地讨论明天的安排。`);
-    candidates.push(`他在图书馆里看了三${wrongMw}${w}昨天。`);
+    // NOUN_ABSTRACT & SEE_ALSO_ARCHAIC: 100% semantically coherent grammar mistakes (NO "看了三本影响"!)
+    candidates.push(
+      `昨天我不了解关于“${w}”的情况了。`,
+      `大家讨论了关于“${w}”的问题在会议室昨天。`,
+      `现在的“${w}”比去年很明显得多。`,
+      `他把关于“${w}”的笔记不整理就交上去了。`,
+      `我们正在很“${w}”地安排下周的工作。`,
+    );
   }
 
   const filtered = [];
@@ -3253,8 +3786,10 @@ function buildRelatedChainItems(wordObj, pool, limit, prng) {
     seen.add(r.w);
     const rw = toSimplified(String(r.w).trim());
     const rtr = toTraditional(rw, r.tr || '');
-    const rpy = String(r.py || '').trim() || synthesizePinyinFast(rw, r);
-    const rvi = shortGlossV3(r.vi, 36);
+    const rIdx = (!r.py || !r.vi) ? getIndexEntrySync(rw) : null;
+    const rpy = String(r.py || rIdx?.py || '').trim() || synthesizePinyinFast(rw, r);
+    const rvi = shortGlossV3(r.vi || rIdx?.vi || '', 36);
+    if (!rvi || rvi.length < 2) return;
     const dists = [];
     for (let k = 0; k < sharedDists.length && dists.length < 3; k += 1) {
       const c = sharedDists[(distCursor + k) % sharedDists.length];
@@ -3365,7 +3900,13 @@ function buildUsageNotesAndMistakes(wordObj, profile, examples) {
   }
 
   if (wordObj.cmp.length > 0) {
-    const topCmp = wordObj.cmp.slice(0, 3).map((c) => `${c.w} (${shortGlossV3(c.vi, 20)})`).join(', ');
+    const topCmp = wordObj.cmp
+      .slice(0, 3)
+      .map((c) => {
+        const cVi = shortGlossV3(c.vi || getIndexEntrySync(c.w)?.vi || '', 20);
+        return cVi ? `${c.w} (${cVi})` : c.w;
+      })
+      .join(', ');
     usageNotes.push(`Từ ghép mở rộng thực chiến: ${topCmp}.`);
   } else if (semanticRad && KANGXI_RADICAL_SEMANTICS[semanticRad]) {
     usageNotes.push(`Gợi ý bộ thủ: chữ gắn với bộ ${semanticRad} (${KANGXI_RADICAL_SEMANTICS[semanticRad]}), giúp liên tưởng nhanh nghĩa “${shortVi}”.`);
@@ -3467,7 +4008,13 @@ function buildCompactGrammarGuide(wordObj, profile, examples) {
 
   const collocationTips = [];
   if (wordObj.cmp.length > 0) {
-    const top = wordObj.cmp.slice(0, 4).map((c) => `${c.w} (${shortGlossV3(c.vi, 22)})`).join(' · ');
+    const top = wordObj.cmp
+      .slice(0, 4)
+      .map((c) => {
+        const cVi = shortGlossV3(c.vi || getIndexEntrySync(c.w)?.vi || '', 22);
+        return cVi ? `${c.w} (${cVi})` : c.w;
+      })
+      .join(' · ');
     collocationTips.push(`Cụm từ ghép hay gặp: ${top}.`);
   }
   if (wordObj.syn.length > 0) {

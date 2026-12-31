@@ -1,6 +1,6 @@
 {
   "name": "alibaba-hanzii-gemini",
-  "version": "5.1.0",
+  "version": "6.0.0",
   "private": true,
   "type": "module",
   "description": "HanCidian — Tu dien Trung-Viet 72.000 tu, 600 de thi thu HSK 3.0 Nghe-Doc-Viet thuan Trung, 1.600 chu de hoc tap, So tay HSK/TOCFL & Google Sheet tab rieng",

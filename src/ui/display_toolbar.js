@@ -26,8 +26,15 @@ import {
   toggleHideVietnamese,
 } from '../services/display_prefs.js';
 import { toTraditional } from '../services/dict_engine.js';
+import { getVoicePrefs, setVoicePrefs } from '../services/speech_engine.js';
 
+const VOICE_PREFS_EVENT = 'hancidian:voice-prefs-changed';
 const mountedToolbarMap = new WeakMap();
+
+const VOICE_BUTTONS = Object.freeze([
+  { gender: 'female', label: '👩 Nữ AI', title: 'Giọng Nữ AI tự nhiên (zh-CN-XiaoxiaoNeural — Mặc định)' },
+  { gender: 'male', label: '👨 Nam AI', title: 'Giọng Nam AI tự nhiên (zh-CN-YunxiNeural)' },
+]);
 
 const SCRIPT_BUTTONS = Object.freeze([
   { mode: SCRIPT_MODES.SIMPLIFIED, shortLabel: '简', label: 'Giản', title: 'Chữ Giản thể (简体)' },
@@ -151,11 +158,39 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
     scriptBtns.push(sBtn);
   }
 
+  const voiceGroup = doc.createElement('div');
+  voiceGroup.id = 'voiceGenderGroup';
+  voiceGroup.className = 'voice-gender-group';
+  voiceGroup.setAttribute('role', 'group');
+  voiceGroup.setAttribute('aria-label', 'Chọn giọng đọc AI Nam hoặc Nữ');
+
+  const voiceBtns = [];
+  for (const spec of VOICE_BUTTONS) {
+    const vBtn = createToolbarButton(doc, 'voice-pill-btn', spec.label);
+    vBtn.dataset.voiceGender = spec.gender;
+    vBtn.title = spec.title;
+    vBtn.setAttribute('aria-pressed', spec.gender === 'female' ? 'true' : 'false');
+    if (spec.gender === 'female') vBtn.classList.add('active');
+    voiceGroup.appendChild(vBtn);
+    voiceBtns.push(vBtn);
+  }
+
   bar.appendChild(togglesWrap);
   bar.appendChild(scriptGroup);
+  bar.appendChild(voiceGroup);
   containerEl.appendChild(bar);
 
   let lastScriptMode = initialPrefs.scriptMode;
+
+  function renderVoiceState() {
+    const vPrefs = getVoicePrefs();
+    const activeGender = vPrefs.gender === 'male' ? 'male' : 'female';
+    for (const vBtn of voiceBtns) {
+      const isCurrent = vBtn.dataset.voiceGender === activeGender;
+      vBtn.classList.toggle('active', isCurrent);
+      vBtn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+    }
+  }
 
   function renderState(prefs) {
     const hidePy = Boolean(prefs.hidePinyin);
@@ -180,6 +215,8 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
       sBtn.classList.toggle('active', isCurrent);
       sBtn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
     }
+
+    renderVoiceState();
   }
 
   function onPinyinClick() {
@@ -210,12 +247,38 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
     setScriptMode(mode);
   }
 
+  function onVoiceClick(event) {
+    const target = event.currentTarget;
+    const gender = target?.dataset?.voiceGender;
+    if (!gender) return;
+    const next = setVoicePrefs({ gender });
+    renderVoiceState();
+    const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (win && typeof win.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+      win.dispatchEvent(new CustomEvent(VOICE_PREFS_EVENT, { detail: next }));
+    }
+    hostAdapter?.showToast?.(
+      next.gender === 'male'
+        ? '👨 Đã chuyển sang Giọng Nam AI (Yunxi) toàn ứng dụng'
+        : '👩 Đã chuyển sang Giọng Nữ AI (Xiaoxiao) toàn ứng dụng',
+    );
+  }
+
+  function onExternalVoiceChange() {
+    renderVoiceState();
+  }
+
   btnPinyin.addEventListener('click', onPinyinClick);
   btnVi.addEventListener('click', onViClick);
   btnSinoVi.addEventListener('click', onSinoViClick);
   for (const sBtn of scriptBtns) {
     sBtn.addEventListener('click', onScriptClick);
   }
+  for (const vBtn of voiceBtns) {
+    vBtn.addEventListener('click', onVoiceClick);
+  }
+  const hostWin = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+  hostWin?.addEventListener?.(VOICE_PREFS_EVENT, onExternalVoiceChange);
 
   // Subscribe to global prefs so every mounted toolbar stays 100% synced
   const unsubscribe = subscribeDisplayPrefs((prefs) => {
@@ -255,6 +318,10 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
       for (const sBtn of scriptBtns) {
         sBtn.removeEventListener('click', onScriptClick);
       }
+      for (const vBtn of voiceBtns) {
+        vBtn.removeEventListener('click', onVoiceClick);
+      }
+      hostWin?.removeEventListener?.(VOICE_PREFS_EVENT, onExternalVoiceChange);
       if (mountedToolbarMap.get(containerEl) === controller) {
         mountedToolbarMap.delete(containerEl);
       }

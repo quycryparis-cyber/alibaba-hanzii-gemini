@@ -9,7 +9,12 @@
 
 import { extractJsonFromAiText } from '../core/gemini_guard.js';
 import {
+  getCurriculumForLevel,
+  SIMPLE_HSK12_RADICALS,
+} from '../core/hsk_curriculum_matrix.js';
+import {
   auditVietnameseNaturalness,
+  cleanDictGlossNatural,
   naturalizeVietnameseText,
 } from '../core/van_phong_tu_nhien.js';
 import {
@@ -79,10 +84,25 @@ function shuffleArrPrng(arr, prng) {
   return out;
 }
 
+const HW_PLACEHOLDER_VI_RE = /^(?:từ\s+vựng\s+tiếng\s+trung|từ\s+tiếng\s+trung|từ\s+vựng|từ\s+mới)$/i;
+const HW_PERSON_VI_RE = /(?<!\p{L})(?:sinh viên|học sinh|giáo viên|thầy cô|thầy giáo|cô giáo|bác sĩ|y tá|nhân viên|quản lý|giám đốc|nhà cung cấp|khách hàng|bạn bè|người bạn|đồng nghiệp|kỹ sư|tài xế|du khách|thợ|người trẻ|giới trẻ|đối tác|lãnh đạo|chuyên gia|cư dân|trẻ em)(?!\p{L})/iu;
+const HW_PLACE_VI_RE = /(?<!\p{L})(?:thư viện|bệnh viện|trường học|đại học|công ty|nhà máy|cửa hàng|nhà hàng|quán ăn|quán trà|quán cà phê|sân bay|khách sạn|căn phòng|văn phòng|ngân hàng|siêu thị|công viên|thành phố|cổ trấn|lớp học|nhà ga|tòa nhà|chung cư)(?!\p{L})/iu;
+const HW_FOOD_VI_RE = /(?<!\p{L})(?:quả táo|trái cây|hoa quả|cơm|phở|bún|mì|bánh|cà phê|sữa|trà sữa|nước trà|trà|lẩu|món ăn|ẩm thực|điểm tâm|dimsum|dầu mè|hoa tiêu|bánh trôi|bia|rượu|thịt|cá|tôm|trứng|rau)(?!\p{L})/iu;
+const HW_BODY_VI_RE = /(?<!\p{L})(?:bụng|dạ dày|đôi mắt|con mắt|cơ thể|sức khỏe|bàn tay|bàn chân|cái đầu|trái tim|làn da|hàm răng|đôi tai|cổ họng)(?!\p{L})/iu;
+const HW_GOODS_VI_RE = /(?<!\p{L})(?:hàng mẫu|sản phẩm|lô hàng|kiện hàng|máy tính|điện thoại|quần áo|áo khoác|giày|mũ|túi xách|đồng hồ|tờ báo|quyển sách|từ điển|sổ tay|vali|hành lý|hộ chiếu|bản đồ|hóa đơn|bảng báo giá|hợp đồng|đơn hàng|danh thiếp|quà tặng|đèn lồng|bao bì|hồ sơ|tài liệu|xe buýt|tàu điện|bộ phim)(?!\p{L})/iu;
+const HW_VERB_VI_RE = /^(?:học|làm|đi|đến|nói|viết|đọc|nghe|nhìn|xem|mua|bán|giao|gửi|nhận|thu mua|báo giá|đặt|chuẩn bị|giới thiệu|giúp đỡ|nghỉ ngơi|du lịch|hy vọng|trả lời|vận động|giải quyết|quyết định|lựa chọn|tham gia|chăm sóc|quan tâm|nâng cao|kiểm tra|phát triển|giao lưu|trao đổi|sắp xếp|bảo đảm|cạnh tranh|khích lệ|kiên trì|tích lũy|liên hệ|thích nghi|hợp tác|đàm phán|đổi mới|phân tích|tối ưu|đánh giá|quán triệt|đột phá|điều phối|cân nhắc|đo lường|làm nổi bật|bao hàm|phối hợp|thông quan|trao quyền|cải tiến|truy xuất|thực hiện|gia công|đổi trả|chào mừng|ăn cơm|uống trà|đọc sách|nói chuyện|chụp ảnh|quét mã|yêu thích|tôn trọng|cảm ơn|phát hiện|đại diện)(?!\p{L})/iu;
+const HW_ADJ_VI_RE = /^(?:vui vẻ|phấn khởi|rẻ|thuận tiện|rõ ràng|nghiêm túc|hài lòng|khỏe mạnh|thuận lợi|kiên nhẫn|ổn thỏa|kỳ diệu|náo nhiệt|nhẹ nhàng|trong vắt|chân thành|lịch sự|lễ phép|thời thượng|bền|đẹp|tốt|nhanh|chậm|nóng|lạnh|mới|cũ)(?!\p{L})/iu;
+
+const HW_DIRTY_GLOSS_RE = /\[|<|\b(?:CL|LT)\s*:|biến thể|chữ cũ|cách viết|dị thể|xem thêm|được sử dụng để/i;
+
 function shortViHw(rawVi, maxLen = 40) {
-  const raw = String(rawVi || '').replace(/\b(?:LT|CL)\s*:[^;,.()]+/gi, '').replace(/\[[^\]]*\]/g, '').trim();
-  const first = raw.split(/[;；(（]/)[0].trim();
-  let chosen = first || raw || 'từ vựng tiếng Trung';
+  const pre = String(rawVi || '').trim();
+  if (!pre || HW_PLACEHOLDER_VI_RE.test(pre)) return '';
+  const cleaned = HW_DIRTY_GLOSS_RE.test(pre)
+    ? (cleanDictGlossNatural(pre.replace(/\b(?:LT|CL)\s*:[^;,.()]+/gi, '').replace(/\[[^\]]*\]/g, '').trim()) || pre)
+    : pre;
+  const first = cleaned.split(/[;；(（]/)[0].trim();
+  let chosen = first || cleaned;
   if (chosen.includes(',')) {
     const parts = chosen.split(',').map((p) => p.trim()).filter(Boolean);
     chosen = parts.length >= 2 && parts[0].length + parts[1].length + 2 <= maxLen
@@ -90,8 +110,22 @@ function shortViHw(rawVi, maxLen = 40) {
       : (parts[0] || chosen);
   }
   chosen = chosen.replace(/[:：,\-–—\s]+$/, '').trim();
+  if (!chosen || chosen.length < 2 || HW_PLACEHOLDER_VI_RE.test(chosen)) return '';
   if (chosen.length > maxLen) return `${chosen.slice(0, maxLen - 1).trim()}…`;
-  return chosen || 'từ vựng tiếng Trung';
+  return chosen;
+}
+
+function classifyHwWordGroup(wObj) {
+  const vi = String(wObj?.meaning_vi || '').trim();
+  const h = String(wObj?.hanzi || '').trim();
+  if (HW_PERSON_VI_RE.test(vi)) return 'person';
+  if (HW_PLACE_VI_RE.test(vi) || (h.length >= 2 && /[馆院店校厂场室厅站楼桥园街村镇]$/.test(h))) return 'place';
+  if (HW_FOOD_VI_RE.test(vi)) return 'food';
+  if (HW_BODY_VI_RE.test(vi)) return 'body';
+  if (HW_GOODS_VI_RE.test(vi)) return 'goods';
+  if (HW_ADJ_VI_RE.test(vi)) return 'adj';
+  if (HW_VERB_VI_RE.test(vi)) return 'verb';
+  return 'abstract';
 }
 
 function resolveDifficultyToHsk(difficulty) {
@@ -451,195 +485,546 @@ const HW_CONTEXT_USAGE_BANK = Object.freeze([
   { q: 'Khi muốn nói “nâng cao hiệu suất làm việc của cả nhóm”, chọn động từ phù hợp:', sentence: '优化流程以后，大家明显___了工作效率。', ans: '提高', ansPy: 'tígāo', dists: [['喝水', 'hēshuǐ'], ['关门', 'guānmén'], ['睡觉', 'shuìjiào']], exp: '“提高” {{py:(tígāo)}} nghĩa là nâng cao, cải thiện — kết hợp chuẩn với 效率 (hiệu suất) hoặc 水平 (trình độ).' },
 ]);
 
+// HSK 3-4: Câu chữ 把 / 被 & Bổ ngữ kết quả / xu hướng
+const HW_BA_BEI_COMPLEMENT_BANK = Object.freeze([
+  { q: 'Chọn câu chữ 把 đúng ngữ pháp nhất (Tôi đã để hộ chiếu vào trong ba lô rồi):', sentence: '我___护照放进背包里了。', ans: '把', ansPy: 'bǎ', dists: [['被', 'bèi'], ['比', 'bǐ'], ['跟', 'gēn']], exp: 'Câu chữ “把” {{py:(bǎ)}} nhấn mạnh chủ ngữ tác động làm thay đổi vị trí của tân ngữ (把护照放进背包里了).' },
+  { q: 'Hoàn thành câu bị động đúng chuẩn (Chiếc điện thoại đặt trên bàn bị em trai cầm đi mất rồi):', sentence: '桌上的手机___弟弟拿走了。', ans: '被', ansPy: 'bèi', dists: [['把', 'bǎ'], ['给', 'gěi'], ['对', 'duì']], exp: 'Câu chữ “被” {{py:(bèi)}} biểu thị ý bị động: chủ ngữ 手机 chịu tác động từ 弟弟拿走了.' },
+  { q: 'Chọn bổ ngữ kết quả thích hợp (Tôi đã xem xong bản báo cáo rồi):', sentence: '这份报告我已经看___了，内容很清楚。', ans: '完', ansPy: 'wán', dists: [['走', 'zǒu'], ['开', 'kāi'], ['破', 'pò']], exp: 'Bổ ngữ kết quả “完” {{py:(wán)}} đặt sau động từ 看 biểu thị hành động đã kết thúc trọn vẹn (看完 = xem xong).' },
+  { q: 'Chọn bổ ngữ kết quả đúng ngữ cảnh (Xin lỗi, tôi viết nhầm số điện thoại rồi):', sentence: '不好意思，我把电话号码写___了。', ans: '错', ansPy: 'cuò', dists: [['满', 'mǎn'], ['懂', 'dǒng'], ['熟', 'shú']], exp: '“写错” {{py:(xiěcuò)}} dùng bổ ngữ kết quả 错 để chỉ thao tác viết bị sai/nhầm.' },
+  { q: 'Chọn bổ ngữ khả năng phù hợp (Chữ trên bảng nhỏ quá, ngồi hàng cuối tôi không nhìn rõ):', sentence: '黑板上的字太小了，坐在后排我看不___。', ans: '清楚', ansPy: 'qīngchu', dists: [['干净', 'gānjìng'], ['便宜', 'piányi'], ['热情', 'rèqíng']], exp: '“看不清楚” {{py:(kàn bù qīngchu)}} là bổ ngữ khả năng phủ định mang nghĩa “không nhìn rõ”.' },
+  { q: 'Chọn bổ ngữ xu hướng đúng (Trời đổ mưa rồi, mau mang quần áo phơi ngoài ban công vào nhà đi):', sentence: '下雨了，快把阳台上晒的衣服收___吧！', ans: '进来', ansPy: 'jìnlái', dists: [['出去', 'chūqù'], ['下去', 'xiàqù'], ['过去', 'guòqù']], exp: 'Người nói đang ở trong nhà nên dùng bổ ngữ xu hướng “进来” {{py:(jìnlái)}} (mang từ ngoài vào trong hướng về phía người nói).' },
+  { q: 'Chọn bổ ngữ kết quả chuẩn (Bài giảng hôm nay thầy nói rất dễ hiểu, tôi nghe hiểu hết rồi):', sentence: '今天的课老师讲得很明白，我都听___了。', ans: '懂', ansPy: 'dǒng', dists: [['饱', 'bǎo'], ['坏', 'huài'], ['丢', 'diū']], exp: '“听懂” {{py:(tīngdǒng)}} kết hợp động từ 听 với bổ ngữ kết quả 懂 (nghe hiểu).' },
+  { q: 'Chọn câu chữ 把 đúng trật tự phủ định (Hôm qua anh ấy chưa làm xong bài tập đã đi ngủ rồi):', sentence: '昨天他___作业做完就去睡觉了。', ans: '没把', ansPy: 'méi bǎ', dists: [['把没', 'bǎ méi'], ['把不', 'bǎ bù'], ['不把', 'bù bǎ']], exp: 'Trong câu chữ 把 ở quá khứ, phó từ phủ định “没” bắt buộc đứng TRƯỚC “把” (没把作业做完).' },
+  { q: 'Chọn bổ ngữ kết quả tự nhiên nhất (Chúng tôi đã chuẩn bị ổn thỏa hết tài liệu họp rồi):', sentence: '开会要用的材料我们已经准备___了。', ans: '好', ansPy: 'hǎo', dists: [['累', 'lèi'], ['远', 'yuǎn'], ['冷', 'lěng']], exp: 'Bổ ngữ kết quả “好” {{py:(hǎo)}} đứng sau động từ 准备 biểu thị đã chuẩn bị xong xuôi, sẵn sàng.' },
+  { q: 'Chọn câu bị động hợp lý nhất (Kế hoạch cuối tuần bị hoãn lại vì trời mưa lớn):', sentence: '周末的郊游计划因为大雨___推迟了。', ans: '被', ansPy: 'bèi', dists: [['把', 'bǎ'], ['比', 'bǐ'], ['向', 'xiàng']], exp: 'Dùng “被” {{py:(bèi)}} để diễn tả kế hoạch chịu tác động bị hoãn lại (被推迟了).' },
+]);
+
+// HSK 3-4: Cặp liên từ ghép vế (虽然…但是…, 不但…而且…, 因为…所以…)
+const HW_CONJUNCTION_PAIR_BANK = Object.freeze([
+  { q: 'Chọn cặp liên từ nhượng bộ chuẩn nhất (Tuy trời mưa to nhưng mọi người vẫn đến đúng giờ):', sentence: '___外面下着大雨，___大家还是准时到了。', ans: '虽然……但是……', ansPy: 'suīrán... dànshì...', dists: [['因为……所以……', 'yīnwèi... suǒyǐ...'], ['如果……就……', 'rúguǒ... jiù...'], ['不但……而且……', 'búdàn... érqiě...']], exp: 'Quan hệ đối lập/nhượng bộ dùng cặp “虽然……但是……” (tuy… nhưng…).' },
+  { q: 'Chọn cặp liên từ tăng tiến phù hợp (Cửa hàng này đồ ăn không những ngon mà giá còn phải chăng):', sentence: '这家餐厅的菜___味道地道，___价格很实惠。', ans: '不但……而且……', ansPy: 'búdàn... érqiě...', dists: [['虽然……但是……', 'suīrán... dànshì...'], ['因为……所以……', 'yīnwèi... suǒyǐ...'], ['只要……就……', 'zhǐyào... jiù...']], exp: 'Quan hệ tăng tiến bổ sung thêm ưu điểm dùng “不但……而且……” (không những… mà còn…).' },
+  { q: 'Chọn cặp liên từ nguyên nhân – kết quả (Vì chuẩn bị chu đáo từ sớm nên buổi thuyết trình rất thành công):', sentence: '___她提前准备得很充分，___今天的演讲非常成功。', ans: '因为……所以……', ansPy: 'yīnwèi... suǒyǐ...', dists: [['虽然……但是……', 'suīrán... dànshì...'], ['即使……也……', 'jíshǐ... yě...'], ['不是……而是……', 'búshì... érshì...']], exp: 'Vế trước nêu nguyên nhân, vế sau nêu kết quả dùng “因为……所以……” (vì… nên…).' },
+  { q: 'Chọn cặp liên từ điều kiện đủ (Chỉ cần mỗi ngày kiên trì luyện 20 phút, phát âm sẽ tiến bộ rõ rệt):', sentence: '___每天坚持练习二十分钟，发音___会有明显进步。', ans: '只要……就……', ansPy: 'zhǐyào... jiù...', dists: [['只有……才……', 'zhǐyǒu... cái...'], ['虽然……但是……', 'suīrán... dànshì...'], ['因为……所以……', 'yīnwèi... suǒyǐ...']], exp: '“只要……就……” diễn tả điều kiện đủ (chỉ cần… là sẽ…).' },
+  { q: 'Chọn cặp liên từ điều kiện duy nhất (Chỉ có tự mình trải nghiệm mới hiểu hết cái khó của nghề):', sentence: '___亲身经历过，___能真正体会其中的不容易。', ans: '只有……才……', ansPy: 'zhǐyǒu... cái...', dists: [['只要……就……', 'zhǐyào... jiù...'], ['如果……就……', 'rúguǒ... jiù...'], ['一边……一边……', 'yìbiān... yìbiān...']], exp: '“只有……才……” nhấn mạnh điều kiện cần thiết/duy nhất (chỉ có… mới…).' },
+  { q: 'Chọn cặp liên từ song song (Chiếc áo này vừa nhẹ vừa ấm áp):', sentence: '这件羽绒服___轻便___保暖，冬天穿很舒服。', ans: '既……又……', ansPy: 'jì... yòu...', dists: [['因为……所以……', 'yīnwèi... suǒyǐ...'], ['虽然……但是……', 'suīrán... dànshì...'], ['如果……就……', 'rúguǒ... jiù...']], exp: '“既……又……” nối hai đặc điểm song song cùng tồn tại (vừa… vừa…).' },
+  { q: 'Chọn cặp liên từ giả thiết (Nếu cuối tuần thời tiết đẹp, chúng tôi sẽ đi dạo công viên):', sentence: '___周末天气晴朗，我们___去公园散步。', ans: '如果……就……', ansPy: 'rúguǒ... jiù...', dists: [['虽然……但是……', 'suīrán... dànshì...'], ['不但……而且……', 'búdàn... érqiě...'], ['因为……所以……', 'yīnwèi... suǒyǐ...']], exp: '“如果……就……” dùng cho câu điều kiện giả thiết (nếu… thì…).' },
+  { q: 'Chọn cặp liên từ không điều kiện (Bất kể công việc bận đến đâu, anh ấy vẫn dành thời gian tập thể dục):', sentence: '___工作多忙，他每天___会抽出半小时锻炼。', ans: '无论……都……', ansPy: 'wúlùn... dōu...', dists: [['因为……所以……', 'yīnwèi... suǒyǐ...'], ['不但……而且……', 'búdàn... érqiě...'], ['如果……就……', 'rúguǒ... jiù...']], exp: '“无论……都……” mang nghĩa “bất kể… đều…”, nhấn mạnh kết quả không đổi trong mọi hoàn cảnh.' },
+  { q: 'Chọn cặp liên từ nối hành động liên tiếp (Vừa bước ra khỏi ga tàu, cô ấy liền gọi điện về nhà):', sentence: '她___走出车站，___立刻给家里打了个电话。', ans: '一……就……', ansPy: 'yī... jiù...', dists: [['虽然……但是……', 'suīrán... dànshì...'], ['既……又……', 'jì... yòu...'], ['不是……而是……', 'búshì... érshì...']], exp: '“一……就……” diễn tả hành động thứ hai xảy ra ngay lập tức sau hành động thứ nhất (vừa… liền…).' },
+  { q: 'Chọn cặp liên từ phủ định – khẳng định (Anh ấy không phải không muốn giúp mà thật sự đang bận việc gấp):', sentence: '他___不想帮忙，___手头确实有急事走不开。', ans: '不是……而是……', ansPy: 'búshì... érshì...', dists: [['不但……而且……', 'búdàn... érqiě...'], ['因为……所以……', 'yīnwèi... suǒyǐ...'], ['只要……就……', 'zhǐyào... jiù...']], exp: '“不是……而是……” phủ định vế đầu và khẳng định lý do thực ở vế sau (không phải… mà là…).' },
+]);
+
+// HSK 5-6: Phân biệt từ cận nghĩa tinh tế
+const HW_NEAR_SYNONYM_BANK = Object.freeze([
+  { q: 'Phân biệt từ cận nghĩa “适应” và “适合” — chọn từ đúng điền vào chỗ trống:', sentence: '刚换到新城市工作时，她花了一个月才___当地的气候。', ans: '适应', ansPy: 'shìyìng', dists: [['适合', 'shìhé'], ['合适', 'héshì'], ['配合', 'pèihé']], exp: '“适应” là động từ chỉ việc tự điều chỉnh để quen với môi trường/khí hậu mới; còn “适合” chỉ sự phù hợp giữa A và B.' },
+  { q: 'Phân biệt “提高” và “增加” — chọn động từ kết hợp đúng với tân ngữ “销量” (doanh số):', sentence: '推出新包装后，这款产品的季度销量明显___了。', ans: '增加', ansPy: 'zēngjiā', dists: [['提高', 'tígāo'], ['进步', 'jìnbù'], ['改善', 'gǎishàn']], exp: '“增加” đi với số lượng (销量, 数量, 人数); còn “提高” đi với trình độ, chất lượng, hiệu suất (水平, 质量, 效率).' },
+  { q: 'Phân biệt “反应” và “反映” — chọn từ đúng nghĩa “phản ánh tình hình lên cấp trên”:', sentence: '同事们把客户遇到的物流问题如实___给了主管。', ans: '反映', ansPy: 'fǎnyìng', dists: [['反应', 'fǎnyìng'], ['反对', 'fǎnduì'], ['反思', 'fǎnsī']], exp: '“反映” nghĩa là phản ánh sự việc/ý kiến lên người có trách nhiệm; “反应” là phản ứng sinh lý hoặc thái độ tức thì.' },
+  { q: 'Phân biệt “居然” và “果然” — chọn phó từ diễn tả kết quả “đúng như dự đoán”:', sentence: '天气预报说下午会转晴，到了两点___出太阳了。', ans: '果然', ansPy: 'guǒrán', dists: [['居然', 'jūrán'], ['竟然', 'jìngrán'], ['突然', 'tūrán']], exp: '“果然” dùng khi sự việc diễn ra đúng hệt như dự báo; còn “居然/竟然” bày tỏ sự bất ngờ nằm ngoài dự đoán.' },
+  { q: 'Phân biệt “改善” và “改变” — chọn động từ mang sắc thái “cải thiện tốt lên”:', sentence: '开通新地铁线以后，周边居民的出行条件大大___了。', ans: '改善', ansPy: 'gǎishàn', dists: [['改变', 'gǎibiàn'], ['改造', 'gǎizào'], ['改正', 'gǎizhèng']], exp: '“改善” luôn hướng tới làm cho điều kiện/đời sống tốt hơn (改善条件/生活); “改变” là thay đổi trung tính.' },
+  { q: 'Phân biệt “坚持” và “维持” — chọn từ đúng nghĩa “kiên trì theo đuổi nguyên tắc”:', sentence: '无论市场怎么波动，这家老厂始终___严把质量关。', ans: '坚持', ansPy: 'jiānchí', dists: [['维持', 'wéichí'], ['保持', 'bǎochí'], ['主持', 'zhǔchí']], exp: '“坚持” nhấn mạnh sự kiên định làm đến cùng; “维持” thường chỉ duy trì nguyên trạng ở mức tối thiểu (维持秩序/生计).' },
+  { q: 'Phân biệt “熟悉” và “熟练” — chọn từ mô tả thao tác “thuần thục, thành thạo”:', sentence: '经过半年实操，她对整个报关流程已经操作得非常___。', ans: '熟练', ansPy: 'shúliàn', dists: [['熟悉', 'shúxī'], ['熟人', 'shúrén'], ['成熟', 'chéngshú']], exp: '“熟练” tả kỹ năng, động tác thuần thục; “熟悉” tả mức độ hiểu biết quen thuộc về người, địa điểm hoặc kiến thức.' },
+  { q: 'Phân biệt “克服” và “战胜” — chọn động từ kết hợp chuẩn với tân ngữ “困难”:', sentence: '只要团队齐心协力，就一定能___眼前的困难。', ans: '克服', ansPy: 'kèfú', dists: [['战胜', 'zhànshèng'], ['征服', 'zhēngfú'], ['赢得', 'yíngdé']], exp: 'Cụm cố định chuẩn là “克服困难” (vượt qua khó khăn/khuyết điểm); “战胜” thường đi với 敌人, 疾病, 恐惧.' },
+  { q: 'Phân biệt “采取” và “采用” — chọn động từ đi chuẩn với “措施” (biện pháp):', sentence: '针对交货延迟的情况，项目组及时___了补救措施。', ans: '采取', ansPy: 'cǎiqǔ', dists: [['采用', 'cǎiyòng'], ['采购', 'cǎigòu'], ['采访', 'cǎifǎng']], exp: '“采取” kết hợp cố định với 措施 (biện pháp), 行动 (hành động), 态度 (thái độ); “采用” đi với công nghệ/phương pháp (新技术/方法).' },
+  { q: 'Phân biệt “珍惜” và “爱惜” — chọn từ hợp nhất với khái niệm trừu tượng “机会” (cơ hội):', sentence: '这次赴总部交流的名额很难得，你一定要好好___。', ans: '珍惜', ansPy: 'zhēnxī', dists: [['爱惜', 'àixī'], ['可惜', 'kěxī'], ['怜惜', 'liánxī']], exp: '“珍惜” thường đi với đối tượng trừu tượng quý giá (机会, 时间, 友谊); “爱惜” hay đi với đồ vật, tài nguyên hoặc sức khỏe.' },
+]);
+
+// HSK 5-6: Thành ngữ 4 chữ (成语) trong ngữ cảnh thật
+const HW_IDIOM_CONTEXT_BANK = Object.freeze([
+  { q: 'Chọn thành ngữ 4 chữ phù hợp nhất với ngữ cảnh “làm việc tỉ mỉ, luôn muốn hoàn thiện tốt hơn nữa”:', sentence: '他们对每一道质检工序都___，因此退货率极低。', ans: '精益求精', ansPy: 'jīngyì qiújīng', dists: [['半途而废', 'bàntú\'érfèi'], ['走马观花', 'zǒumǎ guānhuā'], ['画蛇添足', 'huàshé tiānzú']], exp: '“精益求精” nghĩa là đã tốt lại càng muốn hoàn hảo hơn nữa, rất khớp với kiểm định chất lượng nghiêm ngặt.' },
+  { q: 'Chọn thành ngữ diễn đạt đúng “học ngoại ngữ cần tiến từng bước vững chắc, không nên nóng vội”:', sentence: '学习中文讲究___，每天积累一点，半年后进步就非常明显。', ans: '循序渐进', ansPy: 'xúnxù jiànjìn', dists: [['拔苗助长', 'bámiáo zhùzhǎng'], ['一目十行', 'yímù shíháng'], ['南辕北辙', 'nányuán běizhé']], exp: '“循序渐进” nghĩa là làm tuần tự từng bước, đi từ dễ đến khó.' },
+  { q: 'Chọn thành ngữ đúng nghĩa “một công đôi việc”:', sentence: '骑自行车上下班既能省钱又能锻炼身体，真是___。', ans: '一举两得', ansPy: 'yìjǔ liǎngdé', dists: [['得不偿失', 'débùchángshī'], ['两败俱伤', 'liǎngbài jùshāng'], ['无济于事', 'wújì yúshì']], exp: '“一举两得” (nhất cử lưỡng tiện) = làm một việc mà đạt được hai lợi ích cùng lúc.' },
+  { q: 'Chọn thành ngữ đúng nghĩa “tôn trọng sự thật khách quan, không thổi phồng”:', sentence: '写项目复盘报告时要___，成绩和不足都应该如实说明。', ans: '实事求是', ansPy: 'shíshì qiúshì', dists: [['夸大其词', 'kuādà qící'], ['掩耳盗铃', 'yǎn\'ěr dàolíng'], ['自相矛盾', 'zìxiāng máodùn']], exp: '“实事求是” (thực sự cầu thị) = xuất phát từ thực tế, đánh giá trung thực.' },
+  { q: 'Chọn thành ngữ phù hợp nhất với “chọn đúng phương pháp thì bỏ ít công mà đạt hiệu quả cao”:', sentence: '先梳理词根和部首再背单词，往往能达到___的效果。', ans: '事半功倍', ansPy: 'shìbàn gōngbèi', dists: [['事倍功半', 'shìbèi gōngbàn'], ['徒劳无功', 'túláo wúgōng'], ['弄巧成拙', 'nòngqiǎo chéngzhuō']], exp: '“事半功倍” = bỏ nửa công sức nhưng thu về hiệu quả gấp đôi.' },
+  { q: 'Chọn thành ngữ mang nghĩa “giúp đỡ đúng lúc người khác gặp khó khăn nhất”:', sentence: '在公司资金最紧张的时候，老客户提前付清尾款，真是___。', ans: '雪中送炭', ansPy: 'xuězhōng sòngtàn', dists: [['锦上添花', 'jǐnshàng tiānhuā'], ['落井下石', 'luòjǐng xiàshí'], ['袖手旁观', 'xiùshǒu pángguān']], exp: '“雪中送炭” (tặng than giữa trời tuyết) = giúp đỡ kịp thời trong lúc khó khăn.' },
+  { q: 'Chọn thành ngữ diễn tả “thích nghi linh hoạt theo điều kiện từng địa phương”:', sentence: '不同区域的消费习惯差异很大，营销方案必须___。', ans: '因地制宜', ansPy: 'yīndì zhìyí', dists: [['一成不变', 'yìchéng búbiàn'], ['生搬硬套', 'shēngbān yìngtào'], ['千篇一律', 'qiānpiān yílǜ']], exp: '“因地制宜” = căn cứ vào tình hình thực tế của từng địa phương để đưa ra cách làm phù hợp.' },
+  { q: 'Chọn thành ngữ phù hợp nhất với “khiến người ta thấy mới mẻ, ấn tượng hẳn lên”:', sentence: '新版界面去掉了繁杂装饰，整体排版让人___。', ans: '耳目一新', ansPy: 'ěrmù yìxīn', dists: [['司空见惯', 'sīkōng jiànguàn'], ['索然无味', 'suǒrán wúwèi'], ['老生常谈', 'lǎoshēng chángtán']], exp: '“耳目一新” = mang lại cảm giác hoàn toàn mới mẻ, sáng sủa.' },
+  { q: 'Chọn thành ngữ diễn tả “giữ vị trí vô cùng then chốt, có sức nặng quyết định”:', sentence: '稳定的物流网络在跨境贸易中起着___的作用。', ans: '举足轻重', ansPy: 'jǔzú qīngzhòng', dists: [['微不足道', 'wēibùzúdào'], ['可有可无', 'kěyǒu kěwú'], ['无足轻重', 'wúzú qīngzhòng']], exp: '“举足轻重” = chỉ vai trò trọng yếu, tác động lớn tới cục diện.' },
+  { q: 'Chọn thành ngữ đúng nghĩa “làm quen tay, xử lý trôi chảy nhẹ nhàng”:', sentence: '熟悉了商务汉语的常用句式后，她和供应商沟通越来越___。', ans: '得心应手', ansPy: 'déxīn yìngshǒu', dists: [['手忙脚乱', 'shǒumáng jiǎoluàn'], ['束手无策', 'shùshǒu wúcè'], ['力不从心', 'lìbù cóngxīn']], exp: '“得心应手” = trong lòng nghĩ sao tay làm được vậy, xử lý cực kỳ thành thạo.' },
+]);
+
+// HSK 5-6: Sửa câu sai ngữ pháp (病句 chuẩn HSK 5-6 — logic & thực tế 100%)
+const HW_BINGJU_BANK = Object.freeze([
+  {
+    q: 'Trong 4 câu sau, câu nào ĐÚNG ngữ pháp (không mắc lỗi 病句)?',
+    sentence: 'Tìm câu không mắc lỗi thiếu chủ ngữ / lặp nghĩa / sai kết hợp từ:',
+    ans: '通过这次培训，大家的沟通效率提高了很多。',
+    dists: [
+      '通过这次培训，使大家的沟通效率提高了很多。',
+      '我们要尽量避免今后不再出现类似的失误。',
+      '参加这次交流会的大约有五十个人左右。',
+    ],
+    exp: 'Câu đúng là “通过这次培训，大家的沟通效率提高了很多。”. Ba câu sai lần lượt mắc lỗi: “通过…使…” làm mất chủ ngữ; “避免不再…” phủ định kép sai nghĩa; “大约…左右” thừa chữ lặp nghĩa ước lượng.',
+  },
+  {
+    q: 'Chọn câu ĐÚNG ngữ pháp tiếng Trung (tránh lỗi 病句 thường gặp ở HSK 6):',
+    sentence: 'Phân biệt kết hợp động từ – tân ngữ và logic vế câu:',
+    ans: '这份新方案不仅降低了成本，而且缩短了交货周期。',
+    dists: [
+      '这份新方案不仅降低了成本，而且提高了交货周期。',
+      '能否按时完成项目，关键在于团队认真配合。',
+      '因为天气突然变冷的原因，活动改在室内举行。',
+    ],
+    exp: '“缩短交货周期” (rút ngắn chu kỳ giao hàng) mới chuẩn kết hợp từ; “提高周期” sai kết hợp, “能否…在于认真配合” lệch 2 mặt vs 1 mặt, “因为…的原因” bị lặp cấu trúc nguyên nhân.',
+  },
+  {
+    q: 'Chọn câu diễn đạt mạch lạc, KHÔNG mắc lỗi 病句:',
+    sentence: 'Kiểm tra lỗi lặp từ và sai trật tự định ngữ:',
+    ans: '他在会议上提出了一项非常实用的改进建议。',
+    dists: [
+      '他在会议上提出了一项非常实用改进的建议。',
+      '为了防止类似的问题不再发生，我们修订了流程。',
+      '这本书的作者是由一位年轻的语言学家写的。',
+    ],
+    exp: '“非常实用的改进建议” đúng trật tự định ngữ. Các câu còn lại mắc lỗi: “防止…不再” phủ định kép thừa; “作者是由…写的” lẫn hai khung câu (句式杂糅).',
+  },
+  {
+    q: 'Chọn câu viết CHUẨN ngữ pháp nhất trong 4 phương án dưới đây:',
+    sentence: 'Kiểm tra quan hệ nhân quả và cấu trúc câu:',
+    ans: '随着人工智能的发展，越来越多的人开始关注数字技能。',
+    dists: [
+      '随着人工智能的发展，使越来越多的人开始关注数字技能。',
+      '她把桌子上所有的文件已经全部整理得很整齐了。',
+      '我们听取并讨论了经理关于明年预算的发言意见。',
+    ],
+    exp: '“随着…使…” làm câu mất chủ ngữ; “已经” phải đứng trước “把” (已经把…); “发言意见” thừa nghĩa.',
+  },
+  {
+    q: 'Chọn câu KHÔNG mắc lỗi ngữ pháp 病句:',
+    sentence: 'Kiểm tra logic so sánh và lượng từ ước lượng:',
+    ans: '今年春季的订单量比去年同期增长了近三成。',
+    dists: [
+      '今年春季的订单量比去年同期减少了近两倍。',
+      '从这家工厂发货到港口，至少需要三天以上。',
+      '经过仔细核对，我们及时发现了并纠正了账目错误。',
+    ],
+    exp: 'Tiếng Trung không dùng “减少 + 倍” (giảm dùng phần trăm/thành); “至少…以上” lặp nghĩa; “发现了并纠正了” thừa chữ “了” ở động từ đầu.',
+  },
+  {
+    q: 'Chọn câu ĐÚNG ngữ pháp tiếng Trung:',
+    sentence: 'Kiểm tra sự tương ứng hai vế (一面与两面):',
+    ans: '产品质量是否过关，直接决定了品牌能否赢得长期口碑。',
+    dists: [
+      '产品质量是否过关，直接决定了品牌赢得长期口碑。',
+      '他虽然来公司不到半年，但是却积累了丰富的工作经验。',
+      '由于受到暴雨的影响下，航班不得不推迟起飞。',
+    ],
+    exp: '“是否过关” (2 mặt) tương ứng hoàn hảo với “能否赢得” (2 mặt). “但是却” lặp từ chuyển ý; “由于受到…的影响下” trộn lẫn cấu trúc.',
+  },
+  {
+    q: 'Chọn câu diễn đạt CHUẨN xác, không bị lỗi kết hợp từ:',
+    sentence: 'Kiểm tra động từ đi cùng tân ngữ:',
+    ans: '多阅读原版报刊有助于拓宽视野、丰富词汇量。',
+    dists: [
+      '多阅读原版报刊有助于提高视野、增加水平。',
+      '老师耐心地指出了我作文中存在的错别字和语法。',
+      '大家对这位新同事的第一印象都觉得非常不错。',
+    ],
+    exp: '“拓宽视野” (mở rộng tầm nhìn) và “丰富词汇量” (làm giàu vốn từ) chuẩn kết hợp từ; không nói “提高视野/增加水平” hay “指出语法” (phải là 语法错误).',
+  },
+  {
+    q: 'Chọn câu KHÔNG mắc lỗi 病句:',
+    sentence: 'Kiểm tra cấu trúc bao hàm và phân loại:',
+    ans: '这家书店不仅有中文教材，还有许多历史和科普读物。',
+    dists: [
+      '超市里摆满了苹果、香蕉、西瓜和新鲜水果。',
+      '对于这件事的处理办法，大家基本上都完全同意。',
+      '她每天坚持早起锻炼，身体比以前更越来越健康了。',
+    ],
+    exp: '“苹果、香蕉、西瓜和新鲜水果” mắc lỗi gộp chung tập con với tập cha; “基本上” và “完全” mâu thuẫn nhau; “更越来越” lặp phó từ mức độ.',
+  },
+]);
+
+// HSK 5-6: Điền từ đoạn văn dài (2-3 câu liên kết)
+const HW_CLOZE_PASSAGE_BANK = Object.freeze([
+  {
+    q: 'Đọc đoạn văn ngắn và chọn từ nối mạch hợp lý nhất điền vào chỗ trống:',
+    sentence: '近年来，线上办公逐渐成为许多企业的常态。这种方式不仅节省了通勤时间，也提升了跨地区协作的灵活性。然而，如何___团队成员之间的凝聚力，依然是管理者需要思考的课题。',
+    ans: '保持',
+    ansPy: 'bǎochí',
+    dists: [['发明', 'fāmíng'], ['取消', 'qǔxiāo'], ['拒绝', 'jùjué']],
+    exp: '“保持凝聚力” (duy trì sự gắn kết của tập thể) khớp tuyệt đối với mạch văn nêu thách thức khi làm việc từ xa.',
+  },
+  {
+    q: 'Đọc đoạn văn và chọn từ khớp ngữ cảnh kinh tế nhất:',
+    sentence: '随着消费者环保意识的增强，简约、可循环使用的包装设计越来越受欢迎。不少品牌已经开始调整生产策略，试图在控制___的同时实现绿色转型。',
+    ans: '成本',
+    ansPy: 'chéngběn',
+    dists: [['风景', 'fēngjǐng'], ['气候', 'qìhòu'], ['脾气', 'píqi']],
+    exp: '“控制成本” (kiểm soát chi phí) là cụm cố định kinh doanh khớp chặt với bối cảnh chuyển đổi bao bì xanh.',
+  },
+  {
+    q: 'Đọc đoạn văn và chọn động từ chuẩn nhất cho chỗ trống:',
+    sentence: '一项好的公共服务，往往体现在细微之处。比如在地铁站增设多语种指引牌，看似只是小小改动，却能极大___外地游客的出行体验。',
+    ans: '改善',
+    ansPy: 'gǎishàn',
+    dists: [['浪费', 'làngfèi'], ['推迟', 'tuīchí'], ['妨碍', 'fáng\'ài']],
+    exp: '“改善出行体验” (cải thiện trải nghiệm đi lại) phù hợp với ý nghĩa tích cực của biển chỉ dẫn đa ngôn ngữ.',
+  },
+  {
+    q: 'Đọc đoạn văn và chọn danh từ chính xác nhất:',
+    sentence: '跨文化商务谈判中，语言流利固然重要，但理解对方的商业习惯同样关键。如果能提前了解当地的礼仪与沟通___，合作往往会事半功倍。',
+    ans: '方式',
+    ansPy: 'fāngshì',
+    dists: [['重量', 'zhòngliàng'], ['温度', 'wēndù'], ['味道', 'wèidao']],
+    exp: '“沟通方式” (cách thức giao tiếp) liên kết mượt với “商业习惯” và “礼仪”.',
+  },
+  {
+    q: 'Đọc đoạn văn và chọn từ thích hợp điền vào chỗ trống:',
+    sentence: '读书笔记并不是把原书内容一字不差地抄下来，而是用自己的话提炼核心观点。长期坚持这样做，不仅能加深理解，还能在写作时随时___灵感。',
+    ans: '获得',
+    ansPy: 'huòdé',
+    dists: [['丢失', 'diūshī'], ['停止', 'tíngzhǐ'], ['怀疑', 'huáiyí']],
+    exp: '“获得灵感” (có thêm nguồn cảm hứng) đi tự nhiên với vế trước “加深理解”.',
+  },
+  {
+    q: 'Đọc đoạn văn và chọn từ chính xác nhất:',
+    sentence: '在信息碎片化的时代，人们每天都会接触到海量资讯。学会筛选可靠来源、独立___信息真伪，已经成为现代人不可或缺的能力。',
+    ans: '判断',
+    ansPy: 'pànduàn',
+    dists: [['修理', 'xiūlǐ'], ['搬运', 'bānyùn'], ['模仿', 'mófǎng']],
+    exp: '“判断信息真伪” (phán đoán thật giả của thông tin) chuẩn ngữ nghĩa và văn phong báo chí HSK 5-6.',
+  },
+]);
+
+// HSK 7-9: Văn viết / Thư diện ngữ (书面语)
+const HW_SHUMIANYU_BANK = Object.freeze([
+  { q: 'Chọn từ văn viết (书面语) chuẩn sắc thái nhất cho ngữ cảnh “Xét thấy thị trường biến động…”:', sentence: '___当前国际航运运力紧张，公司决定提前两周锁定舱位。', ans: '鉴于', ansPy: 'jiànyú', dists: [['反正', 'fǎnzhèng'], ['干脆', 'gāncuì'], ['好歹', 'hǎodǎi']], exp: '“鉴于” (xét thấy, căn cứ vào) là giới từ thư diện ngữ trang trọng mở đầu lý do cho quyết định ở vế sau.' },
+  { q: 'Chọn từ 书面语 mang nghĩa “đang cấp thiết cần được giải quyết”:', sentence: '供应链数字化转型过程中，数据标准不统一的问题___解决。', ans: '亟待', ansPy: 'jídài', dists: [['顺便', 'shùnbiàn'], ['勉强', 'miǎnqiǎng'], ['稍微', 'shāowēi']], exp: '“亟待解决” là cụm văn viết chuẩn mực mang nghĩa “cấp bách cần được giải quyết ngay”.' },
+  { q: 'Chọn động từ thư diện ngữ mang nghĩa “dành cho / thực hiện (sự hỗ trợ, phê duyệt)”:', sentence: '对于符合合规要求的重点创新项目，园区将___政策扶持。', ans: '予以', ansPy: 'yǔyǐ', dists: [['弄成', 'nòngchéng'], ['凑合', 'còuhe'], ['搭理', 'dāli']], exp: '“予以” đi trước danh từ/động từ hai âm tiết trang trọng (予以支持, 予以批准, 予以扶持).' },
+  { q: 'Chọn liên từ 书面语 diễn tả mức độ mở rộng tăng tiến “thậm chí đến cả…”:', sentence: '这一技术突破不仅改变了制造业格局，___对整个服务业生态产生了深远影响。', ans: '乃至', ansPy: 'nǎizhì', dists: [['哪怕', 'nǎpà'], ['莫非', 'mòfēi'], ['何况', 'hékuàng']], exp: '“乃至” (cho đến, thậm chí tới cả) là liên từ văn viết biểu thị phạm vi mở rộng từ hẹp đến rộng.' },
+  { q: 'Chọn cụm từ thư diện ngữ mang nghĩa “rất có giá trị / khá nổi bật”:', sentence: '这份行业调研报告数据翔实、论证严密，___参考价值。', ans: '颇具', ansPy: 'pōjù', dists: [['有点儿', 'yǒudiǎnr'], ['挺像', 'tǐngxiàng'], ['差不多', 'chàbuduō']], exp: '“颇具参考价值” (rất có giá trị tham khảo) đúng chuẩn văn phong học thuật và báo cáo HSK 7-9.' },
+  { q: 'Chọn động từ văn viết mang nghĩa “đặt hết tâm sức hướng tới mục tiêu dài hạn”:', sentence: '该研究团队长期___于可再生能源存储技术的攻关。', ans: '致力', ansPy: 'zhìlì', dists: [['折腾', 'zhēteng'], ['瞎忙', 'xiāmáng'], ['应付', 'yìngfu']], exp: '“致力于……” (dốc sức cống hiến cho…) là cấu trúc thư diện ngữ kinh điển trong báo chí và văn bản chính thức.' },
+  { q: 'Chọn động từ thư diện ngữ mang nghĩa “dựa vào nền tảng có sẵn để phát triển”:', sentence: '跨境企业正___智慧港口枢纽，打造更高效的区域分拨网络。', ans: '依托', ansPy: 'yītuō', dists: [['指望', 'zhǐwàng'], ['巴结', 'bājie'], ['凑巧', 'còuqiǎo']], exp: '“依托……” (dựa trên, lấy… làm điểm tựa) dùng cực chuẩn trong văn bản kinh tế – chiến lược.' },
+  { q: 'Chọn động từ văn viết diễn tả “thực hành nhất quán một lý niệm / cam kết”:', sentence: '企业唯有在日常运营中切实___绿色低碳理念，方能赢得持久信赖。', ans: '践行', ansPy: 'jiànxíng', dists: [['溜达', 'liūda'], ['摆设', 'bǎishè'], ['敷衍', 'fūyǎn']], exp: '“践行理念” (thực thi bằng hành động thực tế một triết lý/cam kết) thuộc lớp từ 书面语 cao cấp.' },
+]);
+
+// HSK 7-9: Sắc thái ngữ nghĩa & Tu từ cao cấp
+const HW_NUANCE_RHETORIC_BANK = Object.freeze([
+  { q: 'Xác định biện pháp tu từ nổi bật trong câu văn nghị luận sau:', sentence: '如果说基础设施是城市运行的骨架，那么高效的公共治理便是滋养民生的血脉。', ans: '比喻（暗喻）', ansPy: 'bǐyù (ànyù)', dists: [['反问', 'fǎnwèn'], ['夸张', 'kuāzhāng'], ['双关', 'shuāngguān']], exp: 'Câu ví hạ tầng là “khung xương” (骨架), quản trị công là “mạch máu” (血脉) bằng từ nối 是/便是 — đây là phép ẩn dụ (暗喻).' },
+  { q: 'Chọn từ diễn tả chính xác sắc thái “khen ngợi trang trọng” (褒义词) thay cho từ trung tính:', sentence: '面对复杂变局，管理层展现出的战略定力与前瞻视野令人___。', ans: '钦佩', ansPy: 'qīnpèi', dists: [['眼红', 'yǎnhóng'], ['嫉妒', 'jídù'], ['吹捧', 'chuīpěng']], exp: '“钦佩” mang sắc thái khâm phục trang trọng; “吹捧” là tâng bốc (贬义), còn “眼红/嫉妒” mang nghĩa ghen tị.' },
+  { q: 'Nhận diện đúng hiệu quả của câu phản vấn (反问) sau trong văn nghị luận:', sentence: '若连最基本的契约精神都无法恪守，又何谈建立跨国长期互信呢？', ans: '强调“恪守契约精神”是跨国互信不可或缺的前提', ansPy: 'qiángdiào qiántí', dists: [['表示说话人对契约精神毫无了解', 'biǎoshì bù liǎojiě'], ['建议完全放弃跨国商业合作', 'jiànyì fàngqì'], ['单纯询问契约精神的定义', 'xúnwèn dìngyì']], exp: 'Câu hỏi tu từ “若……又何谈……呢？” dùng để khẳng định mạnh mẽ rằng giữ chữ tín là điều kiện tiên quyết không thể thiếu.' },
+  { q: 'Chọn cặp từ tương phản làm nổi bật cấu trúc đối ngẫu (对比) chặt chẽ nhất:', sentence: '真正的长期主义从不追求一时的流量喧嚣，而是专注于产品价值的___。', ans: '沉淀', ansPy: 'chéndiàn', dists: [['挥霍', 'huīhuò'], ['浮躁', 'fúzào'], ['盲从', 'mángcóng']], exp: '“喧嚣” (ồn ào nhất thời) đối lập tinh tế với “沉淀” (lắng đọng, tích lũy chiều sâu giá trị).' },
+  { q: 'Chọn phó từ diễn đạt sắc thái uyển chuyển nhưng kiên quyết trong đàm phán cấp cao:', sentence: '这一条款涉及核心合规底线，我方___难以作出让步。', ans: '实属', ansPy: 'shíshǔ', dists: [['胡乱', 'húluàn'], ['随便', 'suíbiàn'], ['白白', 'báibái']], exp: '“实属难以……” (quả thực rất khó…) là cách từ chối lịch thiệp nhưng dứt khoát trong văn phong ngoại giao và thương mại.' },
+  { q: 'Nhận diện sắc thái nghĩa ẩn của câu văn sau:', sentence: '在技术迭代日益加速的今天，固守昨日的成功经验，往往会成为明日转型的绊脚石。', ans: '警示企业不能因循守旧，必须持续自我革新', ansPy: 'jǐngshì géxīn', dists: [['认为过去的经验完全没有任何价值', 'fǒudìng jīngyàn'], ['主张停止一切技术研发投入', 'tíngzhǐ yánfā'], ['说明转型过程不会遇到任何阻碍', 'wú zǔ\'ài']], exp: 'Câu dùng ẩn dụ “绊脚石” (hòn đá cản đường) để cảnh báo rằng bảo thủ bám víu thành công cũ sẽ cản trở đổi mới.' },
+]);
+
+// HSK 7-9: Thành ngữ & Điển tích chuyên sâu
+const HW_IDIOM_ALLUSION_BANK = Object.freeze([
+  { q: 'Chọn thành ngữ diễn tả “lo xa chuẩn bị trước khi rủi ro ập tới”:', sentence: '面对潜在的原材料价格波动，成熟企业都会提前建立多元货源，做到___。', ans: '未雨绸缪', ansPy: 'wèiyǔ chóumóu', dists: [['亡羊补牢', 'wángyáng bǔláo'], ['临渴掘井', 'línkě juéjǐng'], ['坐井观天', 'zuòjǐng guāntiān']], exp: '“未雨绸缪” (trời chưa mưa đã lo sửa mái nhà) nghĩa là chủ động phòng bị từ sớm; trái ngược với “临渴掘井” (nước đến chân mới nhảy).' },
+  { q: 'Chọn thành ngữ mang nghĩa “một nét chấm phá quyết định làm cả tác phẩm/bài nói bừng sáng”:', sentence: '演讲结尾处的那段数据案例堪称___，瞬间点亮了全文主旨。', ans: '画龙点睛', ansPy: 'huàlóng diǎnjīng', dists: [['画蛇添足', 'huàshé tiānzú'], ['照本宣科', 'zhàoběn xuānkē'], ['老调重弹', 'lǎodiào chóngtán']], exp: 'Điển tích “画龙点睛” (vẽ rồng điểm mắt) chỉ chi tiết then chốt giúp toàn bài trở nên sống động và sắc bén.' },
+  { q: 'Chọn thành ngữ diễn đạt “tích lũy bền bỉ lâu ngày rồi bứt phá mạnh mẽ”:', sentence: '十年磨一剑的研发投入，终于让这家科技企业迎来了___的收获期。', ans: '厚积薄发', ansPy: 'hòujī bófā', dists: [['急功近利', 'jígōng jìnlì'], ['昙花一现', 'tánhuā yíxiàn'], ['浅尝辄止', 'qiǎncháng zhézhǐ']], exp: '“厚积薄发” (tích sâu phát mạnh) tôn vinh nền tảng tích lũy dài hạn tạo nên thành quả vững bền.' },
+  { q: 'Chọn thành ngữ mang nghĩa “hai yếu tố bổ trợ khiến nhau cùng nổi bật hơn”:', sentence: '传统工艺美学与现代智能制造___，为国货品牌注入了全新生命力。', ans: '相得益彰', ansPy: 'xiāngdé yìzhāng', dists: [['水火不容', 'shuǐhuǒ bùróng'], ['格格不入', 'gégé búrù'], ['背道而驰', 'bèidào érchí']], exp: '“相得益彰” = hai mặt kết hợp hài hòa khiến ưu điểm của cả hai cùng tỏa sáng.' },
+  { q: 'Chọn thành ngữ mang nghĩa “tập hợp trí tuệ của tập thể để tìm giải pháp tối ưu”:', sentence: '在制定年度战略前，团队召开了多场跨部门研讨会，力求___。', ans: '集思广益', ansPy: 'jísī guǎngyì', dists: [['独断专行', 'dúduàn zhuānxíng'], ['闭门造车', 'bìmén zàochē'], ['一意孤行', 'yíyì gūxíng']], exp: '“集思广益” = lắng nghe ý kiến đa chiều của tập thể để mở rộng hiệu quả.' },
+  { q: 'Chọn thành ngữ mang nghĩa “nhìn một dấu hiệu nhỏ đã dự báo được xu hướng lớn”:', sentence: '优秀的行业分析师总能从细微的消费数据变化中___，率先洞察市场拐点。', ans: '见微知著', ansPy: 'jiànwēi zhīzhù', dists: [['一叶障目', 'yíyè zhàngmù'], ['视而不见', 'shì\'érbújiàn'], ['盲人摸象', 'mángrén mōxiàng']], exp: '“见微知著” = từ manh mối nhỏ nhận ra xu thế phát triển lớn.' },
+  { q: 'Chọn thành ngữ diễn tả “ngăn chặn mầm mống sai sót ngay từ lúc còn rất nhỏ”:', sentence: '完善的风控机制强调___，把合规隐患化解在萌芽阶段。', ans: '防微杜渐', ansPy: 'fángwēi dùjiàn', dists: [['放任自流', 'fàngrèn zìliú'], ['养虎遗患', 'yǎnghǔ yíhuàn'], ['掉以轻心', 'diàoyǐ qīngxīn']], exp: '“防微杜渐” = phòng ngừa ngay khi lỗi lầm mới chớm xuất hiện.' },
+  { q: 'Chọn thành ngữ mang nghĩa “kết nối thông suốt nhiều mảng kiến thức thành hệ thống thống nhất”:', sentence: '只有将语言逻辑、文化语境与专业术语___，译文才能真正达到信达雅。', ans: '融会贯通', ansPy: 'rónghuì guàntōng', dists: [['生吞活剥', 'shēngtūn huóbō'], ['断章取义', 'duànzhāng qǔyì'], ['囫囵吞枣', 'húlún tūnzǎo']], exp: '“融会贯通” = nắm thấu đáo và xâu chuỗi linh hoạt nhiều mảng kiến thức với nhau.' },
+]);
+
+const HW_MEANING_SENTENCE_FRAMES_BASIC = Object.freeze([
+  (w, py) => `今天我们学习“${w.hanzi}”${py ? ` (${py})` : ''}。 {{py:Jīntiān wǒmen xuéxí "${py || w.hanzi}".}}`,
+  (w, py) => `请听一听并读出“${w.hanzi}”${py ? ` (${py})` : ''}。 {{py:Qǐng tīng yi tīng bìng dú chū "${py || w.hanzi}".}}`,
+  (w, py) => `你会用“${w.hanzi}”${py ? ` (${py})` : ''}说一句简单的话吗？ {{py:Nǐ huì yòng "${py || w.hanzi}" shuō yí jù jiǎndān de huà ma?}}`,
+  (w, py) => `这是一个常用的基础词：“${w.hanzi}”${py ? ` (${py})` : ''}。 {{py:Zhè shì yí gè chángyòng de jīchǔ cí.}}`,
+]);
+
 const HW_MEANING_SENTENCE_FRAMES = Object.freeze([
-  (w) => `我们在今天的日常交流中提到了“${w.hanzi}”。`,
-  (w) => `学会灵活运用“${w.hanzi}”，能让表达更地道。`,
-  (w) => `同事在刚才的会议纪要里专门标出了“${w.hanzi}”。`,
-  (w) => `读完这段中文文章，我对“${w.hanzi}”印象很深刻。`,
-  (w) => `请你把“${w.hanzi}”放进今天的重点复习清单里。`,
-  (w) => `在实际沟通时，准确理解“${w.hanzi}”非常重要。`,
+  (w) => `我们在日常对话中经常会用到“${w.hanzi}”。`,
+  (w) => `准确理解“${w.hanzi}”的意思，能让中文表达更自然。`,
   (w) => `这段对话里反复出现了关键词“${w.hanzi}”。`,
-  (w) => `如果能用“${w.hanzi}”造两个自然句子，就记得特别牢。`,
+  (w) => `试着用“${w.hanzi}”造一句贴近生活的中文句子。`,
 ]);
 
-const HW_FILL_BLANK_FRAMES = Object.freeze([
-  (w, m) => ({ cn: `今天在工作中，我们经常会提到“______”。`, vi: `Hôm nay trong công việc, chúng tôi rất hay nhắc tới “${m}”.` }),
-  (w, m) => ({ cn: `在和客户沟通之前，请先确认清楚“______”。`, vi: `Trước khi trao đổi với khách hàng, hãy xác nhận rõ “${m}”.` }),
-  (w, m) => ({ cn: `这段关于中国文化的短文里重点讲到了“______”。`, vi: `Đoạn văn ngắn về văn hóa Trung Hoa này nhắc trọng tâm tới “${m}”.` }),
-  (w, m) => ({ cn: `如果每天都花十分钟练习“______”，进步就会很快。`, vi: `Nếu mỗi ngày dành 10 phút luyện “${m}” thì sẽ tiến bộ rất nhanh.` }),
-  (w, m) => ({ cn: `大家在讨论方案时，一致认为“______”最关键。`, vi: `Khi bàn phương án, mọi người đều đồng ý “${m}” là then chốt nhất.` }),
-  (w, m) => ({ cn: `老师提醒我们写句子时别忘了用上“______”。`, vi: `Thầy giáo nhắc chúng tôi khi đặt câu đừng quên dùng “${m}”.` }),
-  (w, m) => ({ cn: `最近在朋友圈和新闻里，经常能看到“______”。`, vi: `Gần đây trên mạng xã hội và tin tức rất hay bắt gặp “${m}”.` }),
-  (w, m) => ({ cn: `做好笔记以后，我对“______”的理解更透彻了。`, vi: `Sau khi ghi chú cẩn thận, tôi đã hiểu sâu hơn về “${m}”.` }),
-]);
+function buildHwFillBlankPrompt(w, m, py, slotIdx, forceShowPinyin = false) {
+  const group = classifyHwWordGroup(w);
+  const byGroup = {
+    person: [
+      { cn: `昨天在学校活动上，我认识了一位热情的______。`, py: `Zuótiān zài xuéxiào huódòng shàng, wǒ rènshi le yí wèi rèqíng de ______.`, vi: `Hôm qua ở buổi giao lưu trường học, tôi quen một ${m} rất nhiệt tình.` },
+      { cn: `这位______做事特别细心，大家都很喜欢和他交流。`, py: `Zhè wèi ______ zuòshì tèbié xìxīn, dàjiā dōu hěn xǐhuan hé tā jiāoliú.`, vi: `${m.charAt(0).toUpperCase() + m.slice(1)} này làm việc cực kỳ chu đáo, ai cũng quý.` },
+      { cn: `遇到难题时，我常向那位有经验的______请教。`, py: `Yùdào nántí shí, wǒ cháng xiàng nà wèi yǒu jīngyàn de ______ qǐngjiào.`, vi: `Lúc gặp việc khó, tôi hay hỏi kinh nghiệm từ ${m} lâu năm ấy.` },
+      { cn: `周末我打算约几位______一起喝茶聊天。`, py: `Zhōumò wǒ dǎsuàn yuē jǐ wèi ______ yìqǐ hēchá liáotiān.`, vi: `Cuối tuần tôi định hẹn mấy ${m} đi uống trà trò chuyện.` },
+    ],
+    place: [
+      { cn: `我家附近的那个______环境安静，交通也很方便。`, py: `Wǒ jiā fùjìn de nàge ______ huánjìng ānjìng, jiāotōng yě hěn fāngbiàn.`, vi: `${m.charAt(0).toUpperCase() + m.slice(1)} gần nhà tôi vừa yên tĩnh vừa tiện đi lại.` },
+      { cn: `明天下午我打算顺路去______办一点事。`, py: `Míngtiān xiàwǔ wǒ dǎsuàn shùnlù qù ______ bàn yìdiǎn shì.`, vi: `Chiều mai tôi định tiện đường ghé ${m} giải quyết chút việc.` },
+      { cn: `请问从地铁站走到那个______大概需要几分钟？`, py: `Qǐngwèn cóng dìtiězhàn zǒudào nàge ______ dàgài xūyào jǐ fēnzhōng?`, vi: `Cho hỏi đi bộ từ ga tàu điện tới ${m} kia mất khoảng mấy phút?` },
+      { cn: `我们约定下午两点在______门口碰面。`, py: `Wǒmen yuēdìng xiàwǔ liǎng diǎn zài ______ ménkǒu pèngmiàn.`, vi: `Chúng tôi hẹn gặp nhau lúc 2 giờ chiều trước cổng ${m}.` },
+    ],
+    food: [
+      { cn: `这家小店的______味道特别地道，朋友都很爱吃。`, py: `Zhè jiā xiǎodiàn de ______ wèidao tèbié dìdào, péngyou dōu hěn ài chī.`, vi: `${m.charAt(0).toUpperCase() + m.slice(1)} ở quán nhỏ này ngon chuẩn vị lắm, bạn bè ai cũng thích.` },
+      { cn: `下班回家的路上，我顺便买了一些新鲜的______。`, py: `Xiàbān huíjiā de lùshang, wǒ shùnbiàn mǎi le yìxiē xīnxiān de ______.`, vi: `Trên đường tan làm về nhà, tôi tiện ghé mua ít ${m} tươi.` },
+      { cn: `周末和朋友聚餐，大家先点了一份招牌______。`, py: `Zhōumò hé péngyou jùcān, dàjiā xiān diǎn le yí fèn zhāopái ______.`, vi: `Cuối tuần đi ăn cùng bạn, cả nhóm gọi ngay một phần ${m} đặc sản.` },
+      { cn: `你平时喜欢喝或者吃______吗？`, py: `Nǐ píngshí xǐhuan hē huòzhě chī ______ ma?`, vi: `Bình thường bạn có thích ${m} không?` },
+    ],
+    body: [
+      { cn: `工作再忙也要按时休息，好好照顾自己的______。`, py: `Gōngzuò zài máng yě yào ànshí xiūxi, hǎohǎo zhàogù zìjǐ de ______.`, vi: `Công việc bận mấy cũng nhớ nghỉ ngơi đúng giờ, giữ gìn ${m} cẩn thận.` },
+      { cn: `昨晚吹了点冷风，今天起床觉得______不太舒服。`, py: `Zuówǎn chuī le diǎn lěngfēng, jīntiān qǐchuáng juéde ______ bú tài shūfu.`, vi: `Tối qua dính gió lạnh nên sáng nay ngủ dậy thấy ${m} hơi khó chịu.` },
+      { cn: `坚持每天散步半小时，对保护______非常有帮助。`, py: `Jiānchí měitiān sànbù bàn xiǎoshí, duì bǎohù ______ fēicháng yǒu bāngzhù.`, vi: `Kiên trì đi bộ nửa tiếng mỗi ngày rất tốt để bảo vệ ${m}.` },
+      { cn: `医生提醒大家冬天出门注意保暖，别让______受凉。`, py: `Yīshēng tíxǐng dàjiā dōngtiān chūmén zhùyì bǎonuǎn, bié ràng ______ shòuliáng.`, vi: `Bác sĩ dặn mùa đông ra ngoài nhớ giữ ấm, đừng để lạnh ${m}.` },
+    ],
+    goods: [
+      { cn: `开会前，请帮我核对一下桌上的______。`, py: `Kāihuì qián, qǐng bāng wǒ héduì yíxià zhuō shàng de ______.`, vi: `Trước giờ họp, nhờ bạn đối chiếu lại ${m} trên bàn giúp tôi.` },
+      { cn: `新换的这个______既轻便又实用，大家都很满意。`, py: `Xīn huàn de zhège ______ jì qīngbiàn yòu shíyòng, dàjiā dōu hěn mǎnyì.`, vi: `${m.charAt(0).toUpperCase() + m.slice(1)} mới đổi này vừa gọn nhẹ vừa tiện dụng, ai cũng ưng.` },
+      { cn: `用完______记得放回原位，下次找起来才方便。`, py: `Yòngwán ______ jìde fànghuí yuánwèi, xiàcì zhǎo qǐlái cái fāngbiàn.`, vi: `Dùng xong ${m} nhớ cất về chỗ cũ để lần sau dễ tìm.` },
+      { cn: `昨天下午同事已经把最新的______发到我手里了。`, py: `Zuótiān xiàwǔ tóngshì yǐjīng bǎ zuìxīn de ______ fādào wǒ shǒulǐ le.`, vi: `Chiều qua đồng nghiệp đã chuyển ${m} mới nhất cho tôi rồi.` },
+    ],
+    verb: [
+      { cn: `明天上午我们打算一起认真______一下。`, py: `Míngtiān shàngwǔ wǒmen dǎsuàn yìqǐ rènzhēn ______ yíxià.`, vi: `Sáng mai chúng tôi dự định cùng nhau nghiêm túc ${m} một chút.` },
+      { cn: `经过这段时间的练习，她现在______得比以前熟练多了。`, py: `Jīngguò zhè duàn shíjiān de liànxí, tā xiànzài ______ de bǐ yǐqián shúliàn duō le.`, vi: `Sau đợt luyện tập vừa rồi, giờ cô ấy ${m} thành thạo hơn trước nhiều.` },
+      { cn: `如果提前______清楚，后面的工作就会顺利很多。`, py: `Rúguǒ tíqián ______ qīngchu, hòumiàn de gōngzuò jiù huì shùnlì hěn duō.`, vi: `Nếu ${m} rõ ràng từ sớm thì công việc phía sau sẽ trôi chảy hơn hẳn.` },
+      { cn: `这件事我们已经顺利______完了，大家不用担心。`, py: `Zhè jiàn shì wǒmen yǐjīng shùnlì ______ wán le, dàjiā búyòng dānxīn.`, vi: `Việc này tụi mình đã ${m} xong xuôi cả rồi, mọi người yên tâm nhé.` },
+    ],
+    adj: [
+      { cn: `大家觉得这个新方案非常______，一致同意采用。`, py: `Dàjiā juéde zhège xīn fāng'àn fēicháng ______, yízhì tóngyì cǎiyòng.`, vi: `Mọi người thấy phương án mới này rất ${m} nên đồng ý áp dụng ngay.` },
+      { cn: `经过调整之后，整体情况变得越来越______了。`, py: `Jīngguò tiáozhěng zhīhòu, zhěngtǐ qíngkuàng biànde yuèláiyuè ______ le.`, vi: `Sau khi điều chỉnh, tình hình chung ngày càng ${m} hơn hẳn.` },
+      { cn: `今天的氛围既轻松又______，大家都聊得很开心。`, py: `Jīntiān de fēnwéi jì qīngsōng yòu ______, dàjiā dōu liáo de hěn kāixīn.`, vi: `Không khí hôm nay vừa thoải mái vừa ${m}, ai cũng trò chuyện vui vẻ.` },
+      { cn: `目前的准备还不够______，我们再完善一下细节吧。`, py: `Mùqián de zhǔnbèi hái búgòu ______, wǒmen zài wánshàn yíxià xìjié ba.`, vi: `Khâu chuẩn bị hiện tại vẫn chưa đủ ${m}, tụi mình trau chuốt thêm nhé.` },
+    ],
+    abstract: [
+      { cn: `在日常工作和生活里，大家越来越重视______。`, py: `Zài rìcháng gōngzuò hé shēnghuó lǐ, dàjiā yuèláiyuè zhòngshì ______.`, vi: `Trong công việc và đời sống hằng ngày, mọi người ngày càng coi trọng ${m}.` },
+      { cn: `昨天的讨论会上，同事们重点聊到了关于______的看法。`, py: `Zuótiān de tǎolùnhuì shàng, tóngshìmen zhòngdiǎn liáodào le guānyú ______ de kànfǎ.`, vi: `Trong buổi thảo luận hôm qua, đồng nghiệp bàn rất kỹ quan điểm về ${m}.` },
+      { cn: `只要平时多留心______，做决定就会更有把握。`, py: `Zhǐyào píngshí duō liúxīn ______, zuò juédìng jiù huì gèng yǒu bǎwò.`, vi: `Chỉ cần hằng ngày để tâm tới ${m}, lúc ra quyết định sẽ vững vàng hơn nhiều.` },
+      { cn: `读完这篇文章后，我对______有了更深入的认识。`, py: `Dúwán zhè piān wénzhāng hòu, wǒ duì ______ yǒu le gèng shēnrù de rènshi.`, vi: `Đọc xong bài viết này, tôi hiểu sâu hơn hẳn về ${m}.` },
+    ],
+  };
+  const pool = byGroup[group] || byGroup.abstract;
+  const item = pool[slotIdx % pool.length];
+  return forceShowPinyin
+    ? { cn: item.cn, py: item.py, vi: item.vi }
+    : { cn: item.cn, py: '', vi: item.vi };
+}
 
-// 16 Distinct Vietnamese -> Chinese Translation Frames (disjoint rotation per seed)
-const VI_TO_ZH_FRAMES = Object.freeze([
-  (w, m, py) => ({
-    vietnamese_prompt: `Hôm nay tôi đang ôn tập và sử dụng từ "${m}" trong công việc hằng ngày.`,
-    hint_pinyin: `Jīntiān wǒ zài gōngzuò zhōng shǐyòng le ${py}.`,
-    reference_cn: w.example_cn || `今天我在工作中使用了${w.hanzi}。`,
-    reference_pinyin: `Jīntiān wǒ zài gōngzuò zhōng shǐyòng le ${py}.`,
-    grammar_note_vi: `Cấu trúc "在 + địa điểm/ngữ cảnh + động từ" (trong công việc...), đặt "${w.hanzi}" ${wrapHwPy(py, true)} đúng vị trí tân ngữ.`,
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Xin vui lòng gửi giúp tôi thông tin mới nhất về "${m}" trước thứ Sáu nhé.`,
-    hint_pinyin: `Qǐng zài xīngqīwǔ zhīqián fā gěi wǒ zuìxīn de ${py} xìnxī.`,
-    reference_cn: `请在星期五之前发给我最新的${w.hanzi}信息。`,
-    reference_pinyin: `Qǐng zài xīngqīwǔ zhīqián fā gěi wǒ zuìxīn de ${py} xìnxī.`,
-    grammar_note_vi: 'Cấu trúc thời gian "在 + mốc thời gian + 之前" luôn đứng TRƯỚC động từ chính "发给我".',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Trước khi quyết định, chúng ta nên kiểm tra kỹ "${m}" rồi mới trao đổi tiếp.`,
-    hint_pinyin: `Juédìng zhīqián, wǒmen yīnggāi zǐxì jiǎnchá ${py} zài gōutōng.`,
-    reference_cn: `决定之前，我们应该仔细检查${w.hanzi}再沟通。`,
-    reference_pinyin: `Juédìng zhīqián, wǒmen yīnggāi zǐxì jiǎnchá ${py} zài gōutōng.`,
-    grammar_note_vi: 'Cấu trúc "应该... 再..." diễn tả trình tự làm việc A trước rồi mới thực hiện việc B.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Nhờ tìm hiểu văn hóa Trung Quốc và luyện tập từ "${m}", tiếng Trung của tôi ngày càng tốt hơn!`,
-    hint_pinyin: `Tōngguò liǎojiě Zhōngguó wénhuà hé liànxí ${py}, wǒ de Zhōngwén yuèláiyuè hǎo le!`,
-    reference_cn: `通过了解中国文化和练习“${w.hanzi}”，我的中文越来越好了！`,
-    reference_pinyin: `Tōngguò liǎojiě Zhōngguó wénhuà hé liànxí "${py}", wǒ de Zhōngwén yuèláiyuè hǎo le!`,
-    grammar_note_vi: 'Mẫu câu "通过... + 越来越 + Tính từ" diễn đạt kết quả tích lũy tăng dần rất tự nhiên.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Cuối tuần này tôi dự định cùng bạn bè bàn kỹ hơn về "${m}".`,
-    hint_pinyin: `Zhè ge zhōumò wǒ dǎsuàn hé péngyou yìqǐ tǎolùn ${py}.`,
-    reference_cn: `这个周末我打算和朋友一起仔细讨论${w.hanzi}。`,
-    reference_pinyin: `Zhè ge zhōumò wǒ dǎsuàn hé péngyou yìqǐ zǐxì tǎolùn ${py}.`,
-    grammar_note_vi: 'Mẫu "打算 + và/cùng ai (和……一起) + Động từ": cụm "和朋友一起" luôn đứng trước động từ.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Theo bạn thì yếu tố "${m}" có quan trọng đối với kế hoạch tháng tới không?`,
-    hint_pinyin: `Nǐ juéde ${py} duì xià gè yuè de jìhuà zhòngyào ma?`,
-    reference_cn: `你觉得${w.hanzi}对下个月的计划重要吗？`,
-    reference_pinyin: `Nǐ juéde ${py} duì xià gè yuè de jìhuà zhòngyào ma?`,
-    grammar_note_vi: 'Cấu trúc "A 对 B + Tính từ" (A đối với B như thế nào), chú ý đưa cụm "对……" lên trước tính từ 重要.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Sáng nay trong cuộc họp, quản lý đã nhấn mạnh ba lần về "${m}".`,
-    hint_pinyin: `Jīntiān shàngwǔ zài huìyì shàng, jīnglǐ qiángdiào le sān cì ${py}.`,
-    reference_cn: `今天上午在会议上，经理强调了三次${w.hanzi}。`,
-    reference_pinyin: `Jīntiān shàngwǔ zài huìyì shàng, jīnglǐ qiángdiào le sān cì ${py}.`,
-    grammar_note_vi: 'Trật tự trạng ngữ chuẩn: Thời gian (今天上午) + Địa điểm (在会议上) + Chủ ngữ + Động từ + Số lần (三次).',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Nếu đối tác muốn biết thêm về "${m}", chúng ta có thể gửi tài liệu ngay hôm nay.`,
-    hint_pinyin: `Rúguǒ hézuò huǒbàn xiǎng liǎojiě ${py}, wǒmen jīntiān jiù kěyǐ fā zīliào.`,
-    reference_cn: `如果合作伙伴想了解${w.hanzi}，我们今天就可以发资料。`,
-    reference_pinyin: `Rúguǒ hézuò huǒbàn xiǎng liǎojiě ${py}, wǒmen jīntiān jiù kěyǐ fā zīliào.`,
-    grammar_note_vi: 'Cặp liên từ điều kiện "如果……，就……" (nếu… thì…), nhớ đặt 就 sau chủ ngữ 我们 ở vế hai.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Hôm qua tôi chưa kịp xem kỹ phần ghi chú liên quan đến "${m}".`,
-    hint_pinyin: `Zuótiān wǒ méi láidejí zǐxì kàn guānyú ${py} de bǐjì.`,
-    reference_cn: `昨天我没来得及仔细看关于${w.hanzi}的笔记。`,
-    reference_pinyin: `Zuótiān wǒ méi láidejí zǐxì kàn guānyú ${py} de bǐjì.`,
-    grammar_note_vi: 'Phủ định việc chưa kịp làm trong quá khứ dùng "没来得及" {{py:(méi láidejí)}}, không dùng 不.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `So với năm ngoái, năm nay mọi người quan tâm nhiều hơn tới "${m}".`,
-    hint_pinyin: `Gēn qùnián bǐ, jīnnián dàjiā gèng guānzhù ${py}.`,
-    reference_cn: `跟去年比，今年大家更关注${w.hanzi}。`,
-    reference_pinyin: `Gēn qùnián bǐ, jīnnián dàjiā gèng guānzhù ${py}.`,
-    grammar_note_vi: 'Mẫu so sánh "跟 A 比，B 更……" (so với A thì B càng...), tránh dùng 很 sau 比.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Làm ơn giải thích ngắn gọn giúp tôi điểm khác biệt của "${m}" được không?`,
-    hint_pinyin: `Qǐngwèn néng bù néng jiǎndān jiěshì yíxià ${py} de qūbié?`,
-    reference_cn: `请问能不能简单解释一下${w.hanzi}的区别？`,
-    reference_pinyin: `Qǐngwèn néng bù néng jiǎndān jiěshì yíxià ${py} de qūbié?`,
-    grammar_note_vi: 'Câu hỏi lịch sự chính phản "请问能不能 + Động từ + 一下" rất hay dùng khi giao tiếp thực tế.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Tôi đã lưu cụm từ "${m}" vào sổ tay để mỗi sáng đọc lại một lượt.`,
-    hint_pinyin: `Wǒ bǎ ${py} cún jìn le bǐjìběn, měitiān zǎoshang dú yí biàn.`,
-    reference_cn: `我把“${w.hanzi}”存进了笔记本，每天早上读一遍。`,
-    reference_pinyin: `Wǒ bǎ "${py}" cún jìn le bǐjìběn, měitiān zǎoshang dú yí biàn.`,
-    grammar_note_vi: 'Câu chữ 把: "Chủ ngữ + 把 + Tân ngữ + Động từ + Bổ ngữ kết quả (进/好/完)".',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Dù lịch làm việc khá bận, cô ấy vẫn sắp xếp thời gian tìm hiểu "${m}".`,
-    hint_pinyin: `Suīrán gōngzuò hěn máng, dànshì tā háishì ānpái shíjiān liǎojiě ${py}.`,
-    reference_cn: `虽然工作很忙，但是她还是安排时间了解${w.hanzi}。`,
-    reference_pinyin: `Suīrán gōngzuò hěn máng, dànshì tā háishì ānpái shíjiān liǎojiě ${py}.`,
-    grammar_note_vi: 'Cặp liên từ nhượng bộ "虽然……，但是……还是……" (tuy… nhưng vẫn…).',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Ở Hàng Châu và Thượng Hải, người trẻ rất hay nhắc đến "${m}" khi trò chuyện.`,
-    hint_pinyin: `Zài Hángzhōu hé Shànghǎi, niánqīngrén liáotiān shí cháng tídào ${py}.`,
-    reference_cn: `在杭州和上海，年轻人聊天时常提到${w.hanzi}。`,
-    reference_pinyin: `Zài Hángzhōu hé Shànghǎi, niánqīngrén liáotiān shí cháng tídào ${py}.`,
-    grammar_note_vi: 'Cụm thời gian "……时" (khi...) đặt ngay sau chủ ngữ và trước phó từ tần suất 常.',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Chỉ cần chuẩn bị chu đáo phần "${m}", buổi trao đổi ngày mai sẽ rất suôn sẻ.`,
-    hint_pinyin: `Zhǐyào zhǔnbèi hǎo ${py}, míngtiān de gōutōng jiù huì hěn shùnlì.`,
-    reference_cn: `只要准备好${w.hanzi}，明天的沟通就会很顺利。`,
-    reference_pinyin: `Zhǐyào zhǔnbèi hǎo ${py}, míngtiān de gōutōng jiù huì hěn shùnlì.`,
-    grammar_note_vi: 'Cấu trúc điều kiện đủ "只要……，就……" (chỉ cần… là sẽ…).',
-  }),
-  (w, m, py) => ({
-    vietnamese_prompt: `Bạn đã từng gặp tình huống thực tế nào cần dùng đến "${m}" chưa?`,
-    hint_pinyin: `Nǐ yǐqián yùdào guò xūyào yòngdào ${py} de qíngkuàng ma?`,
-    reference_cn: `你以前遇到过需要用到${w.hanzi}的情况吗？`,
-    reference_pinyin: `Nǐ yǐqián yùdào guò xūyào yòngdào ${py} de qíngkuàng ma?`,
-    grammar_note_vi: 'Trợ từ động thái "过" {{py:(guò)}} sau động từ 遇到 diễn tả trải nghiệm "đã từng gặp qua".',
-  }),
-]);
+function buildHwViToZhTask(w, m, py, slotIdx, band = 'hsk3-4') {
+  const group = classifyHwWordGroup(w);
+  const h = w.hanzi;
+  const capM = m.charAt(0).toUpperCase() + m.slice(1);
 
-// 8 Distinct Word-Order Puzzle Templates (4 disjoint templates per seed)
-const WORD_ORDER_FRAMES = Object.freeze([
-  (w, m, py) => ({
-    tokens: ['今天', '我在', '工作中', '使用了', w.hanzi],
-    target_cn: `今天我在工作中使用了${w.hanzi}。`,
-    target_py: `Jīntiān wǒ zài gōngzuò zhōng shǐyòng le ${py}.`,
-    meaning_vi: `Hôm nay tôi đã sử dụng "${m}" trong công việc.`,
-  }),
-  (w, m, py) => ({
-    tokens: ['请在', '星期五之前', '发给我', '最新的', w.hanzi, '信息'],
-    target_cn: `请在星期五之前发给我最新的${w.hanzi}信息。`,
-    target_py: `Qǐng zài xīngqīwǔ zhīqián fā gěi wǒ zuìxīn de ${py} xìnxī.`,
-    meaning_vi: `Vui lòng gửi cho tôi thông tin mới nhất về "${m}" trước thứ Sáu.`,
-  }),
-  (w, m, py) => ({
-    tokens: ['决定之前，', '我们应该', '仔细检查', w.hanzi, '再沟通'],
-    target_cn: `决定之前，我们应该仔细检查${w.hanzi}再沟通。`,
-    target_py: `Juédìng zhīqián, wǒmen yīnggāi zǐxì jiǎnchá ${py} zài gōutōng.`,
-    meaning_vi: `Trước khi quyết định, chúng ta nên kiểm tra kỹ "${m}" rồi mới trao đổi tiếp.`,
-  }),
-  (w, m, py) => ({
-    tokens: ['通过了解', '中国文化和', '练习', w.hanzi, '我的中文', '越来越好了'],
-    target_cn: `通过了解中国文化和练习${w.hanzi}，我的中文越来越好了！`,
-    target_py: `Tōngguò liǎojiě Zhōngguó wénhuà hé liànxí ${py}, wǒ de Zhōngwén yuèláiyuè hǎo le!`,
-    meaning_vi: `Nhờ tìm hiểu văn hóa Trung Quốc và luyện "${m}", tiếng Trung của tôi ngày càng tiến bộ!`,
-  }),
-  (w, m, py) => ({
-    tokens: ['这个周末', '我打算', '和朋友一起', '认真讨论', w.hanzi],
-    target_cn: `这个周末我打算和朋友一起认真讨论${w.hanzi}。`,
-    target_py: `Zhè ge zhōumò wǒ dǎsuàn hé péngyou yìqǐ rènzhēn tǎolùn ${py}.`,
-    meaning_vi: `Cuối tuần này tôi dự định cùng bạn bè thảo luận kỹ về "${m}".`,
-  }),
-  (w, m, py) => ({
-    tokens: ['只要', '提前准备好', w.hanzi, '明天的会议', '就会很顺利'],
-    target_cn: `只要提前准备好${w.hanzi}，明天的会议就会很顺利。`,
-    target_py: `Zhǐyào tíqián zhǔnbèi hǎo ${py}, míngtiān de huìyì jiù huì hěn shùnlì.`,
-    meaning_vi: `Chỉ cần chuẩn bị trước "${m}", cuộc họp ngày mai sẽ rất suôn sẻ.`,
-  }),
-  (w, m, py) => ({
-    tokens: ['大家在', '会议室里', '重点分享了', '关于', w.hanzi, '的经验'],
-    target_cn: `大家在会议室里重点分享了关于${w.hanzi}的经验。`,
-    target_py: `Dàjiā zài huìyìshì lǐ zhòngdiǎn fēnxiǎng le guānyú ${py} de jīngyàn.`,
-    meaning_vi: `Mọi người trong phòng họp đã chia sẻ trọng tâm kinh nghiệm về "${m}".`,
-  }),
-  (w, m, py) => ({
-    tokens: ['虽然', '时间很紧，', '但是她依然', '耐心核对了', w.hanzi],
-    target_cn: `虽然时间很紧，但是她依然耐心核对了${w.hanzi}。`,
-    target_py: `Suīrán shíjiān hěn jǐn, dànshì tā yīrán nàixīn héduì le ${py}.`,
-    meaning_vi: `Dù thời gian gấp rút, cô ấy vẫn kiên nhẫn đối chiếu "${m}".`,
-  }),
-]);
+  if (band === 'hsk1-2') {
+    const simpleByGroup = {
+      person: [
+        { vi: `Tôi rất thích trò chuyện cùng ${m} vào cuối tuần.`, cn: `周末我很喜欢和${h}聊天。`, py: `Zhōumò wǒ hěn xǐhuan hé ${py} liáotiān.`, note: 'Cấu trúc “和 + Ai + Động từ” (làm gì cùng ai), trạng ngữ thời gian 周末 đặt đầu câu.' },
+        { vi: `${capM} kia là người bạn mới quen của tôi ở trường.`, cn: `那位${h}是我在学校新认识的朋友。`, py: `Nà wèi ${py} shì wǒ zài xuéxiào xīn rènshi de péngyou.`, note: 'Lượng từ trang trọng “位” {{py:(wèi)}} dùng cho người; định ngữ đứng trước “的”.' },
+        { vi: `Sáng nay tôi gặp ${m} ở gần nhà.`, cn: `今天上午我在家附近见到了${h}。`, py: `Jīntiān shàngwǔ wǒ zài jiā fùjìn jiàndào le ${py}.`, note: 'Trật tự câu ngắn chuẩn: Thời gian → Chủ ngữ → Nơi chốn → Động từ + Tân ngữ.' },
+        { vi: `Ngày mai tôi và ${m} sẽ đi ăn cơm cùng nhau.`, cn: `明天我和${h}一起去吃饭。`, py: `Míngtiān wǒ hé ${py} yìqǐ qù chīfàn.`, note: 'Cụm “一起” {{py:(yìqǐ)}} luôn đứng ngay trước động từ “去吃饭”.' },
+      ],
+      place: [
+        { vi: `Cuối tuần tôi thường đi ${m} cùng bạn bè.`, cn: `周末我常和朋友一起去${h}。`, py: `Zhōumò wǒ cháng hé péngyou yìqǐ qù ${py}.`, note: 'Cấu trúc S + Thời gian/Tần suất + Động từ 去 + Địa điểm.' },
+        { vi: `Xin hỏi ${m} có cách đây xa không?`, cn: `请问，${h}离这儿远吗？`, py: `Qǐngwèn, ${py} lí zhèr yuǎn ma?`, note: 'Mẫu câu hỏi khoảng cách chuẩn HSK 1-2: “A 离 B 远吗？”.' },
+        { vi: `${capM} gần nhà tôi vừa sạch sẽ vừa yên tĩnh.`, cn: `我家附近的${h}又干净又安静。`, py: `Wǒ jiā fùjìn de ${py} yòu gānjìng yòu ānjìng.`, note: 'Mẫu “又……又……” nối hai tính từ song song rất hay dùng hằng ngày.' },
+        { vi: `Chiều nay tôi muốn ghé qua ${m} một lát.`, cn: `今天下午我想去${h}看看。`, py: `Jīntiān xiàwǔ wǒ xiǎng qù ${py} kànkan.`, note: 'Động từ lặp lại “看看” mang sắc thái nhẹ nhàng “xem qua một chút”.' },
+      ],
+      food: [
+        { vi: `Hôm nay tôi muốn mua một ít ${m} tươi.`, cn: `今天我想买一点儿新鲜的${h}。`, py: `Jīntiān wǒ xiǎng mǎi yìdiǎnr xīnxiān de ${py}.`, note: '“想 + Động từ” biểu thị mong muốn; tính từ 新鲜 đứng trước 的 + Danh từ.' },
+        { vi: `${capM} ở quán này ngon lắm, bạn thử xem!`, cn: `这家店的${h}很好吃，你尝尝！`, py: `Zhè jiā diàn de ${py} hěn hǎochī, nǐ chángchang!`, note: 'Tính từ 好吃 thường đi cùng phó từ 很; “尝尝” = nếm thử nhé.' },
+        { vi: `Buổi sáng tôi rất thích dùng ${m}.`, cn: `早上我很喜欢吃${h}。`, py: `Zǎoshang wǒ hěn xǐhuan chī ${py}.`, note: 'Câu ngắn S+V+O chuẩn HSK 1-2, đặt thời gian 早上 lên đầu câu.' },
+        { vi: `Bình thường bạn có thích ${m} không?`, cn: `你平时喜欢${h}吗？`, py: `Nǐ píngshí xǐhuan ${py} ma?`, note: 'Câu hỏi Có/Không thêm trợ từ nghi vấn “吗” ở cuối câu.' },
+      ],
+      goods: [
+        { vi: `Cái ${m} mới mua này dùng rất tiện.`, cn: `新买的这个${h}很好用。`, py: `Xīn mǎi de zhège ${py} hěn hǎoyòng.`, note: 'Định ngữ “新买的” đứng trước “这个 + Danh từ”.' },
+        { vi: `Tôi để ${m} ngay trên bàn trong phòng.`, cn: `我把${h}放在房间的桌上了。`, py: `Wǒ bǎ ${py} fàng zài fángjiān de zhuō shàng le.`, note: 'Mẫu câu ngắn chỉ vị trí: “把 + Vật + 放在 + Vị trí”.' },
+        { vi: `Chiều mai tôi định đi cửa hàng mua một cái ${m}.`, cn: `明天下午我打算去商店买一个${h}。`, py: `Míngtiān xiàwǔ wǒ dǎsuàn qù shāngdiàn mǎi yí gè ${py}.`, note: '“打算 + Động từ” = dự định làm gì.' },
+        { vi: `Bạn thấy kiểu ${m} này thế nào?`, cn: `你觉得这个${h}怎么样？`, py: `Nǐ juéde zhège ${py} zěnmeyàng?`, note: 'Mẫu hỏi ý kiến cực thông dụng: “你觉得……怎么样？”.' },
+      ],
+      verb: [
+        { vi: `Mỗi ngày tôi đều dành 30 phút để ${m}.`, cn: `我每天都花三十分钟${h}。`, py: `Wǒ měitiān dōu huā sānshí fēnzhōng ${py}.`, note: 'Cấu trúc “花 + Thời gian + Động từ” (dành bao nhiêu thời gian làm gì).' },
+        { vi: `Tối nay bạn có rảnh cùng tôi ${m} không?`, cn: `今天晚上你有空和我一起${h}吗？`, py: `Jīntiān wǎnshang nǐ yǒukòng hé wǒ yìqǐ ${py} ma?`, note: '“有空” {{py:(yǒukòng)}} nghĩa là có thời gian rảnh.' },
+        { vi: `Cô ấy rất thích ${m} cùng bạn bè.`, cn: `她很喜欢和朋友一起${h}。`, py: `Tā hěn xǐhuan hé péngyou yìqǐ ${py}.`, note: 'Cụm “和朋友一起” luôn đứng TRƯỚC động từ chính.' },
+        { vi: `Hôm qua tôi đã ${m} xong sớm rồi.`, cn: `昨天我早就${h}完了。`, py: `Zuótiān wǒ zǎo jiù ${py} wán le.`, note: 'Bổ ngữ kết quả “完” + “了” biểu thị việc đã hoàn tất.' },
+      ],
+      adj: [
+        { vi: `Hôm nay mọi người ai cũng thấy rất ${m}.`, cn: `今天大家都很${h}。`, py: `Jīntiān dàjiā dōu hěn ${py}.`, note: 'Tính từ làm vị ngữ trong tiếng Trung đi kèm phó từ mức độ 很.' },
+        { vi: `Cách làm này ngày càng ${m} hơn rồi.`, cn: `这个办法越来越${h}了。`, py: `Zhège bànfǎ yuèláiyuè ${py} le.`, note: 'Mẫu “越来越 + Tính từ + 了” = ngày càng… hơn rồi.' },
+        { vi: `Bạn thấy căn phòng này có ${m} không?`, cn: `你觉得这个房间${h}吗？`, py: `Nǐ juéde zhège fángjiān ${py} ma?`, note: 'Câu hỏi cảm nhận ngắn gọn chuẩn HSK 1-2.' },
+        { vi: `Nơi này không chỉ đẹp mà còn rất ${m}.`, cn: `这里不但好看，而且很${h}。`, py: `Zhèlǐ búdàn hǎokàn, érqiě hěn ${py}.`, note: 'Cặp “不但……而且……” nối hai ưu điểm tự nhiên.' },
+      ],
+      abstract: [
+        { vi: `Hôm nay tôi mới học thêm từ "${m}" trên lớp.`, cn: `今天我在课堂上新学了“${h}”。`, py: `Jīntiān wǒ zài kètáng shàng xīn xué le "${py}".`, note: 'Trạng ngữ thời gian (今天) + nơi chốn (在课堂上) đứng trước động từ 学.' },
+        { vi: `Cuối tuần tôi thường ôn lại những câu có "${m}".`, cn: `周末我常复习有关“${h}”的句子。`, py: `Zhōumò wǒ cháng fùxí yǒuguān "${py}" de jùzi.`, note: 'Cụm định ngữ “有关……的” đặt trước danh từ 句子.' },
+        { vi: `Bạn có biết "${m}" nói bằng tiếng Trung thế nào không?`, cn: `你知道“${h}”用中文怎么说吗？`, py: `Nǐ zhīdào "${py}" yòng Zhōngwén zěnme shuō ma?`, note: 'Mẫu câu hỏi cực thực tế khi giao tiếp: “……用中文怎么说？”.' },
+        { vi: `Tôi đã ghi "${m}" vào sổ tay để nhớ lâu hơn.`, cn: `我把“${h}”记在笔记本里了。`, py: `Wǒ bǎ "${py}" jì zài bǐjìběn lǐ le.`, note: 'Câu chữ 把 ngắn gọn: “我把 X 记在笔记本里了”.' },
+      ],
+    };
+    const pool = simpleByGroup[group] || simpleByGroup.abstract;
+    const item = pool[slotIdx % pool.length];
+    return {
+      vietnamese_prompt: item.vi,
+      hint_pinyin: item.py,
+      reference_cn: item.cn,
+      reference_pinyin: item.py,
+      grammar_note_vi: item.note,
+    };
+  }
+
+  // HSK 3-4 / 5-6 / 7-9: Rich semantic-coherent workplace, journalism & formal frames
+  const advancedByGroup = {
+    person: [
+      { vi: `Trong cuộc họp sáng nay, chúng tôi đã trao đổi rất kỹ với ${m} về kế hoạch quý tới.`, cn: `今天上午在会议上，我们和${h}深入交流了下个季度的计划。`, py: `Jīntiān shàngwǔ zài huìyì shàng, wǒmen hé ${py} shēnrù jiāoliú le xià gè jìdù de jìhuà.`, note: 'Trật tự chuẩn: Thời gian + Địa điểm + Chủ ngữ + 和 + Đối tượng + Động từ.' },
+      { vi: `Dù lịch trình khá dày, ${m} ấy vẫn luôn phản hồi rất nhanh và chu đáo.`, cn: `虽然日程很满，但是那位${h}依然回复得非常及时周到。`, py: `Suīrán rìchéng hěn mǎn, dànshì nà wèi ${py} yīrán huífù de fēicháng jíshí zhōudào.`, note: 'Kết hợp cặp liên từ “虽然……但是……” với bổ ngữ trạng thái “回复得……”.' },
+      { vi: `Nếu cần tìm hiểu thêm tình hình thực tế, bạn cứ liên hệ trực tiếp với ${m} phụ trách khu vực này.`, cn: `如果想了解实际情况，你可以直接联系负责这一块的${h}。`, py: `Rúguǒ xiǎng liǎojiě shíjì qíngkuàng, nǐ kěyǐ zhíjiē liánxì fùzé zhè yí kuài de ${py}.`, note: 'Cấu trúc điều kiện “如果……，可以……” và định ngữ dài đặt trước 的.' },
+      { vi: `Nhờ hợp tác ăn ý với ${m} lâu năm, tiến độ dự án đợt này trôi chảy hơn hẳn.`, cn: `因为和资深${h}配合得很默契，这次项目的进度顺利多了。`, py: `Yīnwèi hé zīshēn ${py} pèihé de hěn mòqì, zhè cì xiàngmù de jìndù shùnlì duō le.`, note: 'Mẫu “因为……” mở đầu nguyên nhân; “顺利多了” = suôn sẻ hơn hẳn.' },
+    ],
+    place: [
+      { vi: `Trước khi sang khảo sát ${m}, nhóm chúng tôi đã chuẩn bị sẵn danh sách câu hỏi cần trao đổi.`, cn: `去${h}实地考察之前，我们团队已经列好了沟通清单。`, py: `Qù ${py} shídì kǎochá zhīqián, wǒmen tuánduì yǐjīng lièhǎo le gōutōng qīngdān.`, note: 'Cụm mốc thời gian “……之前” đặt ở vế đầu trước hành động đã hoàn tất “已经列好了”.' },
+      { vi: `So với năm ngoái, khu vực quanh ${m} năm nay nhộn nhịp và thuận tiện đi lại hơn nhiều.`, cn: `跟去年比，今年${h}周边不仅更热闹，而且交通也方便多了。`, py: `Gēn qùnián bǐ, jīnnián ${py} zhōubiān bùjǐn gèng rènao, érqiě jiāotōng yě fāngbiàn duō le.`, note: 'Kết hợp câu so sánh “跟……比” với cặp liên từ tăng tiến “不仅……而且……”.' },
+      { vi: `Nếu có dịp đi công tác ngang qua đó, tôi rất muốn ghé thăm ${m} nổi tiếng này.`, cn: `以后出差路过那里的话，我真想顺便去参观一下这座著名的${h}。`, py: `Yǐhòu chūchāi lùguò nàlǐ de huà, wǒ zhēn xiǎng shùnbiàn qù cānguān yíxià zhè zuò zhùmíng de ${py}.`, note: 'Cấu trúc giả thiết khẩu ngữ trang nhã “……的话” = nếu… thì.' },
+      { vi: `Chỉ cần xuất phát sớm hơn 15 phút là chúng ta sẽ tới ${m} trước giờ hẹn.`, cn: `只要提前十五分钟出发，我们就能在约定时间前到达${h}。`, py: `Zhǐyào tíqián shíwǔ fēnzhōng chūfā, wǒmen jiù néng zài yuēdìng shíjiān qián dàodá ${py}.`, note: 'Cặp điều kiện đủ “只要……就……” đi cùng mốc thời gian “在……前”.' },
+    ],
+    food: [
+      { vi: `Mỗi lần tiếp đãi đối tác phương xa, công ty thường mời họ thưởng thức món ${m} đặc trưng của địa phương.`, cn: `每次招待远道而来的合作伙伴，公司都会请他们品尝当地特色${h}。`, py: `Měicì zhāodài yuǎndào\'érlái de hézuò huǒbàn, gōngsī dōu huì qǐng tāmen pǐncháng dāngdì tèsè ${py}.`, note: 'Mẫu “每次……都……” diễn tả thói quen lặp lại đều đặn.' },
+      { vi: `Không chỉ giữ nguyên hương vị truyền thống, ${m} ở đây còn được trình bày rất tinh tế.`, cn: `这里的${h}不仅保留了传统风味，而且摆盘也非常精致。`, py: `Zhèlǐ de ${py} bùjǐn bǎoliú le chuántǒng fēngwèi, érqiě bǎipán yě fēicháng jīngzhì.`, note: 'Cặp liên từ “不仅……而且……” làm nổi bật hai điểm cộng.' },
+      { vi: `Hôm qua đi dạo phố cổ, chúng tôi tình cờ tìm được một quán ${m} cực kỳ đông khách.`, cn: `昨天逛老街的时候，我们偶然发现了一家生意特别红火的${h}店。`, py: `Zuótiān guàng lǎojiē de shíhou, wǒmen ǒurán fāxiàn le yì jiā shēngyi tèbié hónghuo de ${py} diàn.`, note: 'Cụm “……的时候” chỉ bối cảnh thời gian; lượng từ “家” dùng cho cửa quán.' },
+      { vi: `Bạn có nhớ quán ${m} lần trước hai đứa mình ghé ở Hàng Châu không?`, cn: `你还记得上次我们在杭州去过的那家${h}店吗？`, py: `Nǐ hái jìde shàngcì wǒmen zài Hángzhōu qùguò de nà jiā ${py} diàn ma?`, note: 'Trợ từ “过” biểu thị trải nghiệm đã từng đi qua.' },
+    ],
+    body: [
+      { vi: `Dù dự án đang vào giai đoạn nước rút, bạn cũng đừng quên nghỉ ngơi để giữ gìn ${m}.`, cn: `虽然项目正处在冲刺阶段，但是你也别忘了按时休息、照顾好${h}。`, py: `Suīrán xiàngmù zhèng chǔzài chōngcì jiēduàn, dànshì nǐ yě bié wàng le ànshí xiūxi, zhàogù hǎo ${py}.`, note: 'Cặp “虽然……但是……” kèm bổ ngữ kết quả “照顾好”.' },
+      { vi: `Sau ba tháng duy trì thói quen chạy bộ buổi sáng, tôi cảm thấy ${m} khỏe khoắn hơn hẳn.`, cn: `坚持晨跑三个月以后，我明显感觉${h}比以前轻松有活力多了。`, py: `Jiānchí chénpǎo sān gè yuè yǐhòu, wǒ míngxiǎn gǎnjué ${py} bǐ yǐqián qīngsōng yǒu huólì duō le.`, note: 'So sánh “比以前……多了” không dùng kèm phó từ “很”.' },
+      { vi: `Bác sĩ khuyên những người hay ngồi máy tính nên đứng dậy vận động để giảm mỏi cho ${m}.`, cn: `医生建议经常用电脑的人定时起身活动，减轻${h}的负担。`, py: `Yīshēng jiànyì jīngcháng yòng diànnǎo de rén dìngshí qǐshēn huódòng, jiǎnqīng ${py} de fùdān.`, note: 'Cấu trúc “建议 + Đối tượng + Hành động” tự nhiên trong văn viết.' },
+      { vi: `Nếu thấy ${m} khó chịu kéo dài, bạn nên đi kiểm tra sớm cho yên tâm.`, cn: `如果${h}一直觉得不舒服，最好早点去检查一下才放心。`, py: `Rúguǒ ${py} yìzhí juéde bù shūfu, zuìhǎo zǎodiǎn qù jiǎnchá yíxià cái fàngxīn.`, note: 'Mẫu “如果……，最好……才……” đưa lời khuyên chân thành.' },
+    ],
+    goods: [
+      { vi: `Trước khi chốt đơn số lượng lớn, chúng tôi luôn kiểm tra kỹ chất lượng của ${m}.`, cn: `在正式批量下单之前，我们都会仔细检验${h}的质量。`, py: `Zài zhèngshì pīliàng xiàdān zhīqián, wǒmen dōu huì zǐxì jiǎnyàn ${py} de zhìliàng.`, note: 'Cụm “在……之前” đứng đầu câu nêu trình tự làm việc chuẩn.' },
+      { vi: `Vui lòng gửi giúp tôi thông tin mới nhất về ${m} trước chiều thứ Sáu nhé.`, cn: `请在星期五下午之前把最新的${h}资料发给我。`, py: `Qǐng zài xīngqīwǔ xiàwǔ zhīqián bǎ zuìxīn de ${py} zīliào fāgěi wǒ.`, note: 'Câu chữ 把 lịch sự kết hợp mốc thời gian “在……之前”.' },
+      { vi: `So với phiên bản cũ, mẫu ${m} mới cải tiến này bền và tiện sử dụng hơn nhiều.`, cn: `跟旧版比，这款改进后的新${h}既耐用又顺手。`, py: `Gēn jiùbǎn bǐ, zhè kuǎn gǎijìn hòu de xīn ${py} jì nàiyòng yòu shùnshǒu.`, note: 'Kết hợp “跟……比” với cấu trúc song song “既……又……”.' },
+      { vi: `Tôi đã cất gọn toàn bộ ${m} vào tủ hồ sơ để mọi người tiện lấy khi cần.`, cn: `我已经把所有${h}整理进柜子里了，大家需要时随时可取。`, py: `Wǒ yǐjīng bǎ suǒyǒu ${py} zhěnglǐ jìn guìzi lǐ le, dàjiā xūyào shí suíshí kěqǔ.`, note: 'Câu chữ 把 kèm bổ ngữ kết quả “整理进……里了”.' },
+    ],
+    verb: [
+      { vi: `Chỉ cần cả nhóm phối hợp ${m} từ sớm, buổi làm việc ngày mai chắc chắn sẽ rất suôn sẻ.`, cn: `只要大家提前配合${h}好，明天的对接一定会非常顺利。`, py: `Zhǐyào dàjiā tíqián pèihé ${py} hǎo, míngtiān de duìjiē yídìng huì fēicháng shùnlì.`, note: 'Cặp liên từ điều kiện đủ “只要……就/一定……” với bổ ngữ kết quả 好.' },
+      { vi: `Trước khi đưa ra quyết định cuối cùng, chúng ta nên bình tĩnh ${m} lại một lượt nữa.`, cn: `做最终决定之前，我们应该冷静地再${h}一遍。`, py: `Zuò zuìzhōng juédìng zhīqián, wǒmen yīnggāi lěngjìng de zài ${py} yí biàn.`, note: 'Phó từ “再” dùng cho hành động lặp lại chưa xảy ra; “一遍” chỉ một lượt trọn vẹn.' },
+      { vi: `Dù khối lượng việc tuần này khá nhiều, cô ấy vẫn cố gắng ${m} xong đúng hạn.`, cn: `尽管这周任务很重，她还是坚持按时${h}完了。`, py: `Jǐnguǎn zhè zhōu rènwu hěn zhòng, tā háishì jiānchí ànshí ${py} wán le.`, note: 'Cặp nhượng bộ “尽管……还是……” tự nhiên trong giao tiếp công sở.' },
+      { vi: `Nhờ kiên trì ${m} mỗi ngày, năng lực xử lý công việc của cậu ấy tiến bộ thấy rõ.`, cn: `通过每天坚持${h}，他的业务处理能力提高得非常明显。`, py: `Tōngguò měitiān jiānchí ${py}, tā de yèwù chǔlǐ nénglì tígāo de fēicháng míngxiǎn.`, note: 'Giới từ “通过……” nêu phương pháp, kết hợp bổ ngữ mức độ “提高得……”.' },
+    ],
+    adj: [
+      { vi: `Theo bạn thì phương án điều chỉnh lần này đã đủ ${m} để triển khai chưa?`, cn: `你觉得这次调整后的方案已经够${h}了吗？`, py: `Nǐ juéde zhè cì tiáozhěng hòu de fāng'àn yǐjīng gòu ${py} le ma?`, note: 'Cấu trúc “够 + Tính từ + 了吗？” hỏi xem mức độ đã đạt yêu cầu chưa.' },
+      { vi: `Sau khi tối ưu lại quy trình, trải nghiệm của khách hàng trở nên ${m} hơn trước rất nhiều.`, cn: `优化流程以后，客户的使用体验比以前${h}多了。`, py: `Yōuhuà liúchéng yǐhòu, kèhù de shǐyòng tǐyàn bǐ yǐqián ${py} duō le.`, note: 'So sánh hơn “A 比 B + Tính từ + 多了” không kẹp 很 ở giữa.' },
+      { vi: `Không chỉ có chi phí hợp lý, dịch vụ hỗ trợ ở đây cũng khiến mọi người rất ${m}.`, cn: `这里不仅费用合理，而且服务细节也让人非常${h}。`, py: `Zhèlǐ bùjǐn fèiyòng hélǐ, érqiě fúwù xìjié yě ràng rén fēicháng ${py}.`, note: 'Cấu trúc kiêm ngữ “让人 + Tính từ” (khiến người ta cảm thấy…).' },
+      { vi: `Khi xử lý tình huống bất ngờ, giữ được thái độ ${m} là điều quan trọng nhất.`, cn: `遇到突发情况时，保持${h}的态度是最关键的。`, py: `Yùdào tūfā qíngkuàng shí, bǎochí ${py} de tàidù shì zuì guānjiàn de.`, note: 'Mẫu nhấn mạnh “是……的” làm nổi bật yếu tố trọng tâm.' },
+    ],
+    abstract: [
+      { vi: `Theo bạn thì yếu tố "${m}" có tác động lớn đến kế hoạch tháng tới không?`, cn: `你觉得“${h}”对下个月的计划影响大吗？`, py: `Nǐ juéde "${py}" duì xià gè yuè de jìhuà yǐngxiǎng dà ma?`, note: 'Cấu trúc “A 对 B + Vị ngữ” luôn đưa cụm “对 B” lên trước vị ngữ.' },
+      { vi: `Sáng nay trong cuộc họp, quản lý đã nhấn mạnh rất kỹ tầm quan trọng của "${m}".`, cn: `今天上午在会议上，经理重点强调了“${h}”的重要性。`, py: `Jīntiān shàngwǔ zài huìyì shàng, jīnglǐ zhòngdiǎn qiángdiào le "${py}" de zhòngyàoxìng.`, note: 'Trật tự trạng ngữ: Thời gian (今天上午) → Địa điểm (在会议上) → Chủ ngữ → Động từ.' },
+      { vi: `So với năm ngoái, năm nay cả ngành đều chú trọng hơn hẳn tới "${m}".`, cn: `跟去年比，今年整个行业都更重视“${h}”了。`, py: `Gēn qùnián bǐ, jīnnián zhěnggè hángyè dōu gèng zhòngshì "${py}" le.`, note: 'Mẫu so sánh “跟 A 比，B 更……” tự nhiên trong tin tức và công việc.' },
+      { vi: `Dù bận rộn, cô ấy vẫn dành thời gian nghiên cứu sâu hơn về "${m}".`, cn: `虽然平时工作很忙，但是她还是抽出时间深入研究“${h}”。`, py: `Suīrán píngshí gōngzuò hěn máng, dànshì tā háishì chōuchū shíjiān shēnrù yánjiū "${py}".`, note: 'Cặp liên từ nhượng bộ “虽然……但是……还是……” (tuy… nhưng vẫn…).' },
+    ],
+  };
+  const pool = advancedByGroup[group] || advancedByGroup.abstract;
+  const item = pool[slotIdx % pool.length];
+  return {
+    vietnamese_prompt: item.vi,
+    hint_pinyin: item.py,
+    reference_cn: item.cn,
+    reference_pinyin: item.py,
+    grammar_note_vi: item.note,
+  };
+}
+
+function buildHwWordOrderPuzzle(w, m, py, slotIdx, band = 'hsk3-4') {
+  const group = classifyHwWordGroup(w);
+  const h = w.hanzi;
+  const capM = m.charAt(0).toUpperCase() + m.slice(1);
+
+  if (band === 'hsk1-2') {
+    const shortByGroup = {
+      person: [
+        { tokens: ['周末', '我喜欢', '和', h, '一起聊天'], tokens_py: ['zhōumò', 'wǒ xǐhuan', 'hé', py, 'yìqǐ liáotiān'], target_cn: `周末我喜欢和${h}一起聊天。`, target_py: `Zhōumò wǒ xǐhuan hé ${py} yìqǐ liáotiān.`, vi: `Cuối tuần tôi thích trò chuyện cùng ${m}.` },
+        { tokens: ['那位', h, '是我的', '好朋友'], tokens_py: ['nà wèi', py, 'shì wǒ de', 'hǎo péngyou'], target_cn: `那位${h}是我的好朋友。`, target_py: `Nà wèi ${py} shì wǒ de hǎo péngyou.`, vi: `${capM} kia là bạn thân của tôi.` },
+        { tokens: ['昨天', '我在学校', '见到了', '一位', h], tokens_py: ['zuótiān', 'wǒ zài xuéxiào', 'jiàndào le', 'yí wèi', py], target_cn: `昨天我在学校见到了一位${h}。`, target_py: `Zuótiān wǒ zài xuéxiào jiàndào le yí wèi ${py}.`, vi: `Hôm qua tôi gặp một ${m} ở trường.` },
+        { tokens: ['这位', h, '做事', '非常认真'], tokens_py: ['zhè wèi', py, 'zuòshì', 'fēicháng rènzhēn'], target_cn: `这位${h}做事非常认真。`, target_py: `Zhè wèi ${py} zuòshì fēicháng rènzhēn.`, vi: `${capM} này làm việc rất nghiêm túc.` },
+      ],
+      place: [
+        { tokens: ['周末', '我打算', '和朋友', '去', h], tokens_py: ['zhōumò', 'wǒ dǎsuàn', 'hé péngyou', 'qù', py], target_cn: `周末我打算和朋友去${h}。`, target_py: `Zhōumò wǒ dǎsuàn hé péngyou qù ${py}.`, vi: `Cuối tuần tôi định đi ${m} cùng bạn.` },
+        { tokens: ['附近', '那个', h, '非常安静'], tokens_py: ['fùjìn', 'nàge', py, 'fēicháng ānjìng'], target_cn: `附近那个${h}非常安静。`, target_py: `Fùjìn nàge ${py} fēicháng ānjìng.`, vi: `${capM} ở gần đây rất yên tĩnh.` },
+        { tokens: ['我们', '下午', '在', h, '门口见'], tokens_py: ['wǒmen', 'xiàwǔ', 'zài', py, 'ménkǒu jiàn'], target_cn: `我们下午在${h}门口见。`, target_py: `Wǒmen xiàwǔ zài ${py} ménkǒu jiàn.`, vi: `Chiều nay tụi mình gặp trước cổng ${m} nhé.` },
+        { tokens: ['请问', '那个', h, '离这儿', '远吗'], tokens_py: ['qǐngwèn', 'nàge', py, 'lí zhèr', 'yuǎn ma'], target_cn: `请问那个${h}离这儿远吗？`, target_py: `Qǐngwèn nàge ${py} lí zhèr yuǎn ma?`, vi: `Cho hỏi ${m} kia cách đây có xa không?` },
+      ],
+      food: [
+        { tokens: ['这家店的', h, '味道', '很不错'], tokens_py: ['zhè jiā diàn de', py, 'wèidao', 'hěn búcuò'], target_cn: `这家店的${h}味道很不错。`, target_py: `Zhè jiā diàn de ${py} wèidao hěn búcuò.`, vi: `${capM} ở quán này ngon lắm.` },
+        { tokens: ['昨天', '我买了', '新鲜的', h, '回家'], tokens_py: ['zuótiān', 'wǒ mǎi le', 'xīnxiān de', py, 'huíjiā'], target_cn: `昨天我买了新鲜的${h}回家。`, target_py: `Zuótiān wǒ mǎi le xīnxiān de ${py} huíjiā.`, vi: `Hôm qua tôi mua ${m} tươi mang về nhà.` },
+        { tokens: ['你平时', '喜欢', h, '吗'], tokens_py: ['nǐ píngshí', 'xǐhuan', py, 'ma'], target_cn: `你平时喜欢${h}吗？`, target_py: `Nǐ píngshí xǐhuan ${py} ma?`, vi: `Bình thường bạn có thích ${m} không?` },
+        { tokens: ['大家', '点了一份', '热腾腾的', h], tokens_py: ['dàjiā', 'diǎn le yí fèn', 'rèténgténg de', py], target_cn: `大家点了一份热腾腾的${h}。`, target_py: `Dàjiā diǎn le yí fèn rèténgténg de ${py}.`, vi: `Cả nhóm gọi một phần ${m} nóng hổi.` },
+      ],
+      goods: [
+        { tokens: ['新买的', h, '用起来', '很方便'], tokens_py: ['xīn mǎi de', py, 'yòng qǐlái', 'hěn fāngbiàn'], target_cn: `新买的${h}用起来很方便。`, target_py: `Xīn mǎi de ${py} yòng qǐlái hěn fāngbiàn.`, vi: `${capM} mới mua dùng rất tiện.` },
+        { tokens: ['我把', h, '放在', '桌子上了'], tokens_py: ['wǒ bǎ', py, 'fàng zài', 'zhuōzi shàng le'], target_cn: `我把${h}放在桌子上了。`, target_py: `Wǒ bǎ ${py} fàng zài zhuōzi shàng le.`, vi: `Tôi đã để ${m} lên bàn rồi.` },
+        { tokens: ['明天', '我想去', '买一个', '新的', h], tokens_py: ['míngtiān', 'wǒ xiǎng qù', 'mǎi yí gè', 'xīn de', py], target_cn: `明天我想去买一个新的${h}。`, target_py: `Míngtiān wǒ xiǎng qù mǎi yí gè xīn de ${py}.`, vi: `Ngày mai tôi muốn đi mua một cái ${m} mới.` },
+        { tokens: ['请把', h, '收好', '别弄丢了'], tokens_py: ['qǐng bǎ', py, 'shōuhǎo', 'bié nòngdiū le'], target_cn: `请把${h}收好，别弄丢了。`, target_py: `Qǐng bǎ ${py} shōuhǎo, bié nòngdiū le.`, vi: `Nhớ cất gọn ${m} kẻo làm thất lạc nhé.` },
+      ],
+      verb: [
+        { tokens: ['每天', '我都在家', '认真', h], tokens_py: ['měitiān', 'wǒ dōu zài jiā', 'rènzhēn', py], target_cn: `每天我都在家认真${h}。`, target_py: `Měitiān wǒ dōu zài jiā rènzhēn ${py}.`, vi: `Ngày nào tôi cũng chăm chỉ ${m} ở nhà.` },
+        { tokens: ['明天', '我们', '一起', h, '吧'], tokens_py: ['míngtiān', 'wǒmen', 'yìqǐ', py, 'ba'], target_cn: `明天我们一起${h}吧！`, target_py: `Míngtiān wǒmen yìqǐ ${py} ba!`, vi: `Ngày mai tụi mình cùng nhau ${m} nhé!` },
+        { tokens: ['她已经', '顺利', h, '完了'], tokens_py: ['tā yǐjīng', 'shùnlì', py, 'wán le'], target_cn: `她已经顺利${h}完了。`, target_py: `Tā yǐjīng shùnlì ${py} wán le.`, vi: `Cô ấy đã ${m} xong xuôi rồi.` },
+        { tokens: ['请问', '你现在', '有空', h, '吗'], tokens_py: ['qǐngwèn', 'nǐ xiànzài', 'yǒukòng', py, 'ma'], target_cn: `请问你现在有空${h}吗？`, target_py: `Qǐngwèn nǐ xiànzài yǒukòng ${py} ma?`, vi: `Cho hỏi bây giờ bạn có rảnh ${m} không?` },
+      ],
+      adj: [
+        { tokens: ['今天', '大家', '觉得', '非常', h], tokens_py: ['jīntiān', 'dàjiā', 'juéde', 'fēicháng', py], target_cn: `今天大家觉得非常${h}。`, target_py: `Jīntiān dàjiā juéde fēicháng ${py}.`, vi: `Hôm nay mọi người ai cũng thấy rất ${m}.` },
+        { tokens: ['这个', '办法', '越来越', h, '了'], tokens_py: ['zhège', 'bànfǎ', 'yuèláiyuè', py, 'le'], target_cn: `这个办法越来越${h}了。`, target_py: `Zhège bànfǎ yuèláiyuè ${py} le.`, vi: `Cách làm này ngày càng ${m} hơn rồi.` },
+        { tokens: ['这里的', '环境', '既干净又', h], tokens_py: ['zhèlǐ de', 'huánjìng', 'jì gānjìng yòu', py], target_cn: `这里的环境既干净又${h}。`, target_py: `Zhèlǐ de huánjìng jì gānjìng yòu ${py}.`, vi: `Không gian ở đây vừa sạch vừa ${m}.` },
+        { tokens: ['你觉得', '今天', '够', h, '吗'], tokens_py: ['nǐ juéde', 'jīntiān', 'gòu', py, 'ma'], target_cn: `你觉得今天够${h}吗？`, target_py: `Nǐ juéde jīntiān gòu ${py} ma?`, vi: `Bạn thấy hôm nay đã đủ ${m} chưa?` },
+      ],
+      abstract: [
+        { tokens: ['今天', '我们在班里', '学了', h], tokens_py: ['jīntiān', 'wǒmen zài bān lǐ', 'xué le', py], target_cn: `今天我们在班里学了“${h}”。`, target_py: `Jīntiān wǒmen zài bān lǐ xué le "${py}".`, vi: `Hôm nay cả lớp đã học từ "${m}".` },
+        { tokens: ['我把', h, '记在了', '生词本里'], tokens_py: ['wǒ bǎ', py, 'jì zài le', 'shēngcíběn lǐ'], target_cn: `我把“${h}”记在了生词本里。`, target_py: `Wǒ bǎ "${py}" jì zài le shēngcíběn lǐ.`, vi: `Tôi đã ghi "${m}" vào sổ từ vựng.` },
+        { tokens: ['这个词', h, '在生活中', '很常用'], tokens_py: ['zhège cí', py, 'zài shēnghuó zhōng', 'hěn chángyòng'], target_cn: `这个词“${h}”在生活中很常用。`, target_py: `Zhège cí "${py}" zài shēnghuó zhōng hěn chángyòng.`, vi: `Từ "${m}" rất hay dùng trong đời sống.` },
+        { tokens: ['每天', '复习', h, '让我进步很快'], tokens_py: ['měitiān', 'fùxí', py, 'ràng wǒ jìnbù hěn kuài'], target_cn: `每天复习“${h}”让我进步很快。`, target_py: `Měitiān fùxí "${py}" ràng wǒ jìnbù hěn kuài.`, vi: `Ôn từ "${m}" mỗi ngày giúp tôi tiến bộ nhanh lắm.` },
+      ],
+    };
+    const pool = shortByGroup[group] || shortByGroup.abstract;
+    const item = pool[slotIdx % pool.length];
+    return {
+      tokens: item.tokens,
+      tokens_py: item.tokens_py,
+      target_cn: item.target_cn,
+      target_py: item.target_py,
+      meaning_vi: item.vi,
+    };
+  }
+
+  // HSK 3-9 logical multi-clause word order puzzles
+  const complexByGroup = {
+    person: [
+      { tokens: ['昨天上午', '我们在会议室', '认识了一位', '经验丰富的', h], target_cn: `昨天上午我们在会议室认识了一位经验丰富的${h}。`, target_py: `Zuótiān shàngwǔ wǒmen zài huìyìshì rènshi le yí wèi jīngyàn fēngfù de ${py}.`, vi: `Sáng qua trong phòng họp, chúng tôi quen một ${m} giàu kinh nghiệm.` },
+      { tokens: ['虽然日程很紧，', '那位', h, '依然及时', '回复了消息'], target_cn: `虽然日程很紧，那位${h}依然及时回复了消息。`, target_py: `Suīrán rìchéng hěn jǐn, nà wèi ${py} yīrán jíshí huífù le xiāoxi.`, vi: `Dù lịch trình dày đặc, ${m} đó vẫn phản hồi tin nhắn rất kịp thời.` },
+      { tokens: ['如果遇到难题，', '你可以先向', '靠谱的', h, '请教一下'], target_cn: `如果遇到难题，你可以先向靠谱的${h}请教一下。`, target_py: `Rúguǒ yùdào nántí, nǐ kěyǐ xiān xiàng kàopǔ de ${py} qǐngjiào yíxià.`, vi: `Nếu gặp việc khó, bạn cứ hỏi ý kiến ${m} uy tín trước nhé.` },
+      { tokens: ['因为大家和', h, '配合默契，', '项目进展', '非常顺利'], target_cn: `因为大家和${h}配合默契，项目进展非常顺利。`, target_py: `Yīnwèi dàjiā hé ${py} pèihé mòqì, xiàngmù jìnzhǎn fēicháng shùnlì.`, vi: `Nhờ phối hợp ăn ý với ${m}, tiến độ dự án rất suôn sẻ.` },
+    ],
+    place: [
+      { tokens: ['去那个', h, '考察之前，', '我们先整理好了', '沟通清单'], target_cn: `去那个${h}考察之前，我们先整理好了沟通清单。`, target_py: `Qù nàge ${py} kǎochá zhīqián, wǒmen xiān zhěnglǐ hǎo le gōutōng qīngdān.`, vi: `Trước khi qua ${m} khảo sát, tụi mình đã soạn sẵn danh sách cần trao đổi.` },
+      { tokens: ['新开的', h, '不仅环境整洁，', '而且离地铁口', '也很近'], target_cn: `新开的${h}不仅环境整洁，而且离地铁口也很近。`, target_py: `Xīn kāi de ${py} bùjǐn huánjìng zhěngjié, érqiě lí dìtiěkǒu yě hěn jìn.`, vi: `${capM} mới mở không chỉ sạch sẽ mà còn rất gần ga tàu điện.` },
+      { tokens: ['只要提前', '十分钟出门，', '我们就能准时', '到达', h], target_cn: `只要提前十分钟出门，我们就能准时到达${h}。`, target_py: `Zhǐyào tíqián shí fēnzhōng chūmén, wǒmen jiù néng zhǔnshí dàodá ${py}.`, vi: `Chỉ cần ra khỏi nhà sớm 10 phút là tụi mình tới ${m} đúng giờ.` },
+      { tokens: ['上周末', '同事带我参观了', '那座有名的', h], target_cn: `上周末同事带我参观了那座有名的${h}。`, target_py: `Shàng zhōumò tóngshì dài wǒ cānguān le nà zuò yǒumíng de ${py}.`, vi: `Cuối tuần trước đồng nghiệp dẫn tôi ghé thăm ${m} nổi tiếng đó.` },
+    ],
+    goods: [
+      { tokens: ['请在星期五之前', '把最新的', h, '发到我的', '邮箱里'], target_cn: `请在星期五之前把最新的${h}发到我的邮箱里。`, target_py: `Qǐng zài xīngqīwǔ zhīqián bǎ zuìxīn de ${py} fādào wǒ de yóuxiāng lǐ.`, vi: `Vui lòng gửi ${m} mới nhất vào hộp thư của tôi trước thứ Sáu.` },
+      { tokens: ['下单之前，', '我们应该先', '仔细核对', h, '的细节'], target_cn: `下单之前，我们应该先仔细核对${h}的细节。`, target_py: `Xiàdān zhīqián, wǒmen yīnggāi xiān zǐxì héduì ${py} de xìjié.`, vi: `Trước khi chốt đơn, chúng ta nên đối chiếu kỹ chi tiết của ${m}.` },
+      { tokens: ['相比旧款，', '这批新到的', h, '既耐用', '又顺手'], target_cn: `相比旧款，这批新到的${h}既耐用又顺手。`, target_py: `Xiāngbǐ jiùkuǎn, zhè pī xīn dào de ${py} jì nàiyòng yòu shùnshǒu.`, vi: `So với mẫu cũ, ${m} mới về này vừa bền vừa tiện dùng.` },
+      { tokens: ['虽然时间很紧，', '她依然耐心', '检查好了', '每一份', h], target_cn: `虽然时间很紧，她依然耐心检查好了每一份${h}。`, target_py: `Suīrán shíjiān hěn jǐn, tā yīrán nàixīn jiǎnchá hǎo le měi yí fèn ${py}.`, vi: `Dù thời gian gấp gáp, cô ấy vẫn kiên nhẫn kiểm tra kỹ từng ${m}.` },
+    ],
+    verb: [
+      { tokens: ['只要提前', '认真', h, '明天的会议', '就会很顺利'], target_cn: `只要提前认真${h}，明天的会议就会很顺利。`, target_py: `Zhǐyào tíqián rènzhēn ${py}, míngtiān de huìyì jiù huì hěn shùnlì.`, vi: `Chỉ cần nghiêm túc ${m} từ trước, cuộc họp ngày mai sẽ rất suôn sẻ.` },
+      { tokens: ['决定之前，', '我们最好', '再仔细', h, '一遍'], target_cn: `决定之前，我们最好再仔细${h}一遍。`, target_py: `Juédìng zhīqián, wǒmen zuìhǎo zài zǐxì ${py} yí biàn.`, vi: `Trước khi quyết định, chúng ta nên cẩn thận ${m} thêm một lượt nữa.` },
+      { tokens: ['经过半年练习，', '她现在', h, '得比以前', '熟练多了'], target_cn: `经过半年练习，她现在${h}得比以前熟练多了。`, target_py: `Jīngguò bànnián liànxí, tā xiànzài ${py} de bǐ yǐqián shúliàn duō le.`, vi: `Sau nửa năm luyện tập, giờ cô ấy ${m} thuần thục hơn trước nhiều.` },
+      { tokens: ['虽然任务很重，', '团队依然按时', h, '完了全部工作'], target_cn: `虽然任务很重，团队依然按时${h}完了全部工作。`, target_py: `Suīrán rènwu hěn zhòng, tuánduì yīrán ànshí ${py} wán le quánbù gōngzuò.`, vi: `Dù khối lượng việc lớn, cả nhóm vẫn ${m} xong toàn bộ đúng hạn.` },
+    ],
+    adj: [
+      { tokens: ['优化流程之后，', '整体方案', '变得越来越', h, '了'], target_cn: `优化流程之后，整体方案变得越来越${h}了。`, target_py: `Yōuhuà liúchéng zhīhòu, zhěngtǐ fāng'àn biànde yuèláiyuè ${py} le.`, vi: `Sau khi tối ưu quy trình, phương án chung ngày càng ${m} hơn.` },
+      { tokens: ['这次活动', '不仅内容充实，', '而且安排得', '非常', h], target_cn: `这次活动不仅内容充实，而且安排得非常${h}。`, target_py: `Zhè cì huódòng bùjǐn nèiróng chōngshí, érqiě ānpái de fēicháng ${py}.`, vi: `Buổi hoạt động này không chỉ phong phú nội dung mà còn sắp xếp rất ${m}.` },
+      { tokens: ['客户觉得', '新版本的设计', '比以前', h, '多了'], target_cn: `客户觉得新版本的设计比以前${h}多了。`, target_py: `Kèhù juéde xīn bǎnběn de shèjì bǐ yǐqián ${py} duō le.`, vi: `Khách hàng thấy thiết kế bản mới ${m} hơn bản cũ nhiều.` },
+      { tokens: ['面对新挑战，', '保持', h, '的心态', '非常重要'], target_cn: `面对新挑战，保持${h}的心态非常重要。`, target_py: `Miànduì xīn tiǎozhàn, bǎochí ${py} de xīntài fēicháng zhòngyào.`, vi: `Trước thử thách mới, giữ tâm thế ${m} là điều rất quan trọng.` },
+    ],
+    abstract: [
+      { tokens: ['大家在', '会议室里', '重点分享了', '关于', h, '的经验'], target_cn: `大家在会议室里重点分享了关于${h}的经验。`, target_py: `Dàjiā zài huìyìshì lǐ zhòngdiǎn fēnxiǎng le guānyú ${py} de jīngyàn.`, vi: `Mọi người trong phòng họp đã chia sẻ kỹ kinh nghiệm về ${m}.` },
+      { tokens: ['通过了解', '中国文化和', '积累', h, '我的中文', '越来越好了'], target_cn: `通过了解中国文化和积累${h}，我的中文越来越好了！`, target_py: `Tōngguò liǎojiě Zhōngguó wénhuà hé jīlěi ${py}, wǒ de Zhōngwén yuèláiyuè hǎo le!`, vi: `Nhờ tìm hiểu văn hóa Trung Quốc và tích lũy ${m}, tiếng Trung của tôi ngày càng tiến bộ!` },
+      { tokens: ['这个周末', '我打算', '和朋友一起', '认真讨论', h], target_cn: `这个周末我打算和朋友一起认真讨论${h}。`, target_py: `Zhège zhōumò wǒ dǎsuàn hé péngyou yìqǐ rènzhēn tǎolùn ${py}.`, vi: `Cuối tuần này tôi định cùng bạn bè bàn kỹ hơn về ${m}.` },
+      { tokens: ['因为大家', '高度重视', h, '项目的口碑', '越来越好'], target_cn: `因为大家高度重视${h}，项目的口碑越来越好。`, target_py: `Yīnwèi dàjiā gāodù zhòngshì ${py}, xiàngmù de kǒubēi yuèláiyuè hǎo.`, vi: `Vì mọi người đều coi trọng ${m}, uy tín của dự án ngày càng tốt lên.` },
+    ],
+  };
+  const pool = complexByGroup[group] || complexByGroup.abstract;
+  const item = pool[slotIdx % pool.length];
+  return {
+    tokens: item.tokens,
+    tokens_py: [],
+    target_cn: item.target_cn,
+    target_py: item.target_py,
+    meaning_vi: item.vi,
+  };
+}
 
 /**
  * 8 Curated Cultural & Practical Homework Topics
@@ -1289,21 +1674,65 @@ const ALL_CULTURAL_READING_POOL = Object.freeze([
   ...Object.values(ALT_OFFLINE_READINGS),
 ]);
 
+function extractPosDefsViHw(posDefs) {
+  if (!Array.isArray(posDefs)) return '';
+  for (const group of posDefs) {
+    for (const item of group?.items || []) {
+      const vi = shortViHw(item?.vi || '', 40);
+      if (vi) return vi;
+    }
+  }
+  return '';
+}
+
 function normalizeWordInput(w) {
   if (!w) return null;
   if (typeof w === 'string') {
     const clean = w.trim();
-    return clean ? { hanzi: clean, pinyin: '', meaning_vi: '' } : null;
+    if (!clean) return null;
+    const idx = getIndexEntrySync(clean) || getIndexEntrySync(toSimplified(clean));
+    return {
+      hanzi: clean,
+      pinyin: String(idx?.py || '').trim(),
+      meaning_vi: shortViHw(idx?.vi || '', 40),
+      example_cn: '',
+      example_vi: '',
+    };
   }
   const hanzi = String(w.hanzi || w.h || w.w || w.hanzi_key || '').trim();
   if (!hanzi) return null;
+  const rawPy = String(w.pinyin || w.p || w.py || '').trim();
+  const rawVi = shortViHw(w.meaning_vi || w.m || w.vi || '', 40) || extractPosDefsViHw(w.pos_defs);
+  const idx = (!rawPy || !rawVi)
+    ? (getIndexEntrySync(hanzi) || getIndexEntrySync(toSimplified(hanzi)))
+    : null;
+  const finalPy = rawPy || String(idx?.py || '').trim();
+  const finalVi = rawVi || shortViHw(idx?.vi || '', 40);
   return {
     hanzi,
-    pinyin: String(w.pinyin || w.p || w.py || '').trim(),
-    meaning_vi: String(w.meaning_vi || w.m || w.vi || '').trim(),
+    pinyin: finalPy,
+    meaning_vi: finalVi,
     example_cn: String(w.example_cn || w.ex || '').trim(),
     example_vi: String(w.example_vi || '').trim(),
   };
+}
+
+function filterValidQuizWords(wordsList) {
+  const out = [];
+  const seenHanzi = new Set();
+  const seenVi = new Set();
+  for (let i = 0; i < wordsList.length; i += 1) {
+    const item = wordsList[i];
+    if (!item || !item.hanzi || seenHanzi.has(item.hanzi)) continue;
+    const cleanVi = shortViHw(item.meaning_vi, 40);
+    if (!cleanVi || cleanVi.length < 2) continue;
+    const viKey = cleanVi.toLowerCase();
+    if (seenVi.has(viKey)) continue;
+    seenHanzi.add(item.hanzi);
+    seenVi.add(viKey);
+    out.push({ ...item, meaning_vi: cleanVi });
+  }
+  return out;
 }
 
 function resolveTopic(topicId, customTopic) {
@@ -1410,7 +1839,18 @@ function shuffleWordOrderTokens(tokens, seedStr) {
   return rotated;
 }
 
+const hskCandidateCache = new Map();
+
 function getHskCandidateWords(diffInfo) {
+  // Primary source: live HSK 3.0 pool from dict_engine.js
+  const livePool = getHsk3LevelPool(diffInfo.poolKey);
+  const liveLen = Array.isArray(livePool) ? livePool.length : 0;
+  const liveFirstW = liveLen > 0 ? String(livePool[0]?.w || livePool[0]?.hanzi || '') : '';
+  const cacheKey = `${diffInfo.poolKey}|${diffInfo.isBusiness ? 1 : 0}|${liveLen}|${liveFirstW}`;
+  if (hskCandidateCache.has(cacheKey)) {
+    return hskCandidateCache.get(cacheKey);
+  }
+
   const seen = new Set();
   const out = [];
 
@@ -1418,10 +1858,12 @@ function getHskCandidateWords(diffInfo) {
     const norm = normalizeWordInput(raw);
     if (!norm || !norm.hanzi || seen.has(norm.hanzi)) return;
     if (!HANZI_RE.test(norm.hanzi)) return;
-    const idx = (!norm.pinyin || !norm.meaning_vi) ? getIndexEntrySync(norm.hanzi) : null;
-    const py = norm.pinyin || idx?.py || '';
+    const idx = (!norm.pinyin || !norm.meaning_vi)
+      ? (getIndexEntrySync(norm.hanzi) || getIndexEntrySync(toSimplified(norm.hanzi)))
+      : null;
+    const py = norm.pinyin || String(idx?.py || '').trim();
     const vi = shortViHw(norm.meaning_vi || idx?.vi || '', 40);
-    if (!py || !vi || vi === 'từ vựng tiếng Trung') return;
+    if (!py || !vi || vi.length < 2) return;
     seen.add(norm.hanzi);
     out.push({
       hanzi: norm.hanzi,
@@ -1436,10 +1878,8 @@ function getHskCandidateWords(diffInfo) {
     for (const w of BUILTIN_HSK_FALLBACK_BANK.business) pushEntry(w);
   }
 
-  // Primary source: live HSK 3.0 pool from dict_engine.js
-  const livePool = getHsk3LevelPool(diffInfo.poolKey);
-  if (Array.isArray(livePool) && livePool.length > 0) {
-    for (let i = 0; i < livePool.length; i += 1) {
+  if (liveLen > 0) {
+    for (let i = 0; i < liveLen; i += 1) {
       pushEntry(livePool[i]);
     }
   }
@@ -1460,6 +1900,8 @@ function getHskCandidateWords(diffInfo) {
     for (const item of DEFAULT_FALLBACK_WORDS) pushEntry(item);
   }
 
+  if (hskCandidateCache.size > 24) hskCandidateCache.clear();
+  hskCandidateCache.set(cacheKey, out);
   return out;
 }
 
@@ -1471,10 +1913,12 @@ function getTopicCandidateWords(topicObj, diffInfo) {
     const norm = normalizeWordInput(raw);
     if (!norm || !norm.hanzi || seen.has(norm.hanzi)) return;
     if (!HANZI_RE.test(norm.hanzi)) return;
-    const idx = (!norm.pinyin || !norm.meaning_vi) ? getIndexEntrySync(norm.hanzi) : null;
-    const py = norm.pinyin || idx?.py || '';
+    const idx = (!norm.pinyin || !norm.meaning_vi)
+      ? (getIndexEntrySync(norm.hanzi) || getIndexEntrySync(toSimplified(norm.hanzi)))
+      : null;
+    const py = norm.pinyin || String(idx?.py || '').trim();
     const vi = shortViHw(norm.meaning_vi || idx?.vi || '', 40);
-    if (!py || !vi || vi === 'từ vựng tiếng Trung') return;
+    if (!py || !vi || vi.length < 2) return;
     seen.add(norm.hanzi);
     out.push({
       hanzi: norm.hanzi,
@@ -1526,18 +1970,23 @@ function blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng, sourceMode =
   const hskCandidates = getHskCandidateWords(diffInfo);
   const seedCode = formatSeedCode(resolvedSeed);
 
-  // Clean & enrich user notebook words
+  // Clean & hydrate user notebook words strictly via getIndexEntrySync (skip words with empty/invalid vi)
   const cleanNotebook = [];
   const seenNb = new Set();
   for (let i = 0; i < wordList.length; i += 1) {
-    const w = wordList[i];
+    const w = normalizeWordInput(wordList[i]);
     if (!w || !w.hanzi || seenNb.has(w.hanzi)) continue;
+    const idx = (!w.pinyin || !w.meaning_vi)
+      ? (getIndexEntrySync(w.hanzi) || getIndexEntrySync(toSimplified(w.hanzi)))
+      : null;
+    const hydratedPy = w.pinyin || String(idx?.py || '').trim();
+    const hydratedVi = shortViHw(w.meaning_vi || idx?.vi || '', 40);
+    if (!hydratedVi || hydratedVi.length < 2) continue;
     seenNb.add(w.hanzi);
-    const idx = (!w.pinyin || !w.meaning_vi) ? getIndexEntrySync(w.hanzi) : null;
     cleanNotebook.push({
       ...w,
-      pinyin: w.pinyin || idx?.py || '',
-      meaning_vi: shortViHw(w.meaning_vi || idx?.vi || w.pinyin || w.hanzi, 40),
+      pinyin: hydratedPy,
+      meaning_vi: hydratedVi,
       _fromNotebook: true,
     });
   }
@@ -1670,6 +2119,8 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
   const resolvedSeed = normalizeHwSeed(seed);
   const resolvedSourceMode = normalizeSourceMode(sourceMode);
   const diffInfo = resolveDifficultyToHsk(difficulty);
+  const curriculum = getCurriculumForLevel(difficulty || diffInfo.label);
+  const forceShowPinyin = Boolean(curriculum.forceShowPinyin);
   const prng = createMulberry32(hashSeedStr(`hw:${resolvedSourceMode}:${topicObj.id}:${diffInfo.label}:${resolvedSeed}`) || 1337);
 
   const {
@@ -1681,7 +2132,16 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
     sourceMixLabel,
   } = blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng, resolvedSourceMode, topicObj);
 
-  const distractorPool = [...activeWords, ...hskCandidates.slice(0, 48), ...DEFAULT_FALLBACK_WORDS];
+  const validActiveWords = filterValidQuizWords(activeWords);
+  const safePool = validActiveWords.length >= 4
+    ? validActiveWords
+    : filterValidQuizWords([...validActiveWords, ...hskCandidates, ...DEFAULT_FALLBACK_WORDS]);
+
+  const distractorPool = filterValidQuizWords([
+    ...safePool,
+    ...hskCandidates.slice(0, 48),
+    ...DEFAULT_FALLBACK_WORDS,
+  ]);
   const backupDistractors = [
     'thời gian rảnh rỗi',
     'đặt lịch hẹn họp',
@@ -1714,34 +2174,221 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
     return shuffleArrPrng(list, prng);
   };
 
-  // Word ordering for MC quizzes: honor explicit sourceMode (`notebook` & `topic` prioritize anchors first)
+  // Word ordering for MC quizzes: strictly valid hydrated words (0 empty/placeholder/duplicate vi)
+  const validAnchors = filterValidQuizWords(anchorWords);
+  const validHskSup = filterValidQuizWords(hskSupplements);
   const mcWordSource = resolvedSeed === 0 || resolvedSourceMode === 'notebook' || resolvedSourceMode === 'topic'
-    ? (resolvedSeed === 0 ? activeWords : [...shuffleArrPrng(anchorWords, prng), ...shuffleArrPrng(hskSupplements, prng)])
-    : [...shuffleArrPrng(hskSupplements, prng), ...shuffleArrPrng(anchorWords, prng)];
-  const safeMcWords = mcWordSource.length > 0 ? mcWordSource : activeWords;
+    ? (resolvedSeed === 0 ? safePool : [...shuffleArrPrng(validAnchors, prng), ...shuffleArrPrng(validHskSup, prng)])
+    : [...shuffleArrPrng(validHskSup, prng), ...shuffleArrPrng(validAnchors, prng)];
+  const safeMcWords = filterValidQuizWords(mcWordSource.length > 0 ? mcWordSource : safePool);
 
-  // 1. 5 Zero-Spoiler Multiple-Choice Quizzes rotating across 6 types by seed
-  const mcTypeRotation = [
-    ['meaning', 'fill_blank', 'measure_word', 'context_usage', 'vi_to_zh'],
-    ['fill_blank', 'pinyin_tone', 'context_usage', 'meaning', 'measure_word'],
-    ['vi_to_zh', 'meaning', 'measure_word', 'pinyin_tone', 'context_usage'],
-    ['context_usage', 'vi_to_zh', 'fill_blank', 'measure_word', 'meaning'],
-    ['pinyin_tone', 'context_usage', 'vi_to_zh', 'fill_blank', 'measure_word'],
-    ['meaning', 'measure_word', 'pinyin_tone', 'fill_blank', 'vi_to_zh'],
-  ];
-  const activeMcTypes = mcTypeRotation[resolvedSeed % mcTypeRotation.length];
+  // 1. 5 Zero-Spoiler HSK 3.0 Curriculum-Aligned MC Quizzes rotating by seed
+  const levelRotations = curriculum.mc_type_rotations;
+  const activeMcTypes = levelRotations[resolvedSeed % levelRotations.length];
 
   const mcQuizzes = [];
   for (let i = 0; i < 5; i += 1) {
     const qType = activeMcTypes[i];
     const w = safeMcWords[(i + resolvedSeed * 2) % safeMcWords.length];
-    const correctMeaning = shortViHw(w.meaning_vi || w.pinyin || w.hanzi, 38);
+    const correctMeaning = shortViHw(w.meaning_vi, 38);
     const safeMeaningHint = w.hanzi && correctMeaning.includes(w.hanzi)
       ? correctMeaning.split(w.hanzi).join('___')
       : correctMeaning;
     const pyStr = w.pinyin || '';
 
-    if (qType === 'fill_blank') {
+    if (qType === 'simple_radical') {
+      // HSK 1-2: 50 simple easy-to-remember radicals with Pinyin & HSK 1-2 examples
+      const radIdx = (resolvedSeed * 7 + i * 5) % SIMPLE_HSK12_RADICALS.length;
+      const rad = SIMPLE_HSK12_RADICALS[radIdx];
+      const exStr = rad.examples.map((e) => `${e.ch} ${wrapHwPy(e.py, true)}`).join(' · ');
+      const exCharsOnly = rad.examples.map((e) => `${e.ch} (${e.vi})`).join(', ');
+      if ((resolvedSeed + i) % 2 === 0) {
+        const radMeaningDists = [];
+        const seenM = new Set([rad.meaning_vi.toLowerCase()]);
+        for (let k = 1; k < SIMPLE_HSK12_RADICALS.length && radMeaningDists.length < 3; k += 1) {
+          const cand = SIMPLE_HSK12_RADICALS[(radIdx + k * 7) % SIMPLE_HSK12_RADICALS.length];
+          if (!cand || seenM.has(cand.meaning_vi.toLowerCase())) continue;
+          seenM.add(cand.meaning_vi.toLowerCase());
+          radMeaningDists.push(cand.meaning_vi);
+        }
+        mcQuizzes.push({
+          id: `mc_${resolvedSeed}_${i + 1}`,
+          type: 'simple_radical',
+          target_hanzi: rad.radical,
+          question_vi: `Bộ thủ đơn giản “${rad.display}” ${wrapHwPy(rad.pinyin, true)} (Hán Việt: ${rad.han_viet}) biểu thị nhóm nghĩa nào?`,
+          sentence_cn: `Bộ ${rad.display} ${wrapHwPy(rad.pinyin, true)} · Ví dụ HSK 1-2: ${exStr}`,
+          options: pickFourUnique(rad.meaning_vi, radMeaningDists, ['nước, sông hồ, chất lỏng', 'cây cối, vật dụng bằng gỗ', 'miệng, ăn uống, lời nói']),
+          answer: rad.meaning_vi,
+          explanation_vi: `Bộ “${rad.display}” ${wrapHwPy(rad.pinyin, true)} (${rad.han_viet}) nghĩa là “${rad.meaning_vi}”. Mẹo nhớ: ${rad.mnemonic_vi} Ví dụ: ${exCharsOnly}.`,
+          pinyinRequired: false,
+          force_show_pinyin: true,
+        });
+      } else {
+        const ansOpt = `${rad.display} ${wrapHwPy(rad.pinyin, true)}`;
+        const radFormDists = [];
+        const seenR = new Set([rad.radical]);
+        for (let k = 1; k < SIMPLE_HSK12_RADICALS.length && radFormDists.length < 3; k += 1) {
+          const cand = SIMPLE_HSK12_RADICALS[(radIdx + k * 11) % SIMPLE_HSK12_RADICALS.length];
+          if (!cand || seenR.has(cand.radical)) continue;
+          seenR.add(cand.radical);
+          radFormDists.push(`${cand.display} ${wrapHwPy(cand.pinyin, true)}`);
+        }
+        mcQuizzes.push({
+          id: `mc_${resolvedSeed}_${i + 1}`,
+          type: 'simple_radical',
+          target_hanzi: rad.radical,
+          question_vi: `Bộ thủ cơ bản nào dưới đây mang nghĩa “${rad.meaning_vi}”?`,
+          sentence_cn: `Mẹo nhớ: ${rad.mnemonic_vi}`,
+          options: pickFourUnique(ansOpt, radFormDists, ['水 / 氵 {{py:(shuǐ)}}', '木 {{py:(mù)}}', '口 {{py:(kǒu)}}']),
+          answer: ansOpt,
+          explanation_vi: `Đáp án là bộ “${rad.display}” ${wrapHwPy(rad.pinyin, true)} (${rad.han_viet}) — xuất hiện trong các chữ HSK 1-2: ${exCharsOnly}.`,
+          pinyinRequired: false,
+          force_show_pinyin: true,
+        });
+      }
+    } else if (qType === 'ba_bei_complement') {
+      const item = HW_BA_BEI_COMPLEMENT_BANK[(resolvedSeed * 5 + i) % HW_BA_BEI_COMPLEMENT_BANK.length];
+      const ansOpt = item.ans;
+      const distOpts = item.dists.map(([dW]) => dW);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'ba_bei_complement',
+        target_hanzi: item.ans,
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['把', '被', '完', '好']),
+        answer: ansOpt,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'conjunction_pair') {
+      const item = HW_CONJUNCTION_PAIR_BANK[(resolvedSeed * 5 + i) % HW_CONJUNCTION_PAIR_BANK.length];
+      const ansOpt = item.ans;
+      const distOpts = item.dists.map(([dW]) => dW);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'conjunction_pair',
+        target_hanzi: item.ans,
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['虽然……但是……', '不但……而且……', '因为……所以……', '只要……就……']),
+        answer: ansOpt,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'near_synonym') {
+      const item = HW_NEAR_SYNONYM_BANK[(resolvedSeed * 5 + i) % HW_NEAR_SYNONYM_BANK.length];
+      const ansOpt = item.ans;
+      const distOpts = item.dists.map(([dW]) => dW);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'near_synonym',
+        target_hanzi: item.ans,
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['适应', '适合', '改善', '坚持']),
+        answer: ansOpt,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'idiom_context') {
+      const item = HW_IDIOM_CONTEXT_BANK[(resolvedSeed * 5 + i) % HW_IDIOM_CONTEXT_BANK.length];
+      const ansOpt = item.ans;
+      const distOpts = item.dists.map(([dW]) => dW);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'idiom_context',
+        target_hanzi: item.ans,
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['精益求精', '循序渐进', '一举两得', '实事求是']),
+        answer: ansOpt,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'bingju_correction') {
+      const item = HW_BINGJU_BANK[(resolvedSeed * 5 + i) % HW_BINGJU_BANK.length];
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'bingju_correction',
+        target_hanzi: '病句',
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(item.ans, item.dists, item.dists),
+        answer: item.ans,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'cloze_passage') {
+      const item = HW_CLOZE_PASSAGE_BANK[(resolvedSeed * 5 + i) % HW_CLOZE_PASSAGE_BANK.length];
+      const ansOpt = item.ans;
+      const distOpts = item.dists.map(([dW]) => dW);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'cloze_passage',
+        target_hanzi: item.ans,
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['保持', '成本', '改善', '判断']),
+        answer: ansOpt,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'shumianyu') {
+      const item = HW_SHUMIANYU_BANK[(resolvedSeed * 5 + i) % HW_SHUMIANYU_BANK.length];
+      const ansOpt = item.ans;
+      const distOpts = item.dists.map(([dW]) => dW);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'shumianyu',
+        target_hanzi: item.ans,
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['鉴于', '亟待', '予以', '乃至']),
+        answer: ansOpt,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'nuance_rhetoric') {
+      const item = HW_NUANCE_RHETORIC_BANK[(resolvedSeed * 5 + i) % HW_NUANCE_RHETORIC_BANK.length];
+      const ansOpt = item.ans;
+      const distOpts = item.dists.map(([dW]) => dW);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'nuance_rhetoric',
+        target_hanzi: item.ans,
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(ansOpt, distOpts, distOpts),
+        answer: ansOpt,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'idiom_allusion') {
+      const item = HW_IDIOM_ALLUSION_BANK[(resolvedSeed * 5 + i) % HW_IDIOM_ALLUSION_BANK.length];
+      const ansOpt = item.ans;
+      const distOpts = item.dists.map(([dW]) => dW);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'idiom_allusion',
+        target_hanzi: item.ans,
+        question_vi: item.q,
+        sentence_cn: item.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['未雨绸缪', '画龙点睛', '厚积薄发', '相得益彰']),
+        answer: ansOpt,
+        explanation_vi: item.exp,
+        pinyinRequired: false,
+        force_show_pinyin: false,
+      });
+    } else if (qType === 'fill_blank') {
       const fbDists = [];
       const seenH = new Set([w.hanzi]);
       const startD = (resolvedSeed * 5 + i * 3) % distractorPool.length;
@@ -1751,7 +2398,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
         seenH.add(cand.hanzi);
         fbDists.push(cand.hanzi);
       }
-      const frame = HW_FILL_BLANK_FRAMES[(resolvedSeed * 3 + i) % HW_FILL_BLANK_FRAMES.length](w, safeMeaningHint);
+      const frame = buildHwFillBlankPrompt(w, safeMeaningHint, pyStr, resolvedSeed * 3 + i, forceShowPinyin);
       const useEx = w.example_cn && w.example_cn.includes(w.hanzi) && resolvedSeed === 0;
       const sentence = useEx ? w.example_cn.split(w.hanzi).join('______') : frame.cn;
       mcQuizzes.push({
@@ -1760,10 +2407,12 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
         target_hanzi: w.hanzi,
         question_vi: `Chọn từ tiếng Trung thích hợp điền vào chỗ trống (${useEx ? `nghĩa: "${safeMeaningHint}"` : frame.vi}):`,
         sentence_cn: sentence,
+        ...(forceShowPinyin && frame.py ? { sentence_py: frame.py } : {}),
         options: pickFourUnique(w.hanzi, fbDists, ['学习', '工作', '朋友', '文化']),
         answer: w.hanzi,
         explanation_vi: `Từ cần điền là “${w.hanzi}”${pyStr ? ` ${wrapHwPy(pyStr, true)}` : ''} — nghĩa là "${correctMeaning}".`,
         pinyinRequired: false,
+        force_show_pinyin: forceShowPinyin,
       });
     } else if (qType === 'measure_word') {
       const mwItem = HW_MEASURE_WORD_BANK[(resolvedSeed * 5 + i) % HW_MEASURE_WORD_BANK.length];
@@ -1779,6 +2428,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
         answer: ansOpt,
         explanation_vi: mwItem.exp,
         pinyinRequired: false,
+        force_show_pinyin: forceShowPinyin,
       });
     } else if (qType === 'context_usage') {
       const ctxItem = HW_CONTEXT_USAGE_BANK[(resolvedSeed * 5 + i) % HW_CONTEXT_USAGE_BANK.length];
@@ -1794,6 +2444,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
         answer: ansOpt,
         explanation_vi: ctxItem.exp,
         pinyinRequired: false,
+        force_show_pinyin: forceShowPinyin,
       });
     } else if (qType === 'pinyin_tone' && pyStr) {
       const toneDists = generateToneDistractors(pyStr);
@@ -1807,6 +2458,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
         answer: pyStr,
         explanation_vi: `Phiên âm chuẩn của “${w.hanzi}” là ${wrapHwPy(pyStr)} (${correctMeaning}).`,
         pinyinRequired: true,
+        force_show_pinyin: true,
       });
     } else if (qType === 'vi_to_zh') {
       const hDists = [];
@@ -1828,6 +2480,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
         answer: w.hanzi,
         explanation_vi: `Nghĩa “${correctMeaning}” tương ứng với chữ Hán “${w.hanzi}”${pyStr ? ` ${wrapHwPy(pyStr, true)}` : ''}.`,
         pinyinRequired: false,
+        force_show_pinyin: forceShowPinyin,
       });
     } else {
       // Meaning quiz (0-spoiler, no synthetic suffix, Pinyin wrapped in {{py:...}})
@@ -1837,71 +2490,72 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
       for (let k = 0; k < distractorPool.length && mDists.length < 3; k += 1) {
         const cand = distractorPool[(startD + k * 3) % distractorPool.length];
         const cm = shortViHw(cand?.meaning_vi || '', 38);
-        if (!cm || cm === 'từ vựng tiếng Trung' || seenM.has(cm.toLowerCase())) continue;
+        if (!cm || cm.length < 2 || seenM.has(cm.toLowerCase())) continue;
         if (cm.toLowerCase().includes(correctMeaning.toLowerCase()) || correctMeaning.toLowerCase().includes(cm.toLowerCase())) continue;
         seenM.add(cm.toLowerCase());
         mDists.push(cm);
       }
-      const sentFrame = HW_MEANING_SENTENCE_FRAMES[(resolvedSeed * 3 + i) % HW_MEANING_SENTENCE_FRAMES.length];
+      const sentFrameList = forceShowPinyin ? HW_MEANING_SENTENCE_FRAMES_BASIC : HW_MEANING_SENTENCE_FRAMES;
+      const sentFrame = sentFrameList[(resolvedSeed * 3 + i) % sentFrameList.length];
       mcQuizzes.push({
         id: `mc_${resolvedSeed}_${i + 1}`,
         type: 'meaning',
         target_hanzi: w.hanzi,
         question_vi: `Từ “${w.hanzi}”${pyStr ? ` ${wrapHwPy(pyStr, true)}` : ''} có nghĩa tiếng Việt sát nhất là gì?`,
-        sentence_cn: (w.example_cn && resolvedSeed === 0) ? w.example_cn : sentFrame(w),
+        sentence_cn: (w.example_cn && resolvedSeed === 0 && !forceShowPinyin) ? w.example_cn : sentFrame(w, pyStr),
         options: pickFourUnique(correctMeaning, mDists, backupDistractors),
         answer: correctMeaning,
         explanation_vi: `“${w.hanzi}”${pyStr ? ` ${wrapHwPy(pyStr, true)}` : ''} có nghĩa là: ${correctMeaning}.`,
         pinyinRequired: false,
+        force_show_pinyin: forceShowPinyin,
       });
     }
   }
 
-  // 2. 4 Vietnamese -> Chinese Essay Translation Tasks (rotating across 16 disjoint frames!)
+  // 2. 4 Vietnamese -> Chinese Essay Translation Tasks (semantic-coherent & HSK-level-aligned!)
   const transWordPicks = [];
   const usedTransW = new Set();
   const pushTransWord = (wObj) => {
     if (!wObj || !wObj.hanzi || usedTransW.has(wObj.hanzi)) return;
+    const m = shortViHw(wObj.meaning_vi, 36);
+    if (!m || m.length < 2) return;
     usedTransW.add(wObj.hanzi);
-    transWordPicks.push(wObj);
+    transWordPicks.push({ ...wObj, meaning_vi: m });
   };
   if (resolvedSeed === 0) {
-    for (let i = 0; i < activeWords.length && transWordPicks.length < 4; i += 1) pushTransWord(activeWords[i]);
+    for (let i = 0; i < safePool.length && transWordPicks.length < 4; i += 1) pushTransWord(safePool[i]);
   } else if (resolvedSourceMode === 'notebook' || resolvedSourceMode === 'topic') {
-    const rotAnchors = shuffleArrPrng(anchorWords, prng);
+    const rotAnchors = shuffleArrPrng(validAnchors, prng);
     for (const a of rotAnchors) {
       if (transWordPicks.length >= 4) break;
       pushTransWord(a);
     }
-    const rotHsk = shuffleArrPrng(hskSupplements, prng);
+    const rotHsk = shuffleArrPrng(validHskSup, prng);
     for (const h of rotHsk) {
       if (transWordPicks.length >= 4) break;
       pushTransWord(h);
     }
   } else {
-    // Include anchor notebook words first (max 2) + fresh HSK words so consecutive seeds mix anchor + fresh vocab
-    const rotAnchors = shuffleArrPrng(anchorWords, prng).slice(0, Math.min(2, anchorWords.length));
+    const rotAnchors = shuffleArrPrng(validAnchors, prng).slice(0, Math.min(2, validAnchors.length));
     for (const a of rotAnchors) pushTransWord(a);
-    const rotHsk = shuffleArrPrng(hskSupplements, prng);
+    const rotHsk = shuffleArrPrng(validHskSup, prng);
     for (const h of rotHsk) {
       if (transWordPicks.length >= 4) break;
       pushTransWord(h);
     }
-    for (const a of activeWords) {
+    for (const a of safePool) {
       if (transWordPicks.length >= 4) break;
       pushTransWord(a);
     }
   }
   while (transWordPicks.length < 4) {
-    transWordPicks.push(activeWords[transWordPicks.length % activeWords.length]);
+    transWordPicks.push(safePool[transWordPicks.length % safePool.length]);
   }
 
-  const frameStart = (resolvedSeed * 4) % VI_TO_ZH_FRAMES.length;
   const viToZhTasks = transWordPicks.slice(0, 4).map((wObj, idx) => {
-    const frameIdx = (frameStart + idx) % VI_TO_ZH_FRAMES.length;
-    const m = shortViHw(wObj.meaning_vi || wObj.hanzi, 36);
+    const m = shortViHw(wObj.meaning_vi, 36);
     const py = wObj.pinyin || wObj.hanzi;
-    const built = VI_TO_ZH_FRAMES[frameIdx](wObj, m, py);
+    const built = buildHwViToZhTask(wObj, m, py, resolvedSeed * 3 + idx, curriculum.band);
     return {
       id: `tr_${resolvedSeed}_${idx + 1}`,
       vietnamese_prompt: built.vietnamese_prompt,
@@ -1910,6 +2564,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
       reference_cn: built.reference_cn,
       reference_pinyin: built.reference_pinyin,
       grammar_note_vi: built.grammar_note_vi,
+      force_show_pinyin: forceShowPinyin,
     };
   });
 
@@ -1940,7 +2595,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
     options: resolvedSeed === 0 ? q.options.slice() : shuffleArrPrng(q.options || [], prng),
   }));
 
-  const userHitsInPassage = activeWords
+  const userHitsInPassage = safePool
     .map((w) => w.hanzi)
     .filter((h) => baseReading.passage_cn.includes(h));
   const highlightedWords = Array.from(new Set([...userHitsInPassage, ...(baseReading.highlighted_words || [])]));
@@ -1951,20 +2606,18 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
     mc_questions: rotatedReadingMcs,
   };
 
-  // 4. Ready-to-play Sentence Ordering Puzzles (rotating across 8 disjoint frames!)
-  const wopStart = (resolvedSeed * 4) % WORD_ORDER_FRAMES.length;
+  // 4. Ready-to-play Sentence Ordering Puzzles (semantic-coherent & HSK-level-aligned!)
   const wopWords = resolvedSeed === 0
     ? transWordPicks.slice(0, 4)
-    : [...shuffleArrPrng(hskSupplements, prng).slice(0, 3), ...anchorWords.slice(0, 1)];
+    : [...shuffleArrPrng(validHskSup, prng).slice(0, 3), ...validAnchors.slice(0, 1)];
   while (wopWords.length < 4) {
-    wopWords.push(activeWords[wopWords.length % activeWords.length]);
+    wopWords.push(safePool[wopWords.length % safePool.length]);
   }
 
   const wordOrderPuzzles = wopWords.slice(0, 4).map((wObj, idx) => {
-    const tplFn = WORD_ORDER_FRAMES[(wopStart + idx) % WORD_ORDER_FRAMES.length];
-    const m = shortViHw(wObj.meaning_vi || wObj.hanzi, 36);
+    const m = shortViHw(wObj.meaning_vi, 36);
     const py = wObj.pinyin || wObj.hanzi;
-    const tpl = tplFn(wObj, m, py);
+    const tpl = buildHwWordOrderPuzzle(wObj, m, py, resolvedSeed * 3 + idx, curriculum.band);
     const tokensAnswer = tpl.tokens.slice();
     return {
       id: `hw_wop_${resolvedSeed}_${idx + 1}`,
@@ -1973,12 +2626,29 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
       target_py: tpl.target_py,
       meaning_vi: tpl.meaning_vi,
       tokens_answer: tokensAnswer,
+      ...(forceShowPinyin && tpl.tokens_py?.length ? { tokens_py: tpl.tokens_py } : {}),
       tokens_shuffled: shuffleWordOrderTokens(
         tokensAnswer,
         `hw_wop:${topicObj.id}:${resolvedSeed}:${idx}:${wObj.hanzi}`,
       ),
+      force_show_pinyin: forceShowPinyin,
     };
   });
+
+  const curriculumMeta = {
+    level_key: curriculum.level_key,
+    band: curriculum.band,
+    label: curriculum.label,
+    cefr_approx: curriculum.cefr_approx,
+    vocab_target: curriculum.vocab_target,
+    stage_name_vi: curriculum.stage_name_vi,
+    forceShowPinyin,
+    force_show_pinyin: forceShowPinyin,
+    word_order_token_range: curriculum.word_order_token_range,
+    translation_style: curriculum.translation_style,
+    recommended_exercise_types: curriculum.recommended_exercise_types,
+    study_tips_vi: curriculum.study_tips_vi,
+  };
 
   return {
     id: `hw_offline_${resolvedSeed}_${Date.now()}`,
@@ -1990,8 +2660,10 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, so
     seed_code: seedCode,
     hsk_level_used: diffInfo.label,
     source_mix_label: sourceMixLabel,
+    force_show_pinyin: forceShowPinyin,
+    curriculum_meta: curriculumMeta,
     created_at: new Date().toISOString(),
-    target_words: activeWords.slice(0, 12).map((w) => ({
+    target_words: safePool.slice(0, 12).map((w) => ({
       hanzi: w.hanzi,
       pinyin: w.pinyin,
       meaning_vi: w.meaning_vi,

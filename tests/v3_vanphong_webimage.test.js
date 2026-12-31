@@ -401,7 +401,7 @@ test('v3.19 writing_board supports Traditional Hanzi extraction and onLoadCharDa
 
   try {
     const board = new WritingBoardController(containerEl, statusEl, null, { scriptMode: 'traditional' });
-    board.mountChar('縫', { showOutline: true, startQuiz: true, scriptMode: 'traditional' });
+    board.mountChar('縫', { showOutline: true, startQuiz: true, scriptMode: 'traditional', practiceMode: 'guided' });
     assert.equal(typeof capturedOnError, 'function', 'Must wire onLoadCharDataError callback');
 
     // Simulate missing stroke JSON on CDN for rare Traditional char

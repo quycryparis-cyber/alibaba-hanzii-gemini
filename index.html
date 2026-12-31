@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="vi" data-theme="dark">
+<html lang="vi" data-theme="dark" data-bg-theme="tet2027">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -9,9 +9,10 @@
   <title>HanCidian 汉典 — Từ điển Trung–Việt 72.000 từ · 600 Đề HSK 3.0 · 1.600 Chủ đề</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="stylesheet" href="./src/styles.css?v=5.1.0" />
-  <link rel="stylesheet" href="./src/styles_v3.css?v=5.1.0" />
-  <link rel="stylesheet" href="./src/styles_v4_hancidian.css?v=5.1.0" />
+  <link rel="stylesheet" href="./src/styles.css?v=6.0.0" />
+  <link rel="stylesheet" href="./src/styles_v3.css?v=6.0.0" />
+  <link rel="stylesheet" href="./src/styles_v4_hancidian.css?v=6.0.0" />
+  <link rel="stylesheet" href="./src/styles_v6_tet2027.css?v=6.0.0" />
   <script defer src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
 </head>
 <body>
@@ -45,6 +46,8 @@
           <span id="liveTrafficText">1 đang học · 1/300 lượt</span>
         </span>
         <span id="pillNotebookCount" class="pill pill-indigo">0 từ đã lưu</span>
+        <button id="btnThemeQuickToggle" class="icon-circle-btn theme-quick-btn" type="button" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển chế độ Sáng / Tối">🌙</button>
+        <button id="btnBgThemeToggle" class="btn btn-surface-sm bg-theme-btn active" type="button" title="Bật/Tắt nền Tết Đinh Mùi 2027" aria-pressed="true">🏮 Tết 2027</button>
         <button id="btnInstallPwa" class="btn btn-surface-sm pwa-install-btn" type="button" title="Cài đặt ứng dụng HanCidian (PWA) về điện thoại / máy tính để mở như app thật">📲 <span class="pwa-install-label">Tải App</span></button>
         <button id="btnTopSync" class="btn btn-surface-sm" type="button" title="Đồng bộ 2 chiều Google Sheet &amp; Gemini Doc">Đồng bộ</button>
         <button id="btnOpenSettings" class="icon-circle-btn" type="button" aria-label="Cài đặt" title="Cài đặt &amp; Giao diện">
@@ -148,9 +151,9 @@
         <!-- HanCidian Feature Highlight Promo Banner -->
         <div class="hz-feature-banner">
           <div class="hz-fb-copy">
-            <div class="hz-fb-kicker">✨ HanCidian 汉典 v5.0.0 • 0ms KHÔNG CHỜ ĐỢI</div>
-            <h2 class="hz-fb-title">72.000 từ · 600 Đề HSK 3.0 (Nghe · Đọc · Viết) · 1.600 Chủ đề · 720.000 bài tập 0-AI</h2>
-            <p class="hz-fb-sub">Mỗi từ bung sẵn 4+ câu ví dụ &amp; thẻ Ngữ pháp tại chỗ, 600 đề thi thử HSK 3.0 đủ Nghe–Đọc–Viết tự chấm điểm, Sổ tay 3 chế độ xem &amp; ẩn Pinyin/Tiếng Việt 1 chạm!</p>
+            <div class="hz-fb-kicker">✨ HanCidian 汉典 v6.0.0 • TẾT ĐINH MÙI 2027 • 0ms KHÔNG CHỜ ĐỢI</div>
+            <h2 class="hz-fb-title">72.000 từ · Giọng AI Nam–Nữ · Dịch tự động 2 chiều · Viết tự do chấm độ lệch · 600 Đề HSK 3.0</h2>
+            <p class="hz-fb-sub">Mỗi từ bung sẵn 4+ câu ví dụ &amp; Ngữ pháp, dịch tự động Trung ⇄ Việt + Văn Phong Tự Nhiên, viết tự do chấm độ lệch nét, lộ trình bài tập HSK 1–9 chuẩn &amp; nền Tết 2027 dịu mắt!</p>
           </div>
           <div class="hz-fb-actions">
             <button id="btnBannerHsk600" class="btn btn-coral-sm" type="button">🏆 600 Đề HSK 3.0</button>
@@ -441,13 +444,23 @@
               <span id="detailHanziInfo" class="pill pill-indigo">—</span>
             </div>
             <div id="detailHanziCharPills" class="char-pills"></div>
+            <div class="wb-mode-bar" role="group" aria-label="Chế độ tập viết Hán tự">
+              <div class="wb-mode-actions">
+                <button id="btnDetailHwModeFreehand" class="btn btn-coral-sm active" type="button" aria-pressed="true">✍️ Viết tự do (Chấm độ lệch)</button>
+                <button id="btnDetailHwModeGuided" class="btn btn-surface-sm" type="button" aria-pressed="false">📐 Luyện đúng thứ tự nét</button>
+              </div>
+            </div>
             <div class="writing-stage">
               <div id="detailHanziBoard" class="hanzi-board"></div>
-              <div id="detailHanziStatus" class="writing-status">Chạm vào khung chữ để tập viết từng nét theo đúng thứ tự.</div>
+              <div id="detailHanziStatus" class="writing-status">Viết tự do trong ô vuông rồi bấm "Chấm điểm chữ viết" để xem độ khớp nét.</div>
+              <div id="detailHwScoreCard" class="wb-score-card hidden" aria-live="polite"></div>
             </div>
             <div class="btn-row center-row">
+              <button id="btnDetailHwEvaluate" class="btn btn-coral" type="button">✅ Chấm điểm chữ viết</button>
+              <button id="btnDetailHwUndo" class="btn btn-surface" type="button">↶ Xóa nét vừa vẽ</button>
+              <button id="btnDetailHwClear" class="btn btn-surface" type="button">↺ Viết lại</button>
               <button id="btnDetailHwAnimate" class="btn btn-surface" type="button">Xem nét mẫu</button>
-              <button id="btnDetailHwQuiz" class="btn btn-coral" type="button">Tập viết</button>
+              <button id="btnDetailHwQuiz" class="btn btn-coral hidden" type="button">Tập viết</button>
               <button id="btnDetailHwOutline" class="btn btn-surface" type="button">Ẩn/Hiện bóng chữ</button>
               <button id="btnDetailHwSpeak" class="btn btn-surface" type="button">Nghe đọc</button>
             </div>
@@ -495,6 +508,21 @@
           </div>
 
           <textarea id="transInput" rows="4" placeholder="Nhập câu tiếng Việt hoặc tiếng Trung cần dịch... (VD: Tôi muốn tìm nhà cung cấp uy tín và xem hàng mẫu)"></textarea>
+          <div class="auto-tr-bar">
+            <div class="auto-tr-bar-left">
+              <label class="auto-tr-toggle-label" for="chkTransNaturalStyle">
+                <input id="chkTransNaturalStyle" type="checkbox" checked />
+                <span>✨ Tự tinh chỉnh Văn Phong Tự Nhiên (Việt ⇄ Trung)</span>
+              </label>
+            </div>
+            <div class="auto-tr-bar-right">
+              <label class="muted-sm" for="transChineseStyle" style="margin:0;">Sắc thái:</label>
+              <select id="transChineseStyle" aria-label="Sắc thái tiếng Trung">
+                <option value="natural" selected>Khẩu ngữ tự nhiên</option>
+                <option value="formal">Trang trọng / Công sở</option>
+              </select>
+            </div>
+          </div>
           <div class="btn-row">
             <button id="btnRunTranslate" class="btn btn-indigo" type="button">Dịch ngay ✨</button>
             <button id="btnTransVoice" class="btn btn-surface" type="button">🎤 Nói tiếng Trung</button>
@@ -503,7 +531,7 @@
 
           <div id="transResultCard" class="trans-result hidden">
             <div class="trans-result-head">
-              <span class="pill pill-indigo">Bản dịch</span>
+              <span id="transSourceBadge" class="auto-tr-badge">Dịch tự động + Văn Phong Tự Nhiên</span>
               <div class="btn-row-tight">
                 <button id="btnTransSpeak" class="btn btn-surface-sm" type="button">🔊 Nghe</button>
                 <button id="btnTransCopy" class="btn btn-surface-sm" type="button">Copy</button>
@@ -513,6 +541,7 @@
             <div id="transOutputPinyin" class="trans-pinyin vp-pinyin"></div>
             <div id="transOutputLiteral" class="trans-literal vp-vi"></div>
             <div id="transOutputNote" class="trans-note"></div>
+            <div id="transDiffBox" class="auto-tr-diff hidden"></div>
             <div id="transVanPhongMount"></div>
 
             <div class="trans-chips-block">
@@ -587,6 +616,7 @@
           <div class="hc-seed-meta-bar">
             <span id="hwDynamicMeta" class="hc-ex-badge hc-ex-badge-gold">Đề #0000 · HSK 3-4</span>
           </div>
+          <div id="hwCurriculumBanner" class="hsk-roadmap-banner"></div>
 
           <!-- Quick Horizontal 7 Pre-Built Cultural Topics Shelf (0ms Instant Switch) -->
           <div class="hw-shelf-wrap">
@@ -1123,6 +1153,28 @@
                 </select>
               </div>
             </div>
+            <div class="grid-3" style="margin-top:10px;">
+              <div>
+                <label class="field-label" for="cfgBgTheme">Hình nền giao diện</label>
+                <select id="cfgBgTheme">
+                  <option value="tet2027" selected>Tết Đinh Mùi 2027 dịu mắt (Mặc định)</option>
+                  <option value="minimal">Nền tối giản không họa tiết</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="cfgBgBrightnessRange">Độ sáng hình nền (<span id="cfgBgBrightnessVal" class="bg-brightness-value">92%</span>)</label>
+                <div class="bg-brightness-row">
+                  <input id="cfgBgBrightnessRange" type="range" min="60" max="110" step="2" value="92" />
+                </div>
+              </div>
+              <div>
+                <label class="field-label" for="cfgVoiceGender">Giọng đọc AI mặc định</label>
+                <select id="cfgVoiceGender">
+                  <option value="female" selected>👩 Giọng Nữ AI (Xiaoxiao — Mặc định)</option>
+                  <option value="male">👨 Giọng Nam AI (Yunxi)</option>
+                </select>
+              </div>
+            </div>
             <div style="margin-top:10px;">
               <label class="field-label" for="cfgUserAccountInput">Tên tài khoản / Email định danh (tạo tab Google Sheet riêng)</label>
               <input id="cfgUserAccountInput" type="text" placeholder="VD: tenban@gmail.com hoặc tên viết liền (không dấu)" />
@@ -1255,14 +1307,24 @@
           <button id="btnHwModalLoad" class="btn btn-indigo" type="button">Nạp chữ</button>
           <button id="btnHwModalLookup" class="btn btn-coral" type="button">Tra từ điển</button>
         </div>
+        <div class="wb-mode-bar" role="group" aria-label="Chế độ viết chữ Hán">
+          <div class="wb-mode-actions">
+            <button id="btnHwModeFreehand" class="btn btn-coral-sm active" type="button" aria-pressed="true">✍️ Viết tự do (Chấm độ lệch)</button>
+            <button id="btnHwModeGuided" class="btn btn-surface-sm" type="button" aria-pressed="false">📐 Luyện đúng thứ tự nét</button>
+          </div>
+        </div>
         <div id="hwModalCharPills" class="char-pills"></div>
         <div class="writing-stage">
           <div id="hwModalBoard" class="hanzi-board"></div>
-          <div id="hwModalStatus" class="writing-status">Vẽ từng nét chữ Hán trực tiếp bằng chuột hoặc ngón tay.</div>
+          <div id="hwModalStatus" class="writing-status">Viết tự do chữ Hán trong ô vuông rồi bấm "Chấm điểm chữ viết" để xem độ khớp nét.</div>
+          <div id="hwModalScoreCard" class="wb-score-card hidden" aria-live="polite"></div>
         </div>
         <div class="btn-row center-row">
+          <button id="btnHwModalEvaluate" class="btn btn-coral" type="button">✅ Chấm điểm chữ viết</button>
+          <button id="btnHwModalUndo" class="btn btn-surface" type="button">↶ Xóa nét vừa vẽ</button>
+          <button id="btnHwModalClear" class="btn btn-surface" type="button">↺ Viết lại</button>
           <button id="btnHwModalAnimate" class="btn btn-surface" type="button">Xem nét mẫu</button>
-          <button id="btnHwModalQuiz" class="btn btn-coral" type="button">Tập viết lại</button>
+          <button id="btnHwModalQuiz" class="btn btn-coral hidden" type="button">Tập viết lại</button>
           <button id="btnHwModalOutline" class="btn btn-surface" type="button">Ẩn/Hiện bóng chữ</button>
         </div>
       </div>
@@ -1382,7 +1444,7 @@
   </div>
 
   <!-- Mandatory Bottom-Left Version Badge (pointer-events: none, hidden on print, zero nav overlap) -->
-  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v5.1.0</div>
+  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v6.0.0</div>
 
   <script type="module" src="./src/app.js"></script>
 </body>

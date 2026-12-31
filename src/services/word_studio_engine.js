@@ -15,6 +15,7 @@
 
 import {
   getDictionarySamplePool,
+  getIndexEntrySync,
   getSingleCharPinyin,
   getSingleCharsByFreqBands,
   getWordRank,
@@ -74,6 +75,12 @@ const HANZI_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const PUNCT_STRIP_RE = /[，。！？、；：""''「」『』《》〈〉（）()【】\[\]—…·,\.!?;:'"\s]/g;
 const CLAUSE_SPLIT_RE = /[，。！？、；：""''「」『』《》〈〉（）()【】\[\]—…·,\.!?;:'"]+/;
 const RAW_META_GLOSS_RE = /biến thể|cách viết|viết tắt|xem |chữ cũ|họ \(|dị thể|\[.*\]/i;
+const PLACEHOLDER_VI_RE = /^(?:từ\s+vựng\s+tiếng\s+trung|từ\s+tiếng\s+trung|từ\s+vựng|từ\s+mới)$/i;
+const STUDIO_PERSON_VI_RE = /(?<!\p{L})(?:sinh viên|học sinh|giáo viên|thầy|cô giáo|bác sĩ|y tá|nhân viên|quản lý|giám đốc|nhà cung cấp|khách hàng|bạn bè|người bạn|đồng nghiệp|kỹ sư|tài xế|du khách|thợ|người trẻ|đối tác|lãnh đạo|chuyên gia|cư dân|trẻ em|bố|mẹ|anh|chị)(?!\p{L})/iu;
+const STUDIO_PLACE_VI_RE = /(?<!\p{L})(?:thư viện|bệnh viện|trường học|đại học|công ty|nhà máy|cửa hàng|nhà hàng|quán ăn|quán trà|quán cà phê|sân bay|khách sạn|căn phòng|văn phòng|ngân hàng|siêu thị|công viên|thành phố|cổ trấn|lớp học|nhà ga|chợ|tòa nhà|chung cư)(?!\p{L})/iu;
+const STUDIO_FOOD_VI_RE = /(?<!\p{L})(?:quả táo|trái cây|hoa quả|cơm|phở|bún|mì|bánh|cà phê|sữa|trà sữa|nước trà|trà|lẩu|món ăn|ẩm thực|điểm tâm|dimsum|dầu mè|hoa tiêu|bia|rượu|thịt|cá|tôm|trứng|rau)(?!\p{L})/iu;
+const STUDIO_BODY_VI_RE = /(?<!\p{L})(?:bụng|dạ dày|đôi mắt|con mắt|cơ thể|sức khỏe|bàn tay|bàn chân|cái đầu|trái tim|làn da|hàm răng|đôi tai|cổ họng)(?!\p{L})/iu;
+const STUDIO_GOODS_VI_RE = /(?<!\p{L})(?:hàng mẫu|sản phẩm|lô hàng|kiện hàng|máy tính|điện thoại|quần áo|áo khoác|giày|mũ|túi xách|đồng hồ|tờ báo|quyển sách|từ điển|sổ tay|vali|hành lý|hộ chiếu|bản đồ|hóa đơn|báo giá|hợp đồng|đơn hàng|danh thiếp|quà tặng|đèn lồng|bao bì|hồ sơ|tài liệu|chiếc bàn|cái ghế|xe|cây bút|tờ giấy|cái cốc|thiết bị)(?!\p{L})/iu;
 
 // Tone mark lookup tables for deterministic, realistic Pinyin tone distractors
 const TONE_GROUPS = [
@@ -335,15 +342,17 @@ function truncateText(str, maxLen = 46) {
 }
 
 function cleanMeaningVi(rawVi) {
-  const raw = String(rawVi || '')
+  const pre = String(rawVi || '')
     .replace(/^[:：\-\s]+/, '')
-    .replace(/\bLT\s*:[^;]*/gi, '')
+    .replace(/\b(?:LT|CL)\s*:[^;]*/gi, '')
     .replace(/\[[^\]]+\]/g, '')
     .trim();
-  const parts = raw
+  if (!pre || PLACEHOLDER_VI_RE.test(pre)) return '';
+  const naturalized = cleanDictGlossNatural(pre) || pre;
+  const parts = naturalized
     .split(/[;；]/)
     .map((p) => p.trim())
-    .filter(Boolean);
+    .filter((p) => p && !PLACEHOLDER_VI_RE.test(p));
   const deduped = [];
   const seen = new Set();
   for (const p of parts) {
@@ -352,7 +361,34 @@ function cleanMeaningVi(rawVi) {
     seen.add(key);
     deduped.push(p);
   }
-  return deduped.join('; ') || raw || 'từ vựng tiếng Trung';
+  const out = deduped.join('; ').trim();
+  return out && !PLACEHOLDER_VI_RE.test(out) ? out : '';
+}
+
+function extractPosDefsViStudio(posDefs) {
+  if (!Array.isArray(posDefs)) return '';
+  for (const group of posDefs) {
+    for (const item of group?.items || []) {
+      const cleaned = cleanMeaningVi(item?.vi || '');
+      if (cleaned) return cleaned;
+    }
+  }
+  return '';
+}
+
+function synthesizeStudioFallbackVi(w, hv) {
+  const chars = Array.from(String(w || '')).filter((c) => HANZI_CHAR_RE.test(c));
+  if (chars.length >= 1 && chars.length <= 4) {
+    const parts = [];
+    for (const ch of chars) {
+      const ce = getIndexEntrySync(ch);
+      const cVi = shortMeaningVi(ce?.vi || '');
+      if (cVi) parts.push(cVi);
+    }
+    if (parts.length > 0) return truncateText(Array.from(new Set(parts)).join(', '), 38);
+  }
+  if (hv) return `nghĩa gốc Hán Việt: ${hv.toLowerCase()}`;
+  return 'khái niệm cần ghi nhớ';
 }
 
 function stripUnbalancedParens(str) {
@@ -397,14 +433,18 @@ function cleanNaturalDistractorVi(rawVi) {
 function normalizeWordInput(wordObj) {
   if (typeof wordObj === 'string') {
     const w = wordObj.trim();
+    const idx = w ? getIndexEntrySync(toSimplified(w)) : null;
+    const py = String(idx?.py || '').trim();
+    const hv = String(idx?.hv || '').trim().toUpperCase();
+    const vi = cleanMeaningVi(idx?.vi || '') || synthesizeStudioFallbackVi(w, hv);
     return {
       w,
-      py: '',
-      pys: [],
-      hv: '',
-      vi: '',
-      hsk: '',
-      rad: '',
+      py,
+      pys: py ? [py] : [],
+      hv,
+      vi,
+      hsk: String(idx?.hsk || '').trim(),
+      rad: String(idx?.rad || '').trim(),
       pos_defs: [],
       mw: [],
       syn: [],
@@ -415,12 +455,16 @@ function normalizeWordInput(wordObj) {
   }
   const src = wordObj && typeof wordObj === 'object' ? wordObj : {};
   const w = String(src.w || src.hanzi || src.hanzi_key || '').trim();
-  const py = String(src.py || src.pinyin || (Array.isArray(src.pys) ? src.pys[0] : '') || '').trim();
+  const directVi = cleanMeaningVi(src.vi || src.meaning_vi || '');
+  const posDefs = Array.isArray(src.pos_defs) ? src.pos_defs : [];
+  const needsIdx = Boolean(w) && (!directVi || !src.py || !src.hv || !src.hsk);
+  const idx = needsIdx ? getIndexEntrySync(toSimplified(w)) : null;
+  const py = String(src.py || src.pinyin || (Array.isArray(src.pys) ? src.pys[0] : '') || idx?.py || '').trim();
   const pys = Array.isArray(src.pys) && src.pys.length > 0
     ? src.pys.map((p) => String(p || '').trim()).filter(Boolean)
     : (py ? [py] : []);
-  const hv = String(src.hv || src.sino_vi || '').trim().toUpperCase();
-  const vi = String(src.vi || src.meaning_vi || src.pos_defs?.[0]?.items?.[0]?.vi || '').trim();
+  const hv = String(src.hv || src.sino_vi || idx?.hv || '').trim().toUpperCase();
+  const vi = directVi || extractPosDefsViStudio(posDefs) || cleanMeaningVi(idx?.vi || '') || synthesizeStudioFallbackVi(w, hv);
   return {
     ...src,
     w,
@@ -428,9 +472,9 @@ function normalizeWordInput(wordObj) {
     pys,
     hv,
     vi,
-    hsk: String(src.hsk || '').trim(),
-    rad: String(src.rad || src.char_breakdown?.[0]?.rad || '').trim(),
-    pos_defs: Array.isArray(src.pos_defs) ? src.pos_defs : [],
+    hsk: String(src.hsk || idx?.hsk || '').trim(),
+    rad: String(src.rad || src.char_breakdown?.[0]?.rad || idx?.rad || '').trim(),
+    pos_defs: posDefs,
     mw: Array.isArray(src.mw) ? src.mw : [],
     syn: Array.isArray(src.syn) ? src.syn : [],
     cmp: Array.isArray(src.cmp) ? src.cmp : [],
@@ -712,25 +756,118 @@ function buildExamplesForWord(wordObj, posInfo) {
   const templates = [];
 
   if (posInfo.key === 'noun') {
-    if (firstMw) {
-      templates.push({
-        cn: `请帮我准备一${firstMw.w}${w}，今天下午要用。`,
-        py: `Qǐng bāng wǒ zhǔnbèi yī ${firstMw.py || firstMw.w} ${py}, jīntiān xiàwǔ yào yòng.`,
-        vi: `Vui lòng giúp tôi chuẩn bị một ${shortVi}, chiều nay cần dùng.`,
-      });
-    }
-    templates.push(
-      {
-        cn: `这个${w}非常重要，我们必须认真了解。`,
-        py: `Zhège ${py} fēicháng zhòngyào, wǒmen bìxū rènzhēn liǎojiě.`,
-        vi: `"${capitalizeFirst(shortVi)}" này vô cùng quan trọng, chúng ta phải tìm hiểu kỹ.`,
-      },
-      {
-        cn: `我们在日常交流中经常会提到“${w}”。`,
-        py: `Wǒmen zài rìcháng jiāoliú zhōng jīngcháng huì tídào "${py}".`,
-        vi: `Trong giao tiếp hằng ngày chúng ta rất thường nhắc tới "${shortVi}".`,
+    const viCheck = `${wordObj.vi || ''} ${shortVi}`;
+    if (STUDIO_PERSON_VI_RE.test(viCheck)) {
+      templates.push(
+        {
+          cn: `这位${w}做事非常认真，大家都很信任他。`,
+          py: `Zhè wèi ${py} zuòshì fēicháng rènzhēn, dàjiā dōu hěn xìnrèn tā.`,
+          vi: `${capitalizeFirst(shortVi)} này làm việc rất nghiêm túc, ai cũng tin tưởng.`,
+        },
+        {
+          cn: `昨天我在活动上认识了一位热情的${w}。`,
+          py: `Zuótiān wǒ zài huódòng shàng rènshi le yí wèi rèqíng de ${py}.`,
+          vi: `Hôm qua tôi quen một ${shortVi} rất nhiệt tình tại buổi giao lưu.`,
+        },
+        {
+          cn: `和有经验的${w}多交流，能学到不少实用办法。`,
+          py: `Hé yǒu jīngyàn de ${py} duō jiāoliú, néng xuédào bùshǎo shíyòng bànfǎ.`,
+          vi: `Trao đổi nhiều với những ${shortVi} có kinh nghiệm sẽ học được khối cách làm hay.`,
+        }
+      );
+    } else if (STUDIO_PLACE_VI_RE.test(viCheck)) {
+      templates.push(
+        {
+          cn: `附近那个${w}环境很安静，交通也方便。`,
+          py: `Fùjìn nàge ${py} huánjìng hěn ānjìng, jiāotōng yě fāngbiàn.`,
+          vi: `${capitalizeFirst(shortVi)} gần đây không gian rất yên tĩnh, đi lại cũng tiện.`,
+        },
+        {
+          cn: `周末我打算和朋友一起去${w}看看。`,
+          py: `Zhōumò wǒ dǎsuàn hé péngyou yìqǐ qù ${py} kànkan.`,
+          vi: `Cuối tuần tôi định cùng bạn ghé qua ${shortVi} xem thử.`,
+        },
+        {
+          cn: `请问从这里走到那个${w}大概需要几分钟？`,
+          py: `Qǐngwèn cóng zhèlǐ zǒudào nàge ${py} dàgài xūyào jǐ fēnzhōng?`,
+          vi: `Cho hỏi đi bộ từ đây đến ${shortVi} kia mất khoảng mấy phút ạ?`,
+        }
+      );
+    } else if (STUDIO_FOOD_VI_RE.test(viCheck)) {
+      templates.push(
+        {
+          cn: `这家店的${w}味道很地道，朋友都很喜欢。`,
+          py: `Zhè jiā diàn de ${py} wèidao hěn dìdào, péngyou dōu hěn xǐhuan.`,
+          vi: `${capitalizeFirst(shortVi)} ở quán này chuẩn vị lắm, bạn bè ai cũng thích.`,
+        },
+        {
+          cn: `昨天下午我顺路买了一些新鲜的${w}回家。`,
+          py: `Zuótiān xiàwǔ wǒ shùnlù mǎi le yìxiē xīnxiān de ${py} huíjiā.`,
+          vi: `Chiều qua tôi tiện đường mua ít ${shortVi} tươi mang về nhà.`,
+        },
+        {
+          cn: `你平时喜欢${w}吗？`,
+          py: `Nǐ píngshí xǐhuan ${py} ma?`,
+          vi: `Bình thường bạn có thích ${shortVi} không?`,
+        }
+      );
+    } else if (STUDIO_BODY_VI_RE.test(viCheck)) {
+      templates.push(
+        {
+          cn: `平时工作再忙，也要好好照顾自己的${w}。`,
+          py: `Píngshí gōngzuò zài máng, yě yào hǎohǎo zhàogù zìjǐ de ${py}.`,
+          vi: `Công việc bận đến đâu cũng nhớ giữ gìn ${shortVi} cẩn thận.`,
+        },
+        {
+          cn: `天气转凉了，出门记得保暖，别让${w}受凉。`,
+          py: `Tiānqì zhuǎnliáng le, chūmén jìde bǎonuǎn, bié ràng ${py} shòuliáng.`,
+          vi: `Trời trở lạnh rồi, ra ngoài nhớ giữ ấm đừng để lạnh ${shortVi}.`,
+        },
+        {
+          cn: `医生提醒我们多注意休息，保护好${w}。`,
+          py: `Yīshēng tíxǐng wǒmen duō zhùyì xiūxi, bǎohù hǎo ${py}.`,
+          vi: `Bác sĩ dặn chúng tôi chú ý nghỉ ngơi để bảo vệ ${shortVi}.`,
+        }
+      );
+    } else if (STUDIO_GOODS_VI_RE.test(viCheck)) {
+      if (firstMw) {
+        templates.push({
+          cn: `请帮我准备一${firstMw.w}${w}，下午开会要用。`,
+          py: `Qǐng bāng wǒ zhǔnbèi yī ${firstMw.py || firstMw.w} ${py}, xiàwǔ kāihuì yào yòng.`,
+          vi: `Nhờ bạn chuẩn bị giúp tôi một ${shortVi}, chiều nay họp cần dùng tới.`,
+        });
       }
-    );
+      templates.push(
+        {
+          cn: `这个新款${w}既轻便又实用，大家评价都很好。`,
+          py: `Zhège xīnkuǎn ${py} jì qīngbiàn yòu shíyòng, dàjiā píngjià dōu hěn hǎo.`,
+          vi: `Mẫu ${shortVi} mới này vừa gọn nhẹ vừa tiện dụng, ai cũng khen.`,
+        },
+        {
+          cn: `用完${w}记得放回原位，下次找起来更省事。`,
+          py: `Yòngwán ${py} jìde fànghuí yuánwèi, xiàcì zhǎo qǐlái gèng shěngshì.`,
+          vi: `Dùng xong ${shortVi} nhớ cất lại chỗ cũ để lần sau khỏi mất công tìm.`,
+        }
+      );
+    } else {
+      templates.push(
+        {
+          cn: `我们在日常交流中经常会提到“${w}”。`,
+          py: `Wǒmen zài rìcháng jiāoliú zhōng jīngcháng huì tídào "${py}".`,
+          vi: `Trong giao tiếp hằng ngày chúng ta rất thường nhắc tới "${shortVi}".`,
+        },
+        {
+          cn: `关于${w}，大家都希望能了解得更深入一些。`,
+          py: `Guānyú ${py}, dàjiā dōu xīwàng néng liǎojiě de gèng shēnrù yìxiē.`,
+          vi: `Mọi người đều muốn tìm hiểu sâu hơn về ${shortVi}.`,
+        },
+        {
+          cn: `昨天在讨论时，同事重点提到了${w}。`,
+          py: `Zuótiān zài tǎolùn shí, tóngshì zhòngdiǎn tídào le ${py}.`,
+          vi: `Hôm qua lúc thảo luận, đồng nghiệp có nhắc trọng tâm tới ${shortVi}.`,
+        }
+      );
+    }
   } else if (posInfo.key === 'verb') {
     templates.push(
       {
@@ -905,8 +1042,8 @@ function buildMcQuizzesForWord(wordObj, examples, pool) {
   const w = wordObj.w;
   const py = wordObj.py || synthesizePinyinForSentence(w, wordObj) || 'wú';
   const hv = wordObj.hv || '';
-  const coreVi = cleanMeaningVi(wordObj.vi);
-  const shortVi = shortMeaningVi(wordObj.vi);
+  const coreVi = cleanMeaningVi(wordObj.vi) || synthesizeStudioFallbackVi(w, hv);
+  const shortVi = shortMeaningVi(coreVi) || coreVi;
 
   // Deterministically order pool per word so different words get varied distractors
   const orderedPool = deterministicShuffle(pool, `pool:${w}`);
@@ -1510,8 +1647,8 @@ function buildTranslationDrills(wordObj, examples, posInfo) {
 function buildGrammarGuide(wordObj, examples, posInfo) {
   const w = wordObj.w;
   const py = wordObj.py || synthesizePinyinForSentence(w, wordObj);
-  const coreVi = cleanMeaningVi(wordObj.vi);
-  const shortVi = shortMeaningVi(wordObj.vi);
+  const coreVi = cleanMeaningVi(wordObj.vi) || synthesizeStudioFallbackVi(w, wordObj.hv);
+  const shortVi = shortMeaningVi(coreVi) || coreVi;
   const firstMw = getFirstMeasureWord(wordObj);
   const ex0 = examples[0];
   const ex1 = examples[1] || examples[0];
@@ -2086,7 +2223,7 @@ export function buildVisualCard(wordObj, breakdown, existingBlindSvg = '') {
   const w = norm.w || '学习';
   const py = norm.py || synthesizePinyinForSentence(w, norm);
   const hv = norm.hv || '';
-  const shortVi = truncateText(cleanMeaningVi(norm.vi), 48);
+  const shortVi = truncateText(cleanMeaningVi(norm.vi) || synthesizeStudioFallbackVi(w, hv), 48);
   const cat = classifyVisualCategory(norm, effBreakdown);
   const gradId = `g_${hashString(w).toString(36)}`;
   const heroFontSize = w.length <= 2 ? 56 : w.length === 3 ? 44 : 34;
@@ -2213,7 +2350,7 @@ export function buildWordPracticePack(wordObj, options = {}) {
     w: safeWord.w,
     py: safeWord.py,
     hv: safeWord.hv,
-    vi: cleanMeaningVi(safeWord.vi),
+    vi: cleanMeaningVi(safeWord.vi) || synthesizeStudioFallbackVi(safeWord.w, safeWord.hv),
     hsk: safeWord.hsk,
     rad: safeWord.rad || breakdown[0]?.rad || '',
     examples,

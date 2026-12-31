@@ -1,6 +1,6 @@
-const CACHE_NAME = 'hancidian-v5.1.0';
-const DICT_INDEX_CACHE = 'hancidian-dict-index-v5.1.0';
-const CONTENT_CACHE = 'hancidian-content-v5.1.0';
+const CACHE_NAME = 'hancidian-v6.0.0';
+const DICT_INDEX_CACHE = 'hancidian-dict-index-v6.0.0';
+const CONTENT_CACHE = 'hancidian-content-v6.0.0';
 const DICT_SHARDS_CACHE = 'alibaba-hanzii-shards-v2';
 const PRESERVED_CACHES = new Set([
   CACHE_NAME,
@@ -15,18 +15,23 @@ const SHELL_ASSETS = [
   './index.html',
   './manifest.webmanifest',
   './assets/icon.svg',
+  './assets/bg_tet_2027_dark.svg',
+  './assets/bg_tet_2027_light.svg',
   './src/styles.css',
   './src/styles_v3.css',
   './src/styles_v4_hancidian.css',
+  './src/styles_v6_tet2027.css',
   './src/app.js',
   './src/core/vocab_schema.js',
   './src/core/srs_engine.js',
   './src/core/gemini_guard.js',
   './src/core/v3_contracts.js',
   './src/core/van_phong_tu_nhien.js',
+  './src/core/hsk_curriculum_matrix.js',
   './src/services/cloud_sync.js',
   './src/services/gemini_client.js',
   './src/services/speech_engine.js',
+  './src/services/auto_translate_engine.js',
   './src/services/writing_board.js',
   './src/services/dict_engine.js',
   './src/services/display_prefs.js',
