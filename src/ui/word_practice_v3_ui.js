@@ -1,5 +1,5 @@
 /**
- * Tier 1 (0-Token) — Word Practice V3/V4 Workbook & Tab 3 720,000-Exercise Random Studio UI
+ * Tier 1 (0-Token) — Word Practice V3/V4/V7 Workbook & Tab 3 7,200,000-Exercise Random Studio UI
  * Pure ES Module · 0 external dependencies · decoupled via hostAdapter (no app bootstrap dependency).
  *
  * Exports:
@@ -43,9 +43,13 @@ import {
   toTraditional,
 } from '../services/dict_engine.js';
 import {
+  QUESTIONS_PER_WORD_V7,
+  SKILL_TRACKS_V7,
+  TOTAL_PROCEDURAL_QUESTIONS,
   buildRandomCatalogDrill,
   buildRelatedWordsPack,
   buildWordPracticePackV3,
+  buildWordQuestionPage,
   generateRandomExerciseVariant,
   seedToCode,
 } from '../services/procedural_exercise_engine.js';
@@ -228,7 +232,7 @@ function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintTe
 
   function syncHideState(prefs) {
     const activePrefs = prefs || readCurrentPrefs(hostAdapter);
-    const hideEx = Boolean(activePrefs.hideExercisePinyin);
+    const hideEx = Boolean(activePrefs.hideExercisePinyin || activePrefs.hidePinyin);
     const hideVi = Boolean(activePrefs.hideVietnamese);
     const hideSinoVi = Boolean(activePrefs.hideSinoVi);
 
@@ -1382,7 +1386,7 @@ function renderRelatedChainTab(doc, container, wordObj, pack, hostAdapter) {
     if (rel.py) {
       appendStructuredText(doc, headLine, ` {{py:${rel.py}}}`, { pinyinClass: 'v3-related-py' });
     }
-    if (rel.hv) headLine.appendChild(createEl(doc, 'span', 'v3-related-hv', rel.hv));
+    if (rel.hv) headLine.appendChild(createEl(doc, 'span', 'v3-related-hv vp-sinovi', rel.hv));
     if (rel.hsk) headLine.appendChild(createEl(doc, 'span', 'ac-hsk', rel.hsk));
     info.appendChild(headLine);
 
@@ -1420,7 +1424,170 @@ function renderRelatedChainTab(doc, container, wordObj, pack, hostAdapter) {
 }
 
 /**
- * Main v3/v4 Word Practice Pane (rendered inside Word Detail → Bài tập subtab).
+ * Renders the 100-Question O(1) Slot Pager & 10-Track Filter Bank (`T0..T9`) for any word.
+ */
+function renderWordQuestionBank100(doc, container, wordObj, pack, hostAdapter, cleanupRoot) {
+  const bankState = {
+    track: 'all',
+    page: 1,
+    pageSize: 10,
+  };
+
+  function renderBankPage() {
+    container.textContent = '';
+    const pageData = buildWordQuestionPage(wordObj, {
+      page: bankState.page,
+      pageSize: bankState.pageSize,
+      track: bankState.track,
+      seed: pack.seed || 0,
+      scriptMode: getDisplayPrefs().scriptMode,
+    });
+    bankState.page = pageData.page;
+
+    const totalFmt = TOTAL_PROCEDURAL_QUESTIONS.toLocaleString('vi-VN');
+    const summaryBar = createEl(doc, 'div', 'v3-subpane-head');
+    summaryBar.appendChild(
+      createEl(
+        doc,
+        'span',
+        'pill pill-indigo',
+        `Trang ${pageData.page}/${pageData.totalPages} · ${QUESTIONS_PER_WORD_V7} câu/từ · Kho ${totalFmt} câu`,
+      ),
+    );
+    const trackInfo = bankState.track === 'all'
+      ? `Đang xem: Tất cả 10 mảng T0–T9 (${pageData.filteredTotal} câu)`
+      : `Đang lọc: ${SKILL_TRACKS_V7[bankState.track]?.code || ''} · ${SKILL_TRACKS_V7[bankState.track]?.label_vi || ''} (${pageData.filteredTotal} câu)`;
+    summaryBar.appendChild(createEl(doc, 'span', 'muted-sm', trackInfo));
+    container.appendChild(summaryBar);
+
+    // 10-Track Filter Bar
+    const trackBar = createEl(doc, 'div', 'hc-hsk-pills');
+    trackBar.setAttribute('role', 'group');
+    trackBar.setAttribute('aria-label', 'Lọc 10 mảng kỹ năng T0 đến T9');
+    trackBar.style.marginBottom = '10px';
+
+    const allTrackBtn = createEl(
+      doc,
+      'button',
+      `hc-hsk-pill${bankState.track === 'all' ? ' active' : ''}`,
+      `Tất cả (${QUESTIONS_PER_WORD_V7})`,
+    );
+    allTrackBtn.type = 'button';
+    allTrackBtn.dataset.track = 'all';
+    allTrackBtn.addEventListener('click', () => {
+      bankState.track = 'all';
+      bankState.page = 1;
+      renderBankPage();
+    });
+    trackBar.appendChild(allTrackBtn);
+
+    for (const trk of SKILL_TRACKS_V7) {
+      const tBtn = createEl(
+        doc,
+        'button',
+        `hc-hsk-pill${bankState.track === trk.id ? ' active' : ''}`,
+        `${trk.code} · ${trk.label_vi}`,
+      );
+      tBtn.type = 'button';
+      tBtn.dataset.track = String(trk.id);
+      tBtn.addEventListener('click', () => {
+        bankState.track = trk.id;
+        bankState.page = 1;
+        renderBankPage();
+      });
+      trackBar.appendChild(tBtn);
+    }
+    container.appendChild(trackBar);
+
+    // Render page items according to their slot kind
+    const itemsWrap = createEl(doc, 'div', 'v3-variant-stack');
+    for (const item of pageData.items) {
+      const slotWrap = createEl(doc, 'div', 'v3-slot-item');
+      const slotHead = createEl(doc, 'div', 'v3-card-top');
+      slotHead.style.marginBottom = '6px';
+      slotHead.appendChild(
+        createEl(
+          doc,
+          'span',
+          'hc-ex-badge',
+          `#${String(item.slotIndex + 1).padStart(2, '0')}/${QUESTIONS_PER_WORD_V7} · ${item.trackCode} ${item.trackLabel}`,
+        ),
+      );
+      slotWrap.appendChild(slotHead);
+
+      const slotBody = createEl(doc, 'div', '');
+      if (item.kind === 'mc') {
+        renderMcQuizList(doc, slotBody, [item], hostAdapter, { activityKey: 'word_practice_bank100_mc' });
+      } else if (item.kind === 'spot_error') {
+        renderSpotErrorSection(doc, slotBody, [item], hostAdapter);
+      } else if (item.kind === 'translation') {
+        renderTranslationDrillList(doc, slotBody, [item], hostAdapter, { activityKey: 'word_practice_bank100_tr' });
+      } else if (item.kind === 'word_order') {
+        renderBuiltInWordOrderList(doc, slotBody, [item], hostAdapter);
+      } else if (item.kind === 'true_false') {
+        renderTrueFalseSection(doc, slotBody, [item], hostAdapter);
+      } else if (item.kind === 'audio_quiz') {
+        renderAudioQuizSection(doc, slotBody, [item], hostAdapter);
+      } else if (item.kind === 'matching_4x4') {
+        renderMatching4x4Card(doc, slotBody, item, hostAdapter);
+      } else if (item.kind === 'image_guess') {
+        renderImageGuessSection(doc, slotBody, item, wordObj, hostAdapter, cleanupRoot);
+      }
+      slotWrap.appendChild(slotBody);
+      itemsWrap.appendChild(slotWrap);
+    }
+    container.appendChild(itemsWrap);
+
+    // Pager Bar (Trang 1..10)
+    if (pageData.totalPages > 1) {
+      const pager = createEl(doc, 'div', 'hsk-pager');
+      pager.style.marginTop = '12px';
+
+      const prevBtn = createEl(doc, 'button', 'hsk-page-btn', '‹ Trang trước');
+      prevBtn.type = 'button';
+      prevBtn.disabled = pageData.page <= 1;
+      prevBtn.addEventListener('click', () => {
+        if (bankState.page > 1) {
+          bankState.page -= 1;
+          renderBankPage();
+        }
+      });
+      pager.appendChild(prevBtn);
+
+      for (let p = 1; p <= pageData.totalPages; p += 1) {
+        const pBtn = createEl(
+          doc,
+          'button',
+          `hsk-page-btn${p === pageData.page ? ' active' : ''}`,
+          String(p),
+        );
+        pBtn.type = 'button';
+        pBtn.addEventListener('click', () => {
+          bankState.page = p;
+          renderBankPage();
+        });
+        pager.appendChild(pBtn);
+      }
+
+      const nextBtn = createEl(doc, 'button', 'hsk-page-btn', 'Trang sau ›');
+      nextBtn.type = 'button';
+      nextBtn.disabled = pageData.page >= pageData.totalPages;
+      nextBtn.addEventListener('click', () => {
+        if (bankState.page < pageData.totalPages) {
+          bankState.page += 1;
+          renderBankPage();
+        }
+      });
+      pager.appendChild(nextBtn);
+      container.appendChild(pager);
+    }
+  }
+
+  renderBankPage();
+}
+
+/**
+ * Main v3/v4/v7 Word Practice Pane (rendered inside Word Detail → Bài tập subtab).
  *
  * @param {HTMLElement} paneEl
  * @param {object} wordObj
@@ -1455,7 +1622,7 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
 
     const titleBlock = createEl(doc, 'div', 'v3-hero-title-block');
     const kickerRow = createEl(doc, 'div', 'v3-hero-kicker-row');
-    kickerRow.appendChild(createEl(doc, 'span', 'kicker', '72.000 từ × 10 = 720.000+ bài tập sẵn sàng 0ms'));
+    kickerRow.appendChild(createEl(doc, 'span', 'kicker', '72.000 từ × 100 = 7.200.000 câu hỏi 0-AI (7,2 triệu câu · 0ms)'));
     const seedBadge = createEl(
       doc,
       'span',
@@ -1550,12 +1717,13 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
       { id: 'translation', label: `Dịch câu (${trCount})` },
       { id: 'word_order', label: `Xếp câu (${woCount})` },
       { id: 'variants', label: 'Biến thể mới (5 dạng)' },
+      { id: 'bank_100', label: `Kho ${QUESTIONS_PER_WORD_V7} câu/từ (T0–T9)` },
       { id: 'related', label: relCount > 0 ? `Từ liên quan (${relCount})` : 'Từ liên quan' },
     ];
 
     const pillsBar = createEl(doc, 'div', 'v3-practice-pills');
     pillsBar.setAttribute('role', 'tablist');
-    pillsBar.setAttribute('aria-label', '5 nhóm bài tập của từ');
+    pillsBar.setAttribute('aria-label', '6 nhóm bài tập của từ');
 
     const panesWrap = createEl(doc, 'div', 'v3-practice-panes');
     const pillButtons = new Map();
@@ -1616,7 +1784,10 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
     renderAudioQuizSection(doc, varPane, audioItems, hostAdapter);
     renderImageGuessSection(doc, varPane, imageGuess, wordObj, hostAdapter, paneEl);
 
-    // Populate Pane 5: Related Chain
+    // Populate Pane 5: 100-Question Slot Pager & 10-Track Bank (T0..T9)
+    renderWordQuestionBank100(doc, paneNodes.get('bank_100'), wordObj, currentPack, hostAdapter, paneEl);
+
+    // Populate Pane 6: Related Chain
     renderRelatedChainTab(doc, paneNodes.get('related'), wordObj, currentPack, hostAdapter);
 
     function selectGroup(groupId) {
@@ -1659,7 +1830,7 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
 }
 
 /**
- * Tab 3 Random 720,000-Exercise Studio ("🎲 Kho 720.000 Bài Tập Random 0-AI")
+ * Tab 3 Random 7,200,000-Exercise Studio ("🎲 Kho 7.200.000 Bài Tập Random 0-AI")
  * Supports official HSK 3.0 level pills (`Tất cả 72.000 từ` / `HSK 1`..`HSK 6` / `HSK 7–9`),
  * source selection, exercise count, and dedicated Exercise Pinyin hide/show toggle.
  *
@@ -1688,14 +1859,14 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
   // Header
   const head = createEl(doc, 'div', 'v3-studio-head');
   const titleBox = createEl(doc, 'div', '');
-  titleBox.appendChild(createEl(doc, 'span', 'kicker', '0-AI · 0 TOKEN · < 15MS'));
-  titleBox.appendChild(createEl(doc, 'h2', 'v3-studio-title', '🎲 Kho 720.000 Bài Tập Random 0-AI'));
+  titleBox.appendChild(createEl(doc, 'span', 'kicker', '7,2 TRIỆU CÂU HỎI 0-AI · 0 TOKEN · < 15MS'));
+  titleBox.appendChild(createEl(doc, 'h2', 'v3-studio-title', '🎲 Kho 7.200.000 Bài Tập Random 0-AI'));
   titleBox.appendChild(
     createEl(
       doc,
       'p',
       'muted-sm',
-      'Sinh bộ bài tập trộn ngẫu nhiên theo đúng cấp độ HSK 3.0 hoặc toàn kho 72.000 từ ngay trên thiết bị.',
+      'Sinh bộ bài tập trộn ngẫu nhiên từ kho 7,2 triệu câu hỏi 0-AI (72.000 từ × 100 câu/từ · 10 mảng T0–T9) theo đúng cấp độ HSK 3.0 ngay trên thiết bị.',
     ),
   );
   head.appendChild(titleBox);

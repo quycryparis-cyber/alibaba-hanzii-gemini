@@ -6,26 +6,35 @@
    ========================================================================== */
 
 /* ==========================================================================
-   1. GLOBAL BLUR / CLICK-TO-PEEK (Hide Pinyin & Hide Vietnamese)
+   1. GLOBAL BLUR / CLICK-TO-PEEK (Hide Pinyin, Hide Vietnamese & Hide Hán Việt)
+   Strong blur(9px) + opacity(0.12) mask so large 20px bold flashcard Pinyin
+   remains 100% unreadable until clicked to peek (.vp-peeked).
    ========================================================================== */
 body.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 html.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
-body.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
-html.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
-body.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
-html.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
+body.vp-hide-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+html.vp-hide-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+html.vp-hide-ex-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+html.vp-hide-ex-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+html.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+html.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 body.vp-hide-ex-pinyin .v3-practice-root .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 body.vp-hide-ex-pinyin .hsk-exam-studio .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 body.vp-hide-ex-pinyin .topics1600-studio .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 body.vp-hide-ex-pinyin #dpane-practice .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 body.vp-hide-ex-pinyin #tab-homework .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 .exercise-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+.exercise-hide-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 body.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked),
 html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked),
 body.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked),
 html.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked) {
-  filter: blur(5px);
-  opacity: 0.35;
+  filter: blur(9px);
+  opacity: 0.12;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
@@ -35,26 +44,39 @@ html.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked) {
 
 body.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 html.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
-body.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
-html.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
-body.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
-html.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
+body.vp-hide-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+html.vp-hide-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+html.vp-hide-ex-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+html.vp-hide-ex-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+html.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+html.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 body.vp-hide-ex-pinyin .v3-practice-root .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 body.vp-hide-ex-pinyin .hsk-exam-studio .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 body.vp-hide-ex-pinyin .topics1600-studio .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 body.vp-hide-ex-pinyin #dpane-practice .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 body.vp-hide-ex-pinyin #tab-homework .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 .exercise-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+.exercise-hide-pinyin .fc-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 body.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover,
 html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover,
 body.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked):hover,
 html.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked):hover {
-  filter: blur(3.2px);
-  opacity: 0.56;
+  filter: blur(7.5px);
+  opacity: 0.24;
 }
 
 .vp-pinyin.vp-pinyin-required,
-.vp-pinyin.vp-no-hide {
+.vp-pinyin.vp-no-hide,
+.fc-pinyin.vp-pinyin-required,
+.fc-pinyin.vp-no-hide,
+.vp-pinyin-no-hide .vp-pinyin,
+.vp-no-hide .vp-vi,
+.vp-vi.vp-no-hide,
+.vp-sinovi.vp-no-hide {
   filter: none !important;
   opacity: 1 !important;
   user-select: text;
@@ -62,8 +84,10 @@ html.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked):hover {
 }
 
 .vp-pinyin.vp-peeked,
+.fc-pinyin.vp-peeked,
 .vp-vi.vp-peeked,
-.vp-sinovi.vp-peeked {
+.vp-sinovi.vp-peeked,
+.vp-peeked {
   filter: none !important;
   opacity: 1 !important;
   user-select: text;

@@ -557,6 +557,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
   let unbindGridPeek = null;
   let activeOverlayEl = null;
   let activeModalPanelEl = null;
+  let activeGridRootEl = null;
   let activeModalPinyinBtn = null;
   let activeModalViBtn = null;
   let activeModalSinoViBtn = null;
@@ -599,11 +600,14 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
 
   function syncModalPinyinUi(prefs) {
     const activePrefs = prefs || readCurrentPrefs(hostAdapter);
-    const hideEx = Boolean(activePrefs.hideExercisePinyin);
+    const hideEx = Boolean(activePrefs.hideExercisePinyin || activePrefs.hidePinyin);
     const hideVi = Boolean(activePrefs.hideVietnamese);
     const hideSinoVi = Boolean(activePrefs.hideSinoVi);
     if (activeModalPanelEl) {
       activeModalPanelEl.classList.toggle('exercise-hide-pinyin', hideEx);
+    }
+    if (activeGridRootEl) {
+      activeGridRootEl.classList.toggle('exercise-hide-pinyin', hideEx);
     }
     syncPinyinBtnNode(activeModalPinyinBtn, hideEx);
     syncViBtnNode(activeModalViBtn, hideVi);
@@ -685,7 +689,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     tagsRow.appendChild(doneTag);
     headInfo.appendChild(tagsRow);
 
-    headInfo.appendChild(createEl(doc, 'h3', 'topic-title-vi', topic.tv || ''));
+    headInfo.appendChild(createEl(doc, 'h3', 'topic-title-vi vp-vi', topic.tv || ''));
 
     const cnRow = createEl(doc, 'div', 'hsk-timer-actions');
     cnRow.style.marginTop = '4px';
@@ -1029,9 +1033,12 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     }
     activeGridPinyinBtn = null;
     activeGridViBtn = null;
+    activeGridSinoViBtn = null;
+    activeGridRootEl = null;
     mountEl.textContent = '';
 
     const root = createEl(doc, 'div', 'topics1600-studio');
+    activeGridRootEl = root;
     mountEl.appendChild(root);
     unbindGridPeek = bindClickToPeek(root);
 
@@ -1338,7 +1345,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
         }
         topWrap.appendChild(headRow);
 
-        const titleVi = createEl(doc, 'h3', 'topic-title-vi', topic.tv || '');
+        const titleVi = createEl(doc, 'h3', 'topic-title-vi vp-vi', topic.tv || '');
         titleVi.style.marginTop = '8px';
         topWrap.appendChild(titleVi);
 
@@ -1495,6 +1502,8 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     }
     activeGridPinyinBtn = null;
     activeGridViBtn = null;
+    activeGridSinoViBtn = null;
+    activeGridRootEl = null;
     doc.removeEventListener?.('keydown', onKeyDown);
     if (typeof unsubPrefs === 'function') {
       try {

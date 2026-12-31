@@ -1,0 +1,1218 @@
+/* ==========================================================================
+   HanCidian 汉典 v7.0.0 — Synonyms & Antonyms, HSK Exam Bilingual Overlay,
+   Pure-Code DSP Pronunciation Studio, Multi-Notebook Quick Strip & Gmail
+   Sync Onboarding Modal, 7.2M Question Bank Pager & 3-Color Writing Legend
+   --------------------------------------------------------------------------
+   Typography: 100% Arial, sans-serif · font-weight <= 700 · Dark & Light
+   Responsive: Desktop 1440px & Mobile 390px zero horizontal overflow
+   ========================================================================== */
+
+/* ==========================================================================
+   0. NEURAL VOICE PILLS & TOOLBAR REFINEMENTS
+   ========================================================================== */
+.voice-pill-main {
+  font-weight: 700;
+}
+
+.voice-pill-neural {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.88;
+}
+
+.voice-pill-btn.active .voice-pill-neural,
+.voice-pill-btn[aria-pressed="true"] .voice-pill-neural {
+  opacity: 0.96;
+}
+
+/* ==========================================================================
+   1. SYNONYMS & ANTONYMS (.syn-ant-block, .syn-pill, .ant-pill)
+   ========================================================================== */
+.syn-ant-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.syn-ant-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.syn-ant-head h3 {
+  margin: 0;
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.syn-ant-pills-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  max-width: 100%;
+}
+
+.syn-pill,
+.ant-pill,
+.syn-ant-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 108px;
+  max-width: 240px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  cursor: pointer;
+  text-align: left;
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--ink);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.syn-pill:hover,
+.ant-pill:hover,
+.syn-ant-pill:hover {
+  transform: translateY(-1px);
+}
+
+.syn-pill:active,
+.ant-pill:active,
+.syn-ant-pill:active {
+  transform: translateY(0);
+}
+
+.syn-pill:focus-visible,
+.ant-pill:focus-visible,
+.syn-ant-pill:focus-visible {
+  outline: 2px solid var(--hc-gold, #F59E0B);
+  outline-offset: 2px;
+}
+
+/* Jade theme for Synonyms */
+.syn-pill,
+.syn-ant-pill-syn {
+  background: rgba(13, 148, 136, 0.14);
+  border: 1px solid rgba(20, 184, 166, 0.44);
+}
+
+.syn-pill:hover,
+.syn-ant-pill-syn:hover {
+  background: rgba(13, 148, 136, 0.24);
+  border-color: rgba(45, 212, 191, 0.78);
+  box-shadow: 0 4px 12px rgba(13, 148, 136, 0.20);
+}
+
+.syn-pill .syn-ant-hanzi,
+.syn-ant-pill-syn .syn-ant-hanzi {
+  color: #2DD4BF;
+  font-weight: 700;
+}
+
+/* Warm Coral / Amber theme for Antonyms */
+.ant-pill,
+.syn-ant-pill-ant {
+  background: rgba(242, 125, 38, 0.14);
+  border: 1px solid rgba(251, 146, 60, 0.48);
+}
+
+.ant-pill:hover,
+.syn-ant-pill-ant:hover {
+  background: rgba(242, 125, 38, 0.24);
+  border-color: rgba(251, 113, 133, 0.78);
+  box-shadow: 0 4px 12px rgba(242, 125, 38, 0.20);
+}
+
+.ant-pill .syn-ant-hanzi,
+.syn-ant-pill-ant .syn-ant-hanzi {
+  color: #FB923C;
+  font-weight: 700;
+}
+
+/* Light theme crisp contrast for Syn/Ant pills */
+html[data-theme="light"] .syn-pill,
+html[data-theme="light"] .syn-ant-pill-syn,
+[data-theme="light"] .syn-pill,
+[data-theme="light"] .syn-ant-pill-syn {
+  background: #E6F7F5;
+  border-color: rgba(15, 118, 110, 0.36);
+}
+
+html[data-theme="light"] .syn-pill:hover,
+html[data-theme="light"] .syn-ant-pill-syn:hover,
+[data-theme="light"] .syn-pill:hover,
+[data-theme="light"] .syn-ant-pill-syn:hover {
+  background: #CCFBF1;
+  border-color: #0F766E;
+}
+
+html[data-theme="light"] .syn-pill .syn-ant-hanzi,
+html[data-theme="light"] .syn-ant-pill-syn .syn-ant-hanzi,
+[data-theme="light"] .syn-pill .syn-ant-hanzi,
+[data-theme="light"] .syn-ant-pill-syn .syn-ant-hanzi {
+  color: #0F766E;
+}
+
+html[data-theme="light"] .ant-pill,
+html[data-theme="light"] .syn-ant-pill-ant,
+[data-theme="light"] .ant-pill,
+[data-theme="light"] .syn-ant-pill-ant {
+  background: #FFF3E8;
+  border-color: rgba(217, 65, 50, 0.36);
+}
+
+html[data-theme="light"] .ant-pill:hover,
+html[data-theme="light"] .syn-ant-pill-ant:hover,
+[data-theme="light"] .ant-pill:hover,
+[data-theme="light"] .syn-ant-pill-ant:hover {
+  background: #FFEDD5;
+  border-color: #C2410C;
+}
+
+html[data-theme="light"] .ant-pill .syn-ant-hanzi,
+html[data-theme="light"] .syn-ant-pill-ant .syn-ant-hanzi,
+[data-theme="light"] .ant-pill .syn-ant-hanzi,
+[data-theme="light"] .syn-ant-pill-ant .syn-ant-hanzi {
+  color: #C2410C;
+}
+
+html[data-theme="light"] .syn-ant-badge-syn,
+[data-theme="light"] .syn-ant-badge-syn {
+  background: #CCFBF1 !important;
+  color: #0F766E !important;
+}
+
+html[data-theme="light"] .syn-ant-badge-ant,
+[data-theme="light"] .syn-ant-badge-ant {
+  background: #FFEDD5 !important;
+  color: #C2410C !important;
+}
+
+/* ==========================================================================
+   2. HSK EXAM VIETNAMESE TOGGLE & TRANSLATED OVERLAY (.hsk-vi-toggle-btn, .hsk-vi-trans)
+   ========================================================================== */
+.hsk-vi-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hsk-vi-toggle-btn:hover {
+  border-color: var(--hc-jade-bright, #14B8A6);
+  background: var(--surface-3);
+}
+
+.hsk-vi-toggle-btn.active,
+.hsk-vi-toggle-btn[aria-pressed="true"] {
+  background: var(--hc-jade, #0D9488);
+  border-color: var(--hc-jade, #0D9488);
+  color: #FFFFFF;
+  box-shadow: 0 2px 10px rgba(13, 148, 136, 0.28);
+}
+
+.hsk-vi-toggle-btn:focus-visible {
+  outline: 2px solid var(--hc-gold, #F59E0B);
+  outline-offset: 2px;
+}
+
+/* Subtle italic translated line under Chinese prompts, options, passages & transcripts */
+.hsk-vi-trans {
+  display: block;
+  margin-top: 5px;
+  padding: 4px 9px;
+  border-left: 2.5px solid rgba(45, 212, 191, 0.62);
+  border-radius: 0 7px 7px 0;
+  background: rgba(13, 148, 136, 0.08);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12.5px;
+  font-style: italic;
+  font-weight: 500;
+  line-height: 1.48;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.hsk-vi-trans-opt {
+  margin-top: 3px;
+  padding: 2px 7px;
+  font-size: 12px;
+  border-left-width: 2px;
+}
+
+.hsk-vi-trans-turn {
+  margin-top: 3px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.hsk-vi-trans-passage {
+  margin-top: 8px;
+  padding: 8px 11px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+html[data-theme="light"] .hsk-vi-trans,
+[data-theme="light"] .hsk-vi-trans {
+  background: rgba(15, 118, 110, 0.07);
+  border-left-color: #0F766E;
+  color: #334155;
+}
+
+/* Translated HSK Audio Control Pills (wrap safely when Vietnamese labels are active) */
+.hsk-audio-controls-bar,
+.hsk-audio-pill-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.hsk-audio-ctrl-pill,
+.hsk-speed-pill,
+.hsk-seek-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.hsk-audio-ctrl-pill:hover,
+.hsk-speed-pill:hover,
+.hsk-seek-pill:hover {
+  border-color: var(--indigo);
+  background: var(--surface-3);
+}
+
+.hsk-audio-ctrl-pill.active,
+.hsk-speed-pill.active {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #FFFFFF;
+}
+
+/* ==========================================================================
+   3. PURE-CODE DSP PRONUNCIATION STUDIO (.dsp-studio, .dsp-btn-score, etc.)
+   ========================================================================== */
+.dsp-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.dsp-word-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  max-width: 100%;
+}
+
+.dsp-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsp-picker-input {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--ink);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+}
+
+.dsp-picker-input:focus {
+  outline: none;
+  border-color: var(--hc-jade-bright, #14B8A6);
+  box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.22);
+}
+
+.dsp-picker-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.dsp-target-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, var(--surface-2) 0%, var(--surface) 100%);
+  border: 1px solid var(--border-strong);
+}
+
+.dsp-target-hanzi {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--coral);
+  line-height: 1.2;
+}
+
+.dsp-target-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.dsp-rec-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 9px;
+  max-width: 100%;
+}
+
+.dsp-rec-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border-radius: 11px;
+  border: 1px solid var(--coral-border);
+  background: var(--coral-bg);
+  color: var(--coral);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+}
+
+.dsp-rec-btn:hover:not(:disabled) {
+  background: var(--coral);
+  color: #FFFFFF;
+}
+
+.dsp-rec-btn.is-recording {
+  background: #DC2626;
+  border-color: #EF4444;
+  color: #FFFFFF;
+  animation: dspRecPulse 1.3s ease-in-out infinite;
+}
+
+@keyframes dspRecPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.48); }
+  50% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+}
+
+/* Prominent Emerald CTA for Pronunciation Scoring */
+.dsp-btn-score {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 20px;
+  border-radius: 11px;
+  border: 1px solid #10B981;
+  background: linear-gradient(135deg, #059669 0%, #10B981 100%);
+  color: #FFFFFF;
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.34);
+  transition: transform 0.13s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.dsp-btn-score:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.45);
+  filter: brightness(1.06);
+}
+
+.dsp-btn-score:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.dsp-btn-score:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.dsp-btn-score:focus-visible {
+  outline: 2px solid var(--hc-gold, #F59E0B);
+  outline-offset: 2px;
+}
+
+/* Live Microphone VU Meter Bar */
+.dsp-vu-bar {
+  position: relative;
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+}
+
+.dsp-vu-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10B981 0%, #22C55E 55%, #F59E0B 82%, #EF4444 100%);
+  transition: width 0.06s linear;
+}
+
+/* 4-Metric Score Breakdown Grid */
+.dsp-score-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.dsp-score-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 12px 10px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  text-align: center;
+  min-width: 0;
+}
+
+.dsp-score-card.is-great {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.dsp-score-card.is-good {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.dsp-score-card.is-retry {
+  border-color: rgba(239, 68, 68, 0.50);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.dsp-score-val {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsp-score-card.is-great .dsp-score-val { color: #34D399; }
+.dsp-score-card.is-good .dsp-score-val { color: #FBBF24; }
+.dsp-score-card.is-retry .dsp-score-val { color: #F87171; }
+
+html[data-theme="light"] .dsp-score-card.is-great .dsp-score-val,
+[data-theme="light"] .dsp-score-card.is-great .dsp-score-val { color: #047857; }
+html[data-theme="light"] .dsp-score-card.is-good .dsp-score-val,
+[data-theme="light"] .dsp-score-card.is-good .dsp-score-val { color: #B45309; }
+html[data-theme="light"] .dsp-score-card.is-retry .dsp-score-val,
+[data-theme="light"] .dsp-score-card.is-retry .dsp-score-val { color: #B91C1C; }
+
+.dsp-score-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+/* Per-Character / Syllable Score Pills */
+.dsp-char-pills {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.dsp-char-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 64px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1.5px solid var(--border-strong);
+  text-align: center;
+}
+
+.dsp-char-pill.is-great {
+  border-color: #10B981;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.dsp-char-pill.is-good {
+  border-color: #F59E0B;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.dsp-char-pill.is-retry {
+  border-color: #EF4444;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.dsp-char-hanzi {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.dsp-char-tone,
+.dsp-char-score {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* F0 Pitch Contour Comparison Canvas */
+.dsp-pitch-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  max-width: 100%;
+}
+
+.dsp-pitch-canvas {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: 150px;
+  border-radius: 10px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+}
+
+.dsp-pitch-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+/* ==========================================================================
+   4. MULTI-NOTEBOOK HOME QUICK STRIP & FIRST-TIME GMAIL ONBOARDING MODAL
+   ========================================================================== */
+.home-notebooks-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 10px 0 14px 0;
+  padding: 12px 14px;
+  border-radius: 15px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.home-notebooks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.home-notebooks-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.home-notebooks-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.nb-custom-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.nb-custom-chip:hover {
+  border-color: var(--hc-jade-bright, #14B8A6);
+  background: var(--surface-3);
+  transform: translateY(-1px);
+}
+
+.nb-custom-chip.active,
+.nb-custom-chip[aria-pressed="true"] {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #FFFFFF;
+}
+
+.nb-custom-chip-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(15, 23, 42, 0.25);
+  color: inherit;
+}
+
+html[data-theme="light"] .nb-custom-chip-count,
+[data-theme="light"] .nb-custom-chip-count {
+  background: rgba(15, 23, 42, 0.10);
+}
+
+.nb-create-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px dashed rgba(20, 184, 166, 0.72);
+  background: rgba(13, 148, 136, 0.15);
+  color: #2DD4BF;
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.nb-create-btn:hover {
+  background: #0D9488;
+  border-style: solid;
+  border-color: #0D9488;
+  color: #FFFFFF;
+}
+
+html[data-theme="light"] .nb-create-btn,
+[data-theme="light"] .nb-create-btn {
+  background: #E6F7F5;
+  border-color: #0F766E;
+  color: #0F766E;
+}
+
+html[data-theme="light"] .nb-create-btn:hover,
+[data-theme="light"] .nb-create-btn:hover {
+  background: #0F766E;
+  color: #FFFFFF;
+}
+
+/* First-Time Gmail Onboarding Modal */
+.gmail-sync-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(8, 11, 18, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+
+.gmail-sync-modal.hidden {
+  display: none !important;
+}
+
+.gmail-sync-dialog {
+  width: 100%;
+  max-width: 460px;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 20px;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--ink);
+}
+
+.gmail-sync-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.gmail-sync-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.gmail-input-group {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+
+.gmail-input-group input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--ink);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+}
+
+.gmail-input-group input:focus {
+  outline: none;
+  border-color: var(--hc-jade-bright, #14B8A6);
+  box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.25);
+}
+
+.gmail-sync-code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px dashed var(--hc-jade-border, rgba(20, 184, 166, 0.50));
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.gmail-sync-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+/* ==========================================================================
+   5. 7.2M QUESTION BANK PAGINATION BAR (.v7-slot-pager, .v7-track-pills)
+   ========================================================================== */
+.v7-track-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 4px 2px 6px 2px;
+  margin-bottom: 10px;
+  max-width: 100%;
+}
+
+.v7-track-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.v7-track-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.v7-track-pill:hover {
+  border-color: var(--indigo);
+  color: var(--ink);
+}
+
+.v7-track-pill.active,
+.v7-track-pill[aria-pressed="true"] {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #FFFFFF;
+}
+
+.v7-slot-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 10px 0 12px 0;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.v7-pager-meta {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.v7-pager-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.v7-page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.v7-page-btn:hover:not(:disabled) {
+  border-color: var(--indigo);
+  background: var(--surface-3);
+}
+
+.v7-page-btn.active,
+.v7-page-btn[aria-current="page"] {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #FFFFFF;
+}
+
+.v7-page-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
+   6. 3-COLOR WRITING SCORE LEGEND (.wb-color-legend)
+   ========================================================================== */
+.wb-color-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin: 10px auto 4px auto;
+  padding: 8px 12px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.wb-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.wb-legend-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.wb-legend-dot.is-green,
+.wb-legend-dot-green {
+  background: #10B981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+}
+
+.wb-legend-dot.is-amber,
+.wb-legend-dot-amber,
+.wb-legend-dot-yellow {
+  background: #F59E0B;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
+}
+
+.wb-legend-dot.is-red,
+.wb-legend-dot-red {
+  background: #EF4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25);
+}
+
+/* ==========================================================================
+   7. TET 2027 FROSTED GLASS HARMONIZATION FOR V7 SURFACES
+   ========================================================================== */
+html[data-bg-theme="tet2027"] .dsp-studio,
+html[data-bg-theme="tet2027"] .home-notebooks-strip,
+html[data-bg-theme="tet2027"] .syn-ant-block,
+html:not([data-bg-theme]) .dsp-studio,
+html:not([data-bg-theme]) .home-notebooks-strip,
+html:not([data-bg-theme]) .syn-ant-block {
+  background: var(--hc-tet-glass-dark, rgba(15, 23, 42, 0.88));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+html[data-bg-theme="tet2027"][data-theme="light"] .dsp-studio,
+html[data-bg-theme="tet2027"][data-theme="light"] .home-notebooks-strip,
+html[data-bg-theme="tet2027"][data-theme="light"] .syn-ant-block,
+html:not([data-bg-theme])[data-theme="light"] .dsp-studio,
+html:not([data-bg-theme])[data-theme="light"] .home-notebooks-strip,
+html:not([data-bg-theme])[data-theme="light"] .syn-ant-block {
+  background: var(--hc-tet-glass-light, rgba(255, 253, 249, 0.92));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* ==========================================================================
+   8. RESPONSIVE MOBILE 390px — ZERO HORIZONTAL OVERFLOW
+   ========================================================================== */
+@media (max-width: 767px) {
+  .dsp-studio {
+    padding: 12px;
+    gap: 11px;
+  }
+
+  .dsp-score-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .dsp-rec-controls {
+    gap: 7px;
+  }
+
+  .dsp-rec-btn,
+  .dsp-btn-score {
+    flex: 1 1 calc(50% - 6px);
+    padding: 9px 12px;
+    font-size: 13px;
+  }
+
+  .dsp-pitch-canvas {
+    height: 128px;
+  }
+
+  .v7-slot-pager {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 9px 10px;
+  }
+
+  .v7-pager-controls {
+    justify-content: space-between;
+  }
+
+  .gmail-input-group {
+    flex-direction: column;
+  }
+
+  .gmail-sync-dialog {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 420px) {
+  .voice-pill-btn {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
+  .voice-pill-neural {
+    font-size: 10px;
+  }
+
+  .syn-pill,
+  .ant-pill,
+  .syn-ant-pill {
+    flex: 1 1 calc(50% - 6px);
+    min-width: 0;
+    max-width: 100%;
+    padding: 8px 10px;
+  }
+
+  .home-notebooks-strip {
+    padding: 10px;
+  }
+
+  .nb-custom-chip,
+  .nb-create-btn {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .hsk-vi-toggle-btn {
+    padding: 5px 9px;
+    font-size: 11.5px;
+  }
+
+  .wb-color-legend {
+    gap: 7px 10px;
+    padding: 7px 9px;
+    font-size: 11.5px;
+  }
+}
+
+/* ==========================================================================
+   9. ACCESSIBILITY & PRINT SAFETY
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .syn-pill,
+  .ant-pill,
+  .syn-ant-pill,
+  .hsk-vi-toggle-btn,
+  .dsp-rec-btn,
+  .dsp-btn-score,
+  .dsp-vu-fill,
+  .nb-custom-chip,
+  .nb-create-btn,
+  .v7-track-pill,
+  .v7-page-btn {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media print {
+  .gmail-sync-modal,
+  .dsp-rec-controls,
+  .v7-slot-pager,
+  .v7-track-pills,
+  .hsk-vi-toggle-btn {
+    display: none !important;
+  }
+}

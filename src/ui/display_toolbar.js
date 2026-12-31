@@ -19,6 +19,7 @@ import {
   getDisplayPrefs,
   loadDisplayPrefs,
   refreshScriptNodesInDom,
+  setHideExercisePinyin,
   setScriptMode,
   subscribeDisplayPrefs,
   toggleHidePinyin,
@@ -26,14 +27,30 @@ import {
   toggleHideVietnamese,
 } from '../services/display_prefs.js';
 import { toTraditional } from '../services/dict_engine.js';
-import { getVoicePrefs, setVoicePrefs } from '../services/speech_engine.js';
+import {
+  VOICE_PREFS_STORAGE_KEY,
+  getVoicePrefs,
+  setVoicePrefs,
+} from '../services/speech_engine.js';
 
 const VOICE_PREFS_EVENT = 'hancidian:voice-prefs-changed';
 const mountedToolbarMap = new WeakMap();
 
 const VOICE_BUTTONS = Object.freeze([
-  { gender: 'female', label: '👩 Nữ AI', title: 'Giọng Nữ AI tự nhiên (zh-CN-XiaoxiaoNeural — Mặc định)' },
-  { gender: 'male', label: '👨 Nam AI', title: 'Giọng Nam AI tự nhiên (zh-CN-YunxiNeural)' },
+  {
+    gender: 'female',
+    shortLabel: '👩 Nữ AI',
+    neuralTag: ' · Xiaoxiao',
+    label: '👩 Nữ AI · Xiaoxiao',
+    title: 'Giọng Nữ AI Neural thật (zh-CN-XiaoxiaoNeural — Mặc định toàn ứng dụng)',
+  },
+  {
+    gender: 'male',
+    shortLabel: '👨 Nam AI',
+    neuralTag: ' · Yunxi',
+    label: '👨 Nam AI · Yunxi',
+    title: 'Giọng Nam AI Neural thật (zh-CN-YunxiNeural — Toàn ứng dụng)',
+  },
 ]);
 
 const SCRIPT_BUTTONS = Object.freeze([
@@ -159,18 +176,34 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
   }
 
   const voiceGroup = doc.createElement('div');
-  voiceGroup.id = 'voiceGenderGroup';
+  const existingVoiceGroup =
+    typeof doc.getElementById === 'function' ? doc.getElementById('voiceGenderGroup') : null;
+  if (!existingVoiceGroup) {
+    voiceGroup.id = 'voiceGenderGroup';
+  }
   voiceGroup.className = 'voice-gender-group';
   voiceGroup.setAttribute('role', 'group');
-  voiceGroup.setAttribute('aria-label', 'Chọn giọng đọc AI Nam hoặc Nữ');
+  voiceGroup.setAttribute('aria-label', 'Chọn giọng đọc AI Neural Nữ Xiaoxiao hoặc Nam Yunxi');
 
   const voiceBtns = [];
   for (const spec of VOICE_BUTTONS) {
-    const vBtn = createToolbarButton(doc, 'voice-pill-btn', spec.label);
+    const vBtn = createToolbarButton(doc, 'voice-pill-btn', '');
     vBtn.dataset.voiceGender = spec.gender;
     vBtn.title = spec.title;
+    vBtn.setAttribute('aria-label', spec.title);
     vBtn.setAttribute('aria-pressed', spec.gender === 'female' ? 'true' : 'false');
     if (spec.gender === 'female') vBtn.classList.add('active');
+
+    const mainSpan = doc.createElement('span');
+    mainSpan.className = 'voice-pill-main';
+    mainSpan.textContent = spec.shortLabel;
+
+    const neuralSpan = doc.createElement('span');
+    neuralSpan.className = 'voice-pill-neural';
+    neuralSpan.textContent = spec.neuralTag;
+
+    vBtn.appendChild(mainSpan);
+    vBtn.appendChild(neuralSpan);
     voiceGroup.appendChild(vBtn);
     voiceBtns.push(vBtn);
   }
@@ -182,8 +215,11 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
 
   let lastScriptMode = initialPrefs.scriptMode;
 
-  function renderVoiceState() {
-    const vPrefs = getVoicePrefs();
+  function renderVoiceState(overridePrefs = null) {
+    const vPrefs =
+      overridePrefs && typeof overridePrefs === 'object' && overridePrefs.gender
+        ? overridePrefs
+        : getVoicePrefs();
     const activeGender = vPrefs.gender === 'male' ? 'male' : 'female';
     for (const vBtn of voiceBtns) {
       const isCurrent = vBtn.dataset.voiceGender === activeGender;
@@ -193,10 +229,11 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
   }
 
   function renderState(prefs) {
-    const hidePy = Boolean(prefs.hidePinyin);
-    const hideVi = Boolean(prefs.hideVietnamese);
-    const hideSinoVi = Boolean(prefs.hideSinoVi);
-    const scriptMode = normalizeScriptMode(prefs.scriptMode);
+    const safePrefs = prefs && typeof prefs === 'object' ? prefs : getDisplayPrefs();
+    const hidePy = Boolean(safePrefs.hidePinyin || safePrefs.hideExercisePinyin);
+    const hideVi = Boolean(safePrefs.hideVietnamese);
+    const hideSinoVi = Boolean(safePrefs.hideSinoVi);
+    const scriptMode = normalizeScriptMode(safePrefs.scriptMode);
 
     btnPinyin.textContent = hidePy ? '👁 Hiện Pinyin' : '👁 Ẩn Pinyin';
     btnPinyin.setAttribute('aria-pressed', hidePy ? 'true' : 'false');
@@ -220,9 +257,13 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
   }
 
   function onPinyinClick() {
-    const next = toggleHidePinyin();
-    if (next.hidePinyin) {
-      hostAdapter?.showToast?.('Đã che Pinyin — chạm trực tiếp vào dòng mờ để hé xem');
+    const current = getDisplayPrefs();
+    const next =
+      current.hideExercisePinyin && !current.hidePinyin
+        ? setHideExercisePinyin(false)
+        : toggleHidePinyin();
+    if (next.hidePinyin || next.hideExercisePinyin) {
+      hostAdapter?.showToast?.('Đã che Pinyin toàn ứng dụng — chạm trực tiếp vào dòng mờ để hé xem');
     }
   }
 
@@ -252,20 +293,31 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
     const gender = target?.dataset?.voiceGender;
     if (!gender) return;
     const next = setVoicePrefs({ gender });
-    renderVoiceState();
+    renderVoiceState(next);
     const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
     if (win && typeof win.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
       win.dispatchEvent(new CustomEvent(VOICE_PREFS_EVENT, { detail: next }));
     }
     hostAdapter?.showToast?.(
       next.gender === 'male'
-        ? '👨 Đã chuyển sang Giọng Nam AI (Yunxi) toàn ứng dụng'
-        : '👩 Đã chuyển sang Giọng Nữ AI (Xiaoxiao) toàn ứng dụng',
+        ? '👨 Đã chuyển sang Giọng Nam AI Neural (Yunxi) toàn ứng dụng'
+        : '👩 Đã chuyển sang Giọng Nữ AI Neural (Xiaoxiao) toàn ứng dụng',
     );
   }
 
-  function onExternalVoiceChange() {
-    renderVoiceState();
+  function onExternalVoiceChange(event) {
+    renderVoiceState(event?.detail || null);
+  }
+
+  function onStorageChange(event) {
+    if (!event || !event.key || event.key === VOICE_PREFS_STORAGE_KEY) {
+      renderVoiceState();
+    }
+    if (!event || !event.key || event.key.includes('display_prefs')) {
+      const fresh = loadDisplayPrefs();
+      renderState(fresh);
+      applyDisplayPrefsToDocument(doc);
+    }
   }
 
   btnPinyin.addEventListener('click', onPinyinClick);
@@ -279,6 +331,7 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
   }
   const hostWin = doc.defaultView || (typeof window !== 'undefined' ? window : null);
   hostWin?.addEventListener?.(VOICE_PREFS_EVENT, onExternalVoiceChange);
+  hostWin?.addEventListener?.('storage', onStorageChange);
 
   // Subscribe to global prefs so every mounted toolbar stays 100% synced
   const unsubscribe = subscribeDisplayPrefs((prefs) => {
@@ -322,6 +375,7 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
         vBtn.removeEventListener('click', onVoiceClick);
       }
       hostWin?.removeEventListener?.(VOICE_PREFS_EVENT, onExternalVoiceChange);
+      hostWin?.removeEventListener?.('storage', onStorageChange);
       if (mountedToolbarMap.get(containerEl) === controller) {
         mountedToolbarMap.delete(containerEl);
       }

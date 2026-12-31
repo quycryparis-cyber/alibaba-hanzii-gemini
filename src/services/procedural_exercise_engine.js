@@ -17,8 +17,12 @@ import {
   POS_PROFILES,
   POS_PROFILE_META,
   PRACTICE_V3_DEFAULTS,
+  QUESTIONS_PER_WORD_V7,
+  TOTAL_PROCEDURAL_QUESTIONS,
   normalizeScriptMode,
 } from '../core/v3_contracts.js';
+
+export { QUESTIONS_PER_WORD_V7, TOTAL_PROCEDURAL_QUESTIONS };
 import {
   cleanDictGlossNatural,
   polishExerciseSentenceVi,
@@ -4117,7 +4121,8 @@ export function buildWordPracticePackV3(wordObj, options = {}) {
     visual_card: visualCard,
     stats: {
       base_catalog_words: 72000,
-      base_catalog_exercises: 720000,
+      base_catalog_exercises: TOTAL_PROCEDURAL_QUESTIONS,
+      questions_per_word: QUESTIONS_PER_WORD_V7,
       mc_count: mcQuizzes.length,
       translation_count: translationDrills.length,
       example_count: examples.length,
@@ -4309,39 +4314,87 @@ export function buildRandomCatalogDrill({
   const trueFalse = [];
   const spotError = [];
   const audioQuiz = [];
+  const sampledSlots = [];
   let imageGuess = null;
 
   for (let i = 0; i < picked.length; i += 1) {
     const word = picked[i];
     const subSeed = ((resolvedSeed + i * 97 + 13) >>> 0);
-    const pack = buildWordPracticePackV3(word, {
+    const slotBase = (resolvedSeed + i * 37) % QUESTIONS_PER_WORD_V7;
+
+    // Sample across all 100 slots (T0..T9) for full 7,200,000-question coverage
+    const mcTrackSlot = ((slotBase % 5) * 10) + ((resolvedSeed + i * 7) % 10); // T0..T4 (00..49)
+    const mcPick = buildWordQuestionSlot(word, mcTrackSlot, {
       seed: subSeed,
       samplePool: samplePool || pool,
       scriptMode: resolvedScript,
-      includeRelatedChain: false,
-      includeVisualCard: false,
     });
-
-    const mcPick = pack.mc_quizzes[(resolvedSeed + i) % pack.mc_quizzes.length];
     mcQuizzes.push(mcPick);
+    sampledSlots.push({ w: word.w, slotIndex: mcTrackSlot, track: mcPick.track });
 
     if (translationDrills.length < Math.max(4, Math.ceil(targetCount / 2))) {
-      translationDrills.push(pack.translation_drills[i % pack.translation_drills.length]);
+      // Sample VI->ZH (60..64) so translation drills remain directly gradable in Chinese
+      const trSlot = 60 + ((resolvedSeed + i * 3) % 5);
+      translationDrills.push(
+        buildWordQuestionSlot(word, trSlot, {
+          seed: subSeed,
+          samplePool: samplePool || pool,
+          scriptMode: resolvedScript,
+        }),
+      );
+      sampledSlots.push({ w: word.w, slotIndex: trSlot, track: 6 });
     }
     if (wordOrderPuzzles.length < 3) {
-      wordOrderPuzzles.push(pack.word_order_puzzles[i % pack.word_order_puzzles.length]);
+      const woSlot = 70 + ((resolvedSeed + i * 3) % 10);
+      wordOrderPuzzles.push(
+        buildWordQuestionSlot(word, woSlot, {
+          seed: subSeed,
+          samplePool: samplePool || pool,
+          scriptMode: resolvedScript,
+        }),
+      );
+      sampledSlots.push({ w: word.w, slotIndex: woSlot, track: 7 });
     }
     if (trueFalse.length < 3) {
-      trueFalse.push(pack.variants.true_false[i % pack.variants.true_false.length]);
+      const tfSlot = 80 + ((resolvedSeed + i * 3) % 10);
+      trueFalse.push(
+        buildWordQuestionSlot(word, tfSlot, {
+          seed: subSeed,
+          samplePool: samplePool || pool,
+          scriptMode: resolvedScript,
+        }),
+      );
+      sampledSlots.push({ w: word.w, slotIndex: tfSlot, track: 8 });
     }
     if (spotError.length < 2) {
-      spotError.push(pack.variants.spot_error[i % pack.variants.spot_error.length]);
+      const seSlot = 50 + ((resolvedSeed + i * 3) % 10);
+      spotError.push(
+        buildWordQuestionSlot(word, seSlot, {
+          seed: subSeed,
+          samplePool: samplePool || pool,
+          scriptMode: resolvedScript,
+        }),
+      );
+      sampledSlots.push({ w: word.w, slotIndex: seSlot, track: 5 });
     }
     if (audioQuiz.length < 2) {
-      audioQuiz.push(pack.variants.audio_quiz[i % pack.variants.audio_quiz.length]);
+      const aqSlot = 90 + ((resolvedSeed + i) % 4);
+      audioQuiz.push(
+        buildWordQuestionSlot(word, aqSlot, {
+          seed: subSeed,
+          samplePool: samplePool || pool,
+          scriptMode: resolvedScript,
+        }),
+      );
+      sampledSlots.push({ w: word.w, slotIndex: aqSlot, track: 9 });
     }
     if (!imageGuess) {
-      imageGuess = pack.variants.image_guess;
+      imageGuess = buildWordQuestionSlot(word, 99, {
+        seed: subSeed,
+        samplePool: samplePool || pool,
+        scriptMode: resolvedScript,
+      });
+      sampledSlots.push({ w: word.w, slotIndex: 99, track: 9 });
     }
   }
 
@@ -4353,7 +4406,7 @@ export function buildRandomCatalogDrill({
   const items = [];
   const pushWithKind = (kind, arr) => {
     for (const entry of arr) {
-      if (entry) items.push({ kind, ...entry });
+      if (entry) items.push({ ...entry, kind });
     }
   };
   if (mode === 'mc') {
@@ -4365,20 +4418,20 @@ export function buildRandomCatalogDrill({
   } else if (mode === 'true_false') {
     pushWithKind('true_false', trueFalse);
   } else if (mode === 'matching') {
-    if (matching4x4) items.push({ kind: 'matching_4x4', ...matching4x4 });
+    if (matching4x4) items.push({ ...matching4x4, kind: 'matching_4x4' });
   } else if (mode === 'spot_error') {
     pushWithKind('spot_error', spotError);
   } else if (mode === 'audio') {
     pushWithKind('audio_quiz', audioQuiz);
   } else if (mode === 'image_guess') {
-    if (imageGuess) items.push({ kind: 'image_guess', ...imageGuess });
+    if (imageGuess) items.push({ ...imageGuess, kind: 'image_guess' });
   } else {
     pushWithKind('mc', mcQuizzes.slice(0, 4));
     pushWithKind('true_false', trueFalse.slice(0, 2));
-    if (matching4x4) items.push({ kind: 'matching_4x4', ...matching4x4 });
+    if (matching4x4) items.push({ ...matching4x4, kind: 'matching_4x4' });
     pushWithKind('spot_error', spotError.slice(0, 2));
     pushWithKind('audio_quiz', audioQuiz.slice(0, 2));
-    if (imageGuess) items.push({ kind: 'image_guess', ...imageGuess });
+    if (imageGuess) items.push({ ...imageGuess, kind: 'image_guess' });
     pushWithKind('word_order', wordOrderPuzzles.slice(0, 2));
     pushWithKind('translation', translationDrills.slice(0, 3));
   }
@@ -4402,6 +4455,7 @@ export function buildRandomCatalogDrill({
       vi: p.short_vi,
       hsk: p.hsk,
     })),
+    sampled_slots: sampledSlots,
     mc_quizzes: mcQuizzes,
     translation_drills: translationDrills,
     word_order_puzzles: wordOrderPuzzles,
@@ -4413,9 +4467,1911 @@ export function buildRandomCatalogDrill({
     items,
     stats: {
       base_catalog_words: 72000,
-      base_catalog_exercises: 720000,
+      base_catalog_exercises: TOTAL_PROCEDURAL_QUESTIONS,
+      questions_per_word: QUESTIONS_PER_WORD_V7,
       total_items: items.length,
       elapsed_ms: elapsedMs,
     },
+  };
+}
+
+// ============================================================================
+// 10. 7,200,000-Question O(1) Lazy Address Space (72,000 Words x 100 Slots)
+//     G in [0 .. 7,199,999] -> wordIdx = floor(G / 100), slotIndex = G % 100
+//     track = floor(slotIndex / 10) in [0..9], variant = slotIndex % 10 in [0..9]
+// ============================================================================
+
+export const SKILL_TRACKS_V7 = Object.freeze([
+  Object.freeze({ id: 0, code: 'T0', label_vi: 'Nghĩa & Sắc thái ngữ cảnh' }),
+  Object.freeze({ id: 1, code: 'T1', label_vi: 'Pinyin, Thanh điệu & Biến âm' }),
+  Object.freeze({ id: 2, code: 'T2', label_vi: 'Điền khuyết ngữ cảnh' }),
+  Object.freeze({ id: 3, code: 'T3', label_vi: 'Ngữ pháp, Lượng từ, Bộ thủ & Hán Việt' }),
+  Object.freeze({ id: 4, code: 'T4', label_vi: 'Chữ viết Giản ⇄ Phồn & Tự dạng' }),
+  Object.freeze({ id: 5, code: 'T5', label_vi: 'Tìm lỗi sai & Bắt bệnh ngữ pháp' }),
+  Object.freeze({ id: 6, code: 'T6', label_vi: 'Dịch 2 chiều Trung ⇄ Việt' }),
+  Object.freeze({ id: 7, code: 'T7', label_vi: 'Sắp xếp câu chuẩn ngữ pháp' }),
+  Object.freeze({ id: 8, code: 'T8', label_vi: 'Phán đoán Đúng / Sai ngữ cảnh' }),
+  Object.freeze({ id: 9, code: 'T9', label_vi: 'Nghe hiểu, Ghép cặp 4×4 & Đuổi hình' }),
+]);
+
+const T0_PRAGMATIC_DOMAINS = Object.freeze([
+  { id: 'doi_song', label: 'Đời sống hằng ngày', cnLead: '在日常生活中，', pyLead: 'Zài rìcháng shēnghuó zhōng, ', viLead: 'Trong đời sống hằng ngày, ', qFmt: 'Trong ngữ cảnh Đời sống hằng ngày, từ “{w}” {py} mang nghĩa tiếng Việt sát nhất là gì?' },
+  { id: 'cong_so', label: 'Công sở & Hội họp', cnLead: '在办公室开会时，', pyLead: 'Zài bàngōngshì kāihuì shí, ', viLead: 'Khi họp ở văn phòng, ', qFmt: 'Trong môi trường Công sở & Hội họp, từ “{w}” {py} diễn đạt ý nào sau đây?' },
+  { id: 'du_lich', label: 'Du lịch & Khám phá', cnLead: '出门旅游的时候，', pyLead: 'Chūmén lǚyóu de shíhou, ', viLead: 'Khi đi du lịch xa, ', qFmt: 'Khi giao tiếp Du lịch & Khám phá, nghe thấy từ “{w}” {py} bạn hiểu là gì?' },
+  { id: 'hoc_duong', label: 'Học đường & Tự học', cnLead: '在课堂讨论中，', pyLead: 'Zài kètáng tǎolùn zhōng, ', viLead: 'Trong buổi thảo luận trên lớp, ', qFmt: 'Trong bối cảnh Học đường & Tự học, chọn nghĩa chuẩn nhất của từ “{w}” {py}:' },
+  { id: 'thuong_mai', label: 'Thương mại & Đối tác', cnLead: '跟客户沟通时，', pyLead: 'Gēn kèhù gōutōng shí, ', viLead: 'Khi trao đổi với khách hàng, ', qFmt: 'Trong giao dịch Thương mại & Đối tác, từ “{w}” {py} mang sắc thái nghĩa nào?' },
+  { id: 'gia_dinh', label: 'Gia đình & Người thân', cnLead: '晚上在家里聊天时，', pyLead: 'Wǎnshang zài jiā lǐ liáotiān shí, ', viLead: 'Buổi tối trò chuyện ở nhà, ', qFmt: 'Trong hội thoại Gia đình & Người thân, người nói dùng “{w}” {py} với nghĩa nào?' },
+  { id: 'am_thuc', label: 'Ẩm thực & Gặp gỡ', cnLead: '周末和朋友聚餐时，', pyLead: 'Zhōumò hé péngyou jùcān shí, ', viLead: 'Cuối tuần đi ăn cùng bạn bè, ', qFmt: 'Khi trò chuyện về Ẩm thực & Gặp gỡ, từ “{w}” {py} tương ứng với nghĩa Việt nào?' },
+  { id: 'suc_khoe', label: 'Sức khỏe & Sinh hoạt', cnLead: '平时注意生活节奏时，', pyLead: 'Píngshí zhùyì shēnghuó jiézòu shí, ', viLead: 'Khi giữ nhịp sống lành mạnh, ', qFmt: 'Trong chủ đề Sức khỏe & Sinh hoạt, từ “{w}” {py} chỉ điều gì dưới đây?' },
+  { id: 'cong_nghe', label: 'Công nghệ & Trực tuyến', cnLead: '在网上查阅资料时，', pyLead: 'Zài wǎngshàng cháyuè zīliào shí, ', viLead: 'Khi tra cứu tài liệu trực tuyến, ', qFmt: 'Khi đọc nội dung Công nghệ & Trực tuyến, từ “{w}” {py} có nghĩa chính xác là gì?' },
+  { id: 'trang_trong', label: 'Văn phong trang trọng', cnLead: '在正式书面报告里，', pyLead: 'Zài zhèngshì shūmiàn bàogào lǐ, ', viLead: 'Trong báo cáo chính thức, ', qFmt: 'Ở sắc thái Văn phong trang trọng, chọn giải nghĩa chuẩn cho từ “{w}” {py}:' },
+]);
+
+const TONE_LABELS_VI = Object.freeze({
+  1: 'Thanh 1 (ngang cao)',
+  2: 'Thanh 2 (đi lên)',
+  3: 'Thanh 3 (xuống rồi lên)',
+  4: 'Thanh 4 (dứt khoát xuống)',
+  5: 'Thanh nhẹ (khinh thanh)',
+});
+
+const INITIAL_CONTRAST_PAIRS = Object.freeze([
+  ['zh', 'z'], ['z', 'zh'],
+  ['ch', 'c'], ['c', 'ch'],
+  ['sh', 's'], ['s', 'sh'],
+  ['n', 'l'], ['l', 'n'],
+  ['f', 'h'], ['h', 'f'],
+  ['j', 'q'], ['q', 'x'], ['x', 's'],
+  ['b', 'p'], ['p', 'b'],
+  ['d', 't'], ['t', 'd'],
+  ['g', 'k'], ['k', 'g'],
+  ['r', 'l'],
+]);
+
+const FINAL_CONTRAST_PAIRS = Object.freeze([
+  ['īng', 'īn'], ['íng', 'ín'], ['ǐng', 'ǐn'], ['ìng', 'ìn'], ['ing', 'in'],
+  ['īn', 'īng'], ['ín', 'íng'], ['ǐn', 'ǐng'], ['ìn', 'ìng'], ['in', 'ing'],
+  ['ēng', 'ēn'], ['éng', 'én'], ['ěng', 'ěn'], ['èng', 'èn'], ['eng', 'en'],
+  ['ēn', 'ēng'], ['én', 'éng'], ['ěn', 'ěng'], ['èn', 'èng'], ['en', 'eng'],
+  ['āng', 'ān'], ['áng', 'án'], ['ǎng', 'ǎn'], ['àng', 'àn'], ['ang', 'an'],
+  ['ān', 'āng'], ['án', 'áng'], ['ǎn', 'ǎng'], ['àn', 'àng'], ['an', 'ang'],
+  ['ōng', 'ēng'], ['óng', 'éng'], ['ǒng', 'ěng'], ['òng', 'èng'],
+  ['āo', 'ōu'], ['áo', 'óu'], ['ǎo', 'ǒu'], ['ào', 'òu'],
+  ['ōu', 'āo'], ['óu', 'áo'], ['ǒu', 'ǎo'], ['òu', 'ào'],
+  ['āi', 'ēi'], ['ái', 'éi'], ['ǎi', 'ěi'], ['ài', 'èi'],
+  ['ēi', 'āi'], ['éi', 'ái'], ['ěi', 'ǎi'], ['èi', 'ài'],
+  ['ǖ', 'ū'], ['ǘ', 'ú'], ['ǚ', 'ǔ'], ['ǜ', 'ù'],
+]);
+
+const PINYIN_SYLLABLE_EXTRACT_RE = /(?:zh|ch|sh|[bpmfdtnlgkhjqxrzcsyw])?(?:[iīíǐì][aāáǎà]ng|[uūúǔù][aāáǎà]ng|[iīíǐì][oōóǒò]ng|[iīíǐì][aāáǎà]o|[iīíǐì][aāáǎà]n|[uūúǔù][aāáǎà]i|[uūúǔù][aāáǎà]n|[aāáǎà]ng|[eēéěè]ng|[iīíǐì]ng|[oōóǒò]ng|[aāáǎà]i|[eēéěè]i|[aāáǎà]o|[oōóǒò]u|[aāáǎà]n|[eēéěè]n|[iīíǐì]n|[uūúǔù]n|[iīíǐì][aāáǎà]|[iīíǐì][eēéěè]|[iīíǐì][uūúǔù]|[uūúǔù][aāáǎà]|[uūúǔù][oōóǒò]|[uūúǔù][iīíǐì]|[uūúǔùüǖǘǚǜ][eēéěè]|[eēéěè]r|[aāáǎàeēéěèiīíǐìoōóǒòuūúǔùüǖǘǚǜ])r?/gi;
+
+function extractPinyinSyllables(py) {
+  const clean = String(py || '').trim().toLowerCase();
+  if (!clean) return [];
+  const pieces = clean.split(/[\s'·/-]+/).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < pieces.length; i += 1) {
+    const matches = pieces[i].match(PINYIN_SYLLABLE_EXTRACT_RE);
+    if (matches && matches.length > 0) {
+      for (let j = 0; j < matches.length; j += 1) out.push(matches[j]);
+    } else {
+      out.push(pieces[i]);
+    }
+  }
+  return out;
+}
+
+function detectSyllableTone(syl) {
+  const s = String(syl || '');
+  if (/[āēīōūǖĀĒĪŌŪǕ]/.test(s)) return 1;
+  if (/[áéíóúǘÁÉÍÓÚǗ]/.test(s)) return 2;
+  if (/[ǎěǐǒǔǚǍĚǏǑǓǙ]/.test(s)) return 3;
+  if (/[àèìòùǜÀÈÌÒÙǛ]/.test(s)) return 4;
+  return 5;
+}
+
+function buildInitialContrastDistractors(py) {
+  const src = String(py || '').trim();
+  const out = [];
+  const seen = new Set([src.toLowerCase()]);
+  for (let i = 0; i < INITIAL_CONTRAST_PAIRS.length && out.length < 3; i += 1) {
+    const [from, to] = INITIAL_CONTRAST_PAIRS[i];
+    const re = new RegExp(`(^|[\\s'·])${from}`, 'i');
+    if (re.test(src)) {
+      const mut = src.replace(re, `$1${to}`);
+      if (mut && !seen.has(mut.toLowerCase())) {
+        seen.add(mut.toLowerCase());
+        out.push(mut);
+      }
+    }
+  }
+  if (out.length < 3) {
+    for (const d of generateToneDistractors(src)) {
+      if (out.length >= 3) break;
+      if (!seen.has(d.toLowerCase())) {
+        seen.add(d.toLowerCase());
+        out.push(d);
+      }
+    }
+  }
+  return out;
+}
+
+function buildFinalContrastDistractors(py) {
+  const src = String(py || '').trim();
+  const out = [];
+  const seen = new Set([src.toLowerCase()]);
+  for (let i = 0; i < FINAL_CONTRAST_PAIRS.length && out.length < 3; i += 1) {
+    const [from, to] = FINAL_CONTRAST_PAIRS[i];
+    if (src.includes(from)) {
+      const mut = src.replace(from, to);
+      if (mut && !seen.has(mut.toLowerCase())) {
+        seen.add(mut.toLowerCase());
+        out.push(mut);
+      }
+    }
+  }
+  if (out.length < 3) {
+    for (const d of generateToneDistractors(src)) {
+      if (out.length >= 3) break;
+      if (!seen.has(d.toLowerCase())) {
+        seen.add(d.toLowerCase());
+        out.push(d);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * O(1) single-sentence generator for a specific variant (0..9), POS-validated with 0 tense clashes.
+ */
+function buildSingleSlotSentence(norm, profile, variant, prng) {
+  const w = norm.w;
+  const py = norm.py;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+  const mw = getFirstMeasureWord(norm);
+  const v = ((variant % 10) + 10) % 10;
+
+  const s1 = SUBJECT_SLOTS[(v * 3 + randInt(prng, 2)) % SUBJECT_SLOTS.length];
+  const s2 = SUBJECT_SLOTS[(v * 3 + 5 + randInt(prng, 2)) % SUBJECT_SLOTS.length];
+  const tmPast = PAST_TIME_SLOTS[v % PAST_TIME_SLOTS.length];
+  const tmHabit = HABIT_TIME_SLOTS[v % HABIT_TIME_SLOTS.length];
+  const tmFuture = FUTURE_TIME_SLOTS[v % FUTURE_TIME_SLOTS.length];
+  const plPhys = PHYSICAL_PLACE_SLOTS[v % PHYSICAL_PLACE_SLOTS.length];
+  const plCtx = CONTEXT_PLACE_SLOTS[v % CONTEXT_PLACE_SLOTS.length];
+  const concreteSubtype = profile === POS_PROFILES.NOUN_CONCRETE ? classifyConcreteSubtype(norm) : '';
+
+  const ctx = { w, py, shortVi, mw, s1, s2, tmPast, tmHabit, tmFuture, plPhys, plCtx, concreteSubtype };
+  const profFrames = buildProfileFrames(profile, ctx);
+  let chosen;
+  if (v < profFrames.length) {
+    chosen = profFrames[v];
+  } else {
+    const fn = UNIVERSAL_FRAME_FNS[(v - profFrames.length) % UNIVERSAL_FRAME_FNS.length];
+    chosen = fn(ctx);
+  }
+  return {
+    cn: chosen.cn,
+    tr: toTraditional(chosen.cn),
+    py: chosen.py || synthesizePinyinFast(chosen.cn, norm),
+    vi: fastPolishVi(chosen.vi, w),
+    tag: chosen.tag || 'giao_tiep',
+  };
+}
+
+function buildDomainContextSentence(norm, profile, domain, prng) {
+  const w = norm.w;
+  const py = norm.py;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+  const s1 = SUBJECT_SLOTS[randInt(prng, SUBJECT_SLOTS.length)];
+  const mw = getFirstMeasureWord(norm);
+  const mwW = mw ? mw.w : (POS_PROFILE_META[profile]?.default_mw || '个');
+  const mwPy = mw ? (mw.py || getSingleCharPinyin(mw.w) || 'gè') : (getSingleCharPinyin(mwW) || 'gè');
+
+  let bodyCn;
+  let bodyPy;
+  let bodyVi;
+  if (profile === POS_PROFILES.VERB_ACTION) {
+    bodyCn = `${s1.cn}经常会认真${w}。`;
+    bodyPy = `${s1.py} jīngcháng huì rènzhēn ${py}.`;
+    bodyVi = `${s1.vi} thường xuyên nghiêm túc ${shortVi}.`;
+  } else if (profile === POS_PROFILES.ADJ_STATE) {
+    bodyCn = `${s1.cn}觉得整体安排非常${w}。`;
+    bodyPy = `${s1.py} juéde zhěngtǐ ānpái fēicháng ${py}.`;
+    bodyVi = `${s1.vi} thấy cách sắp xếp chung rất ${shortVi}.`;
+  } else if (profile === POS_PROFILES.MEASURE_WORD) {
+    bodyCn = `${s1.cn}顺手准备了两${w}常用物品。`;
+    bodyPy = `${s1.py} shùnshǒu zhǔnbèi le liǎng ${py} chángyòng wùpǐn.`;
+    bodyVi = `${s1.vi} tiện tay chuẩn bị hai ${shortVi} vật dụng quen thuộc.`;
+  } else if (profile === POS_PROFILES.PROPER_SURNAME) {
+    bodyCn = `${s1.cn}经常和那位${w}老师交流意见。`;
+    bodyPy = `${s1.py} jīngcháng hé nà wèi ${py} lǎoshī jiāoliú yìjiàn.`;
+    bodyVi = `${s1.vi} hay trao đổi ý kiến với thầy giáo họ ${w}.`;
+  } else if (profile === POS_PROFILES.NOUN_CONCRETE) {
+    const sub = classifyConcreteSubtype(norm);
+    if (sub === 'person_role') {
+      bodyCn = `${s1.cn}遇到了一位热情的${w}。`;
+      bodyPy = `${s1.py} yùdào le yí wèi rèqíng de ${py}.`;
+      bodyVi = `${s1.vi} gặp một ${shortVi} rất nhiệt tình.`;
+    } else if (sub === 'place_org') {
+      bodyCn = `${s1.cn}顺路去了附近那个${w}。`;
+      bodyPy = `${s1.py} shùnlù qù le fùjìn nàge ${py}.`;
+      bodyVi = `${s1.vi} tiện đường ghé qua ${shortVi} gần đó.`;
+    } else if (sub === 'goods_object') {
+      bodyCn = `${s1.cn}仔细核对了一${mwW}${w}。`;
+      bodyPy = `${s1.py} zǐxì héduì le yī ${mwPy} ${py}.`;
+      bodyVi = `${s1.vi} kiểm tra kỹ một ${shortVi}.`;
+    } else {
+      bodyCn = `${s1.cn}主动聊起了“${w}”。`;
+      bodyPy = `${s1.py} zhǔdòng liáoqǐ le "${py}".`;
+      bodyVi = `${s1.vi} chủ động nhắc đến ${shortVi}.`;
+    }
+  } else if (profile === POS_PROFILES.NOUN_ABSTRACT) {
+    bodyCn = `${s1.cn}特别重视${w}带来的变化。`;
+    bodyPy = `${s1.py} tèbié zhòngshì ${py} dàilái de biànhuà.`;
+    bodyVi = `${s1.vi} đặc biệt coi trọng thay đổi từ ${shortVi}.`;
+  } else {
+    bodyCn = `${s1.cn}经常会用到“${w}”这个表达。`;
+    bodyPy = `${s1.py} jīngcháng huì yòngdào "${py}" zhège biǎodá.`;
+    bodyVi = `${s1.vi} rất hay dùng cách diễn đạt “${shortVi}”.`;
+  }
+
+  const cn = `${domain.cnLead}${bodyCn}`;
+  return {
+    cn,
+    tr: toTraditional(cn),
+    py: `${domain.pyLead}${bodyPy}`,
+    vi: fastPolishVi(`${domain.viLead}${bodyVi}`, w),
+  };
+}
+
+function buildTrack0Slot(norm, profile, variant, pool, prng, idBase) {
+  const w = norm.w;
+  const py = norm.py;
+  const cleanVi = norm.vi || shortGlossV3(norm.raw_vi);
+  const shortVi = norm.short_vi || shortGlossV3(cleanVi);
+  const mAns = redactTargetInHint(shortVi, w, norm.tr) || shortVi;
+  const targetTokens = tokenizeViForJaccard(shortVi);
+  const domain = T0_PRAGMATIC_DOMAINS[variant];
+  const ex = buildDomainContextSentence(norm, profile, domain, prng);
+
+  const dists = samplePoolWhere(
+    pool,
+    6,
+    prng,
+    (c) =>
+      c.w !== w &&
+      c.isCleanVi &&
+      c.viLower !== shortVi.toLowerCase() &&
+      c.viLower !== cleanVi.toLowerCase() &&
+      jaccardSimilarity(targetTokens, c.tokenSet) < 0.35,
+    36,
+  ).map((h) => h.shortVi);
+
+  const qText = domain.qFmt
+    .replace('{w}', w)
+    .replace('{py}', wrapPy(py, true));
+
+  return {
+    id: `${idBase}_t0_${variant}`,
+    kind: 'mc',
+    type: 'meaning',
+    subtype: `domain_${domain.id}`,
+    domain_vi: domain.label,
+    target_hanzi: w,
+    question_vi: qText,
+    sentence_cn: ex.cn,
+    sentence_tr: ex.tr,
+    options: ensureFourUniqueOptions(
+      mAns,
+      dists,
+      ['kế hoạch du lịch', 'thủ tục hải quan', 'kinh nghiệm sống', 'phương tiện công cộng'],
+      prng,
+    ),
+    answer: mAns,
+    explanation_vi: fastPolishVi(
+      `[${domain.label}] “${w}” ${wrapPy(py, true)} có nghĩa là “${cleanVi}”. Ví dụ: ${ex.cn} — ${ex.vi}`,
+    ),
+    no_hide_vi: true,
+    no_hide_pinyin: false,
+    pinyinRequired: false,
+  };
+}
+
+function buildTrack1Slot(norm, profile, variant, pool, prng, idBase) {
+  const w = norm.w;
+  const tr = norm.tr;
+  const py = norm.py;
+  const hv = norm.hv;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+  const safeShortVi = redactTargetInHint(shortVi, w, tr);
+  const toneDists = generateToneDistractors(py);
+  const syllables = extractPinyinSyllables(py);
+  const tones = syllables.map(detectSyllableTone);
+  const firstTone = tones[0] || 1;
+  const baseMeta = {
+    id: `${idBase}_t1_${variant}`,
+    kind: 'mc',
+    type: 'pinyin_tone',
+    target_hanzi: w,
+    no_hide_vi: false,
+    no_hide_pinyin: true,
+    pinyinRequired: true,
+  };
+
+  if (variant === 0) {
+    return {
+      ...baseMeta,
+      subtype: 'tone_swap',
+      question_vi: `Chọn phiên âm Pinyin và dấu thanh chuẩn của từ “${w}”:`,
+      sentence_cn: `${w}${hv ? ` · ${hv}` : ''}`,
+      sentence_tr: `${tr}${hv ? ` · ${hv}` : ''}`,
+      options: ensureFourUniqueOptions(py, toneDists, ['shēngcí', 'cíhuì', 'yǔfǎ', 'biǎodá'], prng),
+      answer: py,
+      explanation_vi: fastPolishVi(`Phiên âm chuẩn của “${w}” là ${wrapPy(py)}.`),
+    };
+  }
+
+  if (variant === 1) {
+    const initDists = buildInitialContrastDistractors(py);
+    return {
+      ...baseMeta,
+      subtype: 'initial_contrast',
+      question_vi: `Phân biệt âm đầu (zh/z, ch/c, sh/s, n/l...): chọn cách đọc đúng của “${w}”:`,
+      sentence_cn: `${w} · Phân biệt phụ âm đầu`,
+      sentence_tr: `${tr} · Phân biệt phụ âm đầu`,
+      options: ensureFourUniqueOptions(py, initDists, toneDists, prng),
+      answer: py,
+      explanation_vi: fastPolishVi(`Âm đầu chuẩn của “${w}” đọc là ${wrapPy(py)}, tránh nhầm giữa âm uốn lưỡi và âm đầu lưỡi.`),
+    };
+  }
+
+  if (variant === 2) {
+    const finalDists = buildFinalContrastDistractors(py);
+    return {
+      ...baseMeta,
+      subtype: 'final_contrast',
+      question_vi: `Phân biệt vận mẫu (in/ing, en/eng, an/ang...): chọn phiên âm chuẩn cho “${w}”:`,
+      sentence_cn: `${w} · Phân biệt vần mũi & nguyên âm`,
+      sentence_tr: `${tr} · Phân biệt vần mũi & nguyên âm`,
+      options: ensureFourUniqueOptions(py, finalDists, toneDists, prng),
+      answer: py,
+      explanation_vi: fastPolishVi(`Vận mẫu chuẩn của “${w}” ghi là ${wrapPy(py)}.`),
+    };
+  }
+
+  if (variant === 3) {
+    // Biến điệu 一 / 不 / Thanh 3
+    let phraseCn;
+    let ansSandhi;
+    let distSandhi;
+    let ruleVi;
+    if (firstTone === 4) {
+      phraseCn = `不${w}`;
+      ansSandhi = `bú ${py}`;
+      distSandhi = [`bù ${py}`, `bǔ ${py}`, `bū ${py}`];
+      ruleVi = `Chữ 不 (bù) đứng trước âm tiết Thanh 4 (${py}) biến điệu thành Thanh 2: bú ${py}.`;
+    } else if (firstTone === 3) {
+      phraseCn = `很${w}`;
+      ansSandhi = `hén ${py}`;
+      distSandhi = [`hěn ${py}`, `hèn ${py}`, `hēn ${py}`];
+      ruleVi = `Hai âm tiết Thanh 3 đi liền nhau (很 + ${w}): âm tiết đầu biến sang Thanh 2 thành hén ${py}.`;
+    } else {
+      phraseCn = `一${w}`;
+      ansSandhi = `yì ${py}`;
+      distSandhi = [`yī ${py}`, `yí ${py}`, `yǐ ${py}`];
+      ruleVi = `Chữ 一 (yī) đứng trước âm tiết Thanh ${firstTone} (${py}) đọc biến điệu thành Thanh 4: yì ${py}.`;
+    }
+    return {
+      ...baseMeta,
+      subtype: 'tone_sandhi',
+      question_vi: `Áp dụng quy tắc biến điệu (一 / 不 / Thanh 3), cụm “${phraseCn}” đọc thực tế như thế nào?`,
+      sentence_cn: phraseCn,
+      sentence_tr: toTraditional(phraseCn),
+      options: ensureFourUniqueOptions(ansSandhi, distSandhi, [`yì ${py}`, `bú ${py}`, `hén ${py}`], prng),
+      answer: ansSandhi,
+      explanation_vi: fastPolishVi(ruleVi),
+    };
+  }
+
+  if (variant === 4) {
+    // Reverse syllable -> Hanzi (prompt does NOT reveal w)
+    const wLen = Array.from(w).length;
+    const hDists = samplePoolWhere(pool, 6, prng, (c) => c.w !== w && c.tr !== tr && c.len === wLen, 24)
+      .concat(samplePoolWhere(pool, 4, prng, (c) => c.w !== w && c.tr !== tr, 24))
+      .map((c) => c.w);
+    return {
+      ...baseMeta,
+      subtype: 'reverse_py_to_hanzi',
+      question_vi: `Ngược âm tiết → chữ Hán: phiên âm “${py}” (nghĩa: ${safeShortVi}) tương ứng với chữ Hán nào?`,
+      sentence_cn: `${py} → ?`,
+      sentence_tr: `${py} → ?`,
+      options: ensureFourUniqueOptions(w, hDists, ['学习', '朋友', '时间', '文化'], prng),
+      answer: w,
+      explanation_vi: fastPolishVi(`Phiên âm ${wrapPy(py)} ứng với chữ Hán “${w}” (${safeShortVi}).`),
+    };
+  }
+
+  if (variant === 5) {
+    // Tone-pattern match
+    const patternStr = tones.map((t) => (t === 5 ? 'Nhẹ' : `T${t}`)).join(' + ');
+    const fakePatterns = [];
+    const seenPat = new Set([patternStr]);
+    const poolTones = [1, 2, 3, 4];
+    for (let k = 0; k < 12 && fakePatterns.length < 3; k += 1) {
+      const alt = tones.map((t, idx) => {
+        const shifted = poolTones[(t + k + idx) % 4];
+        return `T${shifted}`;
+      }).join(' + ');
+      if (!seenPat.has(alt)) {
+        seenPat.add(alt);
+        fakePatterns.push(alt);
+      }
+    }
+    return {
+      ...baseMeta,
+      subtype: 'tone_pattern',
+      question_vi: `Xác định tổ hợp thanh điệu chuẩn của từ “${w}” (${syllables.length} âm tiết):`,
+      sentence_cn: `${w} · Mẫu thanh điệu`,
+      sentence_tr: `${tr} · Mẫu thanh điệu`,
+      options: ensureFourUniqueOptions(patternStr, fakePatterns, ['T1 + T4', 'T2 + T3', 'T4 + T1', 'T3 + T2'], prng),
+      answer: patternStr,
+      explanation_vi: fastPolishVi(`“${w}” đọc là ${wrapPy(py)}, có tổ hợp thanh điệu ${patternStr}.`),
+    };
+  }
+
+  if (variant === 6) {
+    // First-syllable tone identification
+    const ansToneLabel = TONE_LABELS_VI[firstTone] || TONE_LABELS_VI[1];
+    const otherLabels = [1, 2, 3, 4].filter((t) => t !== firstTone).map((t) => TONE_LABELS_VI[t]);
+    return {
+      ...baseMeta,
+      subtype: 'first_syllable_tone',
+      question_vi: `Âm tiết đầu tiên của từ “${w}” mang thanh điệu nào trong tiếng Phổ thông?`,
+      sentence_cn: `${Array.from(w)[0] || w} (trong ${w})`,
+      sentence_tr: `${Array.from(tr)[0] || tr} (trong ${tr})`,
+      options: ensureFourUniqueOptions(ansToneLabel, otherLabels, Object.values(TONE_LABELS_VI), prng),
+      answer: ansToneLabel,
+      explanation_vi: fastPolishVi(`Âm tiết đầu “${syllables[0] || py}” của “${w}” mang ${ansToneLabel}.`),
+    };
+  }
+
+  if (variant === 7) {
+    // Hanzi + Pinyin exact pair (all 4 options contain w -> 0 exclusive leak)
+    const ansPair = `${w} — ${py}`;
+    const distPairs = toneDists.map((d) => `${w} — ${d}`);
+    return {
+      ...baseMeta,
+      subtype: 'hanzi_pinyin_pair',
+      question_vi: `Chọn cặp “Chữ Hán — Pinyin” khớp chuẩn xác nhất cho từ “${w}”:`,
+      sentence_cn: `${w} · Đối chiếu âm đọc`,
+      sentence_tr: `${tr} · Đối chiếu âm đọc`,
+      options: ensureFourUniqueOptions(ansPair, distPairs, [`${w} — shēngcí`, `${w} — cíhuì`, `${w} — yǔfǎ`], prng),
+      answer: ansPair,
+      explanation_vi: fastPolishVi(`Cặp chuẩn là ${w} — ${py}.`),
+    };
+  }
+
+  if (variant === 8) {
+    // Final/last syllable tone or full phrase pronunciation
+    const lastTone = tones[tones.length - 1] || firstTone;
+    const targetPhrase = `${w}的`;
+    const ansPhrasePy = `${py} de`;
+    const distPhrasePy = toneDists.map((d) => `${d} de`);
+    return {
+      ...baseMeta,
+      subtype: 'neutral_particle_combo',
+      question_vi: `Khi ghép cùng trợ từ thanh nhẹ “的 (de)”, cụm “${targetPhrase}” đọc chuẩn Pinyin là phương án nào?`,
+      sentence_cn: targetPhrase,
+      sentence_tr: toTraditional(targetPhrase),
+      options: ensureFourUniqueOptions(ansPhrasePy, distPhrasePy, [`${py} dè`, `${py} dé`, `${py} dē`], prng),
+      answer: ansPhrasePy,
+      explanation_vi: fastPolishVi(`Trợ từ “的” đọc thanh nhẹ (de), kết hợp cùng âm tiết cuối Thanh ${lastTone === 5 ? 'nhẹ' : lastTone} của “${w}” thành ${ansPhrasePy}.`),
+    };
+  }
+
+  // variant === 9: Contextual sentence reading check
+  const ex = buildSingleSlotSentence(norm, profile, 9, prng);
+  const combinedDists = [...buildInitialContrastDistractors(py).slice(0, 1), ...buildFinalContrastDistractors(py).slice(0, 1), ...toneDists];
+  return {
+    ...baseMeta,
+    subtype: 'context_pinyin_read',
+    question_vi: `Đọc câu sau và chọn phiên âm chuẩn của từ khóa “${w}” xuất hiện trong câu:`,
+    sentence_cn: ex.cn,
+    sentence_tr: ex.tr,
+    options: ensureFourUniqueOptions(py, combinedDists, ['shēngcí', 'cíhuì', 'yǔfǎ', 'biǎodá'], prng),
+    answer: py,
+    explanation_vi: fastPolishVi(`Trong câu “${ex.cn}”, từ “${w}” đọc chuẩn là ${wrapPy(py)}.`),
+  };
+}
+
+function buildTrack2Slot(norm, profile, variant, pool, prng, idBase) {
+  const w = norm.w;
+  const tr = norm.tr;
+  const py = norm.py;
+  const wLen = Array.from(w).length;
+  const ex = buildSingleSlotSentence(norm, profile, variant, prng);
+  const blankCn = ex.cn.includes(w) ? ex.cn.split(w).join('______') : `在这个句子里，我们用到了______。`;
+  const blankTr = ex.tr.includes(tr) ? ex.tr.split(tr).join('______') : toTraditional(blankCn);
+  const hintVi = redactTargetInHint(ex.vi, w, tr);
+
+  const lenBucket = pool._byLen ? pool._byLen.get(wLen) : null;
+  const sameLen = samplePoolWhere(lenBucket || pool, 3, prng, (c) => c.w !== w && c.tr !== tr && c.len === wLen, 24);
+  const seen = new Set([w, ...sameLen.map((x) => x.w)]);
+  const more = sameLen.length < 3
+    ? samplePoolWhere(pool, 3 - sameLen.length, prng, (c) => !seen.has(c.w) && c.tr !== tr, 24)
+    : [];
+  const dists = [...sameLen, ...more].map((x) => x.w);
+
+  const clozeHeaders = [
+    'Điền từ vào chỗ trống (Ngữ cảnh 1 — Hội thoại hằng ngày)',
+    'Chọn từ khóa khuyết thiếu (Ngữ cảnh 2 — Thực tế giao tiếp)',
+    'Hoàn thiện câu nghi vấn sau (Ngữ cảnh 3 — Đặt câu hỏi)',
+    'Chọn từ thích hợp cho câu phủ định (Ngữ cảnh 4 — Phủ định)',
+    'Điền từ hoàn chỉnh câu so sánh (Ngữ cảnh 5 — Đối chiếu)',
+    'Hoàn thành câu điều kiện sau (Ngữ cảnh 6 — Giả định)',
+    'Chọn từ khớp mạch quá khứ (Ngữ cảnh 7 — Sự việc đã qua)',
+    'Hoàn thiện kế hoạch tương lai (Ngữ cảnh 8 — Dự định)',
+    'Điền từ chuẩn trong đối thoại A/B (Ngữ cảnh 9 — Phản xạ)',
+    'Chọn từ đúng sắc thái học thuật (Ngữ cảnh 10 — Tổng hợp)',
+  ];
+
+  return {
+    id: `${idBase}_t2_${variant}`,
+    kind: 'mc',
+    type: 'fill_blank',
+    subtype: `cloze_${variant}`,
+    target_hanzi: w,
+    question_vi: `${clozeHeaders[variant]} — nghĩa câu: “${hintVi}”:`,
+    sentence_cn: blankCn,
+    sentence_tr: blankTr,
+    options: ensureFourUniqueOptions(w, dists, ['学习', '工作', '朋友', '时间'], prng),
+    answer: w,
+    explanation_vi: fastPolishVi(`Điền “${w}” ${wrapPy(py, true)} để câu hoàn chỉnh: ${ex.cn}`),
+    no_hide_vi: false,
+    no_hide_pinyin: false,
+    pinyinRequired: false,
+  };
+}
+
+function buildTrack3Slot(norm, profile, variant, pool, prng, idBase) {
+  const w = norm.w;
+  const tr = norm.tr;
+  const py = norm.py;
+  const hv = norm.hv;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+  const shortViLow = shortVi.toLowerCase();
+  const base = {
+    id: `${idBase}_t3_${variant}`,
+    kind: 'mc',
+    type: 'measure_or_hv',
+    target_hanzi: w,
+    no_hide_vi: false,
+    no_hide_pinyin: false,
+    pinyinRequired: false,
+  };
+
+  if (variant === 0) {
+    // Measure word
+    const firstMw = getFirstMeasureWord(norm);
+    const mwW = firstMw && firstMw.w !== w ? firstMw.w : (POS_PROFILE_META[profile]?.default_mw || '个');
+    const mwPy = firstMw ? (firstMw.py || getSingleCharPinyin(mwW) || 'gè') : (getSingleCharPinyin(mwW) || 'gè');
+    const ans = `${mwW} ${wrapPy(mwPy, true)}`;
+    const dists = shuffleWithPrng(
+      COMMON_MEASURE_WORDS.filter((m) => m.w !== mwW && m.w !== w),
+      prng,
+    ).slice(0, 3).map((m) => `${m.w} ${wrapPy(m.py, true)}`);
+    return {
+      ...base,
+      subtype: 'measure_word',
+      question_vi: `Chọn lượng từ chuẩn nhất đi kèm trong cụm “一___${w}”:`,
+      sentence_cn: `一___${w}`,
+      sentence_tr: `一___${tr}`,
+      options: ensureFourUniqueOptions(ans, dists, ['个 {{py:(gè)}}', '条 {{py:(tiáo)}}', '件 {{py:(jiàn)}}', '种 {{py:(zhǒng)}}'], prng),
+      answer: ans,
+      explanation_vi: fastPolishVi(`Lượng từ chuẩn ghép với “${w}” là “${mwW}” ${wrapPy(mwPy, true)} → 一${mwW}${w}.`),
+    };
+  }
+
+  if (variant === 1) {
+    // Hán Việt
+    if (hv) {
+      const hvCnt = hv.split(/\s+/).filter(Boolean).length;
+      const hvHits = samplePoolWhere(pool, 4, prng, (c) => c.hv && c.hv !== hv && c.hv.split(/\s+/).filter(Boolean).length === hvCnt, 32);
+      const hvMore = hvHits.length < 3 ? samplePoolWhere(pool, 3 - hvHits.length, prng, (c) => c.hv && c.hv !== hv, 32) : [];
+      return {
+        ...base,
+        subtype: 'han_viet',
+        no_hide_vi: true,
+        question_vi: `Âm Hán Việt chuẩn của từ “${w}” ${wrapPy(py, true)} là phương án nào?`,
+        sentence_cn: `${w} ${wrapPy(py, true)}`,
+        sentence_tr: `${tr} ${wrapPy(py, true)}`,
+        options: ensureFourUniqueOptions(hv, [...hvHits, ...hvMore].map((c) => c.hv), ['HỌC TẬP', 'VĂN HÓA', 'THỜI GIAN', 'PHƯƠNG TIỆN'], prng),
+        answer: hv,
+        explanation_vi: fastPolishVi(`“${w}” ${wrapPy(py, true)} đọc âm Hán Việt là ${hv}.`),
+      };
+    }
+    const posLabel = POS_PROFILE_META[profile]?.label_vi || 'Từ vựng thông dụng';
+    const others = Object.values(POS_PROFILE_META).map((m) => m.label_vi).filter((l) => l !== posLabel);
+    return {
+      ...base,
+      subtype: 'pos_category',
+      no_hide_vi: true,
+      question_vi: `Từ “${w}” ${wrapPy(py, true)} được xếp vào nhóm từ loại chuẩn nào?`,
+      sentence_cn: `${w} ${wrapPy(py, true)}`,
+      sentence_tr: `${tr} ${wrapPy(py, true)}`,
+      options: ensureFourUniqueOptions(posLabel, shuffleWithPrng(others, prng), ['Danh từ cụ thể', 'Động từ hành động', 'Tính từ / Trạng thái', 'Lượng từ'], prng),
+      answer: posLabel,
+      explanation_vi: fastPolishVi(`“${w}” ${wrapPy(py, true)} thuộc nhóm ${posLabel}.`),
+    };
+  }
+
+  if (variant === 2) {
+    // Kangxi radical meaning
+    const semanticRad = resolveSemanticRadical(norm);
+    const radGroupVi = semanticRad ? KANGXI_RADICAL_SEMANTICS[semanticRad] : '';
+    const focusChar = Array.from(w)[0] || w;
+    if (semanticRad && radGroupVi && semanticRad !== w && !semanticRad.includes(w)) {
+      const ansRad = `Bộ ${semanticRad} — ${radGroupVi}`;
+      const distRads = shuffleWithPrng(
+        KANGXI_RADICAL_KEYS.filter((r) => r !== semanticRad && r !== w && !r.includes(w)),
+        prng,
+      ).slice(0, 3).map((r) => `Bộ ${r} — ${KANGXI_RADICAL_SEMANTICS[r]}`);
+      return {
+        ...base,
+        subtype: 'kangxi_radical',
+        no_hide_vi: true,
+        question_vi: `Chữ “${focusChar}” trong từ “${w}” ${wrapPy(py, true)} mang bộ thủ Khang Hy nào?`,
+        sentence_cn: `${focusChar} · Bộ thủ Khang Hy`,
+        sentence_tr: `${toTraditional(focusChar)} · Bộ thủ Khang Hy`,
+        options: ensureFourUniqueOptions(ansRad, distRads, ['Bộ 木 — cây cối, vật liệu gỗ', 'Bộ 水 — nước, sông hồ, chất lỏng', 'Bộ 火 — lửa, nhiệt độ, đun nấu'], prng),
+        answer: ansRad,
+        explanation_vi: fastPolishVi(`Chữ “${focusChar}” thuộc bộ ${semanticRad} (${radGroupVi}).`),
+      };
+    }
+    const charCnt = Array.from(w).length;
+    const structAns = charCnt === 1 ? 'Chữ đơn 1 âm tiết độc lập' : charCnt === 2 ? 'Từ ghép 2 chữ phổ biến trong tiếng Trung hiện đại' : charCnt === 4 ? 'Cụm 4 chữ / Thành ngữ cố định' : `Cụm danh/động từ ${charCnt} chữ`;
+    return {
+      ...base,
+      subtype: 'word_structure',
+      no_hide_vi: true,
+      question_vi: `Về cấu tạo hình thái, mục từ “${w}” ${wrapPy(py, true)} thuộc loại cấu trúc nào?`,
+      sentence_cn: `${w} · Phân tích cấu tạo`,
+      sentence_tr: `${tr} · Phân tích cấu tạo`,
+      options: ensureFourUniqueOptions(
+        structAns,
+        ['Chữ đơn 1 âm tiết độc lập', 'Từ ghép 2 chữ phổ biến trong tiếng Trung hiện đại', 'Cụm 4 chữ / Thành ngữ cố định', 'Cụm danh/động từ 3 chữ'].filter((x) => x !== structAns),
+        ['Trợ từ ngữ khí cuối câu', 'Từ tượng thanh mô phỏng âm thanh'],
+        prng,
+      ),
+      answer: structAns,
+      explanation_vi: fastPolishVi(`“${w}” gồm ${charCnt} chữ Hán → ${structAns}.`),
+    };
+  }
+
+  if (variant === 3) {
+    // Syntactic POS role
+    const ansRole = POS_CONTEXT_ROLE_DESCRIPTIONS[profile] || POS_CONTEXT_ROLE_DESCRIPTIONS[POS_PROFILES.NOUN_ABSTRACT];
+    const otherRoles = shuffleWithPrng(
+      Object.values(POS_CONTEXT_ROLE_DESCRIPTIONS).filter((d) => d !== ansRole && !(shortViLow.length >= 2 && d.toLowerCase().includes(shortViLow))),
+      prng,
+    ).slice(0, 3);
+    return {
+      ...base,
+      subtype: 'syntactic_pos_role',
+      no_hide_vi: true,
+      question_vi: `Trong câu tiếng Trung chuẩn, từ “${w}” ${wrapPy(py, true)} đảm nhiệm chức năng ngữ pháp nào?`,
+      sentence_cn: `${w} · Chức năng cú pháp`,
+      sentence_tr: `${tr} · Chức năng cú pháp`,
+      options: ensureFourUniqueOptions(ansRole, otherRoles, Object.values(POS_CONTEXT_ROLE_DESCRIPTIONS), prng),
+      answer: ansRole,
+      explanation_vi: fastPolishVi(`“${w}” thuộc nhóm ${POS_PROFILE_META[profile]?.label_vi || 'từ vựng'}: ${ansRole}.`),
+    };
+  }
+
+  if (variant === 4) {
+    // Negation 不 vs 没 (all 4 options contain w)
+    const correctNeg = profile === POS_PROFILES.VERB_ACTION
+      ? `昨天我没来得及${w}，今天再补上。`
+      : profile === POS_PROFILES.ADJ_STATE
+        ? `目前的方案还不够${w}，需要微调。`
+        : `昨天他没在会议上提到“${w}”。`;
+    const wrongNegs = profile === POS_PROFILES.VERB_ACTION
+      ? [`昨天我不${w}这件事了。`, `他已经不${w}完了。`, `我昨天没不${w}。`]
+      : profile === POS_PROFILES.ADJ_STATE
+        ? [`昨天这里没很${w}了。`, `这个办法不很${w}得多。`, `方案没不够${w}了。`]
+        : [`昨天他不在会议上提到“${w}”了。`, `大家已经不了解“${w}”了昨天。`, `刚才我不看见“${w}”了。`];
+    return {
+      ...base,
+      type: 'usage_collocation',
+      subtype: 'negation_bu_mei',
+      question_vi: `Phân biệt phủ định 不 và 没: câu nào dùng đúng ngữ pháp với “${w}” ${wrapPy(py, true)}?`,
+      sentence_cn: `不 / 没 + ${w}`,
+      sentence_tr: `不 / 没 + ${tr}`,
+      options: ensureFourUniqueOptions(correctNeg, wrongNegs, wrongNegs, prng),
+      answer: correctNeg,
+      explanation_vi: fastPolishVi(`Phủ định sự việc trong quá khứ dùng 没 (không kèm 了 cuối câu); phủ định tính chất hiện tại dùng 不. Câu đúng: ${correctNeg}`),
+    };
+  }
+
+  if (variant === 5) {
+    // Aspect 了 / 着 / 过 (all 4 options contain w)
+    const correctAsp = profile === POS_PROFILES.VERB_ACTION
+      ? `他以前${w}过，所以这次很熟练。`
+      : `大家以前都听说过关于“${w}”的例子。`;
+    const wrongAsps = profile === POS_PROFILES.VERB_ACTION
+      ? [`他明天${w}过了两次。`, `我们正在${w}了这件事。`, `他昨天没${w}着完了。`]
+      : [`大家明天听说过了“${w}”。`, `我们正在听说着了“${w}”。`, `昨天他没看过了“${w}”。`];
+    return {
+      ...base,
+      type: 'usage_collocation',
+      subtype: 'aspect_le_zhe_guo',
+      question_vi: `Chọn câu dùng chuẩn trợ từ động thái 了 / 着 / 过 với từ “${w}” ${wrapPy(py, true)}:`,
+      sentence_cn: `了 / 着 / 过 · ${w}`,
+      sentence_tr: `了 / 着 / 过 · ${tr}`,
+      options: ensureFourUniqueOptions(correctAsp, wrongAsps, wrongAsps, prng),
+      answer: correctAsp,
+      explanation_vi: fastPolishVi(`Trợ từ 过 diễn tả trải nghiệm đã từng qua, không đi cùng trạng ngữ tương lai 明天 hoặc xung đột với 正在.`),
+    };
+  }
+
+  if (variant === 6) {
+    // Degree adverb 很 / 非常 / 更 (all 4 options contain w)
+    const correctDeg = profile === POS_PROFILES.ADJ_STATE
+      ? `改进以后，整体效果比之前更${w}了。`
+      : `大家对“${w}”的细节一直非常重视。`;
+    const wrongDegs = profile === POS_PROFILES.ADJ_STATE
+      ? [`改进以后，效果比之前很${w}得多。`, `这个安排太非常${w}了。`, `方案很不够太${w}。`]
+      : [`大家很“${w}”了这件事。`, `他非常很“${w}”在昨天。`, `我们对“${w}”比以前很重视得多。`];
+    return {
+      ...base,
+      type: 'usage_collocation',
+      subtype: 'degree_adverb',
+      question_vi: `Chọn câu kết hợp phó từ mức độ (很 / 非常 / 更) chuẩn ngữ pháp cùng “${w}” ${wrapPy(py, true)}:`,
+      sentence_cn: `很 / 非常 / 更 · ${w}`,
+      sentence_tr: `很 / 非常 / 更 · ${tr}`,
+      options: ensureFourUniqueOptions(correctDeg, wrongDegs, wrongDegs, prng),
+      answer: correctDeg,
+      explanation_vi: fastPolishVi(`Trong câu so sánh 比 không ghép 很 trước vị ngữ, và tránh chồng chéo hai phó từ mức độ cùng lúc.`),
+    };
+  }
+
+  if (variant === 7) {
+    // 把 / 比 structure (all 4 options contain w)
+    const correctBaBi = profile === POS_PROFILES.ADJ_STATE
+      ? `这次的新版本比原来的${w}多了。`
+      : `我已经把关于“${w}”的重点整理好了。`;
+    const wrongBaBis = profile === POS_PROFILES.ADJ_STATE
+      ? [`这次的新版本比原来的很${w}。`, `新版本把旧版本很${w}了。`, `旧版本比新版本非常${w}得多。`]
+      : [`我已经把关于“${w}”的重点不整理就走了。`, `我把“${w}”看在昨天了。`, `关于“${w}”把我已经整理。`];
+    return {
+      ...base,
+      type: 'usage_collocation',
+      subtype: 'ba_bi_structure',
+      question_vi: `Kiểm tra cấu trúc câu chữ 把 / 比: phương án nào diễn đạt chuẩn với “${w}” ${wrapPy(py, true)}?`,
+      sentence_cn: `把 / 比 · ${w}`,
+      sentence_tr: `把 / 比 · ${tr}`,
+      options: ensureFourUniqueOptions(correctBaBi, wrongBaBis, wrongBaBis, prng),
+      answer: correctBaBi,
+      explanation_vi: fastPolishVi(`Câu chữ 把 đặt phủ định 没/不 trước 把 và luôn có thành phần kết quả sau động từ; câu 比 không đi với 很.`),
+    };
+  }
+
+  if (variant === 8) {
+    // 两 vs 二 (all 4 options contain w)
+    const firstMw = getFirstMeasureWord(norm);
+    const mwW = firstMw && firstMw.w !== w ? firstMw.w : (POS_PROFILE_META[profile]?.default_mw || '个');
+    const correctLiang = profile === POS_PROFILES.MEASURE_WORD
+      ? `我们刚才一共准备了两${w}备用材料。`
+      : `我们在笔记里整理了两个关于“${w}”的实用例句。`;
+    const wrongLiangs = profile === POS_PROFILES.MEASURE_WORD
+      ? [`我们刚才一共准备了二${w}备用材料。`, `请给我${w}两份新资料。`, `他买了两二${w}。`]
+      : [`我们在笔记里整理了二个关于“${w}”的实用例句。`, `这里有二${mwW}关于“${w}”的卡片。`, `他写了关于“${w}”的二个例句在昨天。`];
+    return {
+      ...base,
+      type: 'usage_collocation',
+      subtype: 'liang_vs_er',
+      question_vi: `Phân biệt số lượng 两 và 二: câu nào dùng đúng chuẩn tiếng Trung với “${w}” ${wrapPy(py, true)}?`,
+      sentence_cn: `两 vs 二 · ${w}`,
+      sentence_tr: `兩 vs 二 · ${tr}`,
+      options: ensureFourUniqueOptions(correctLiang, wrongLiangs, wrongLiangs, prng),
+      answer: correctLiang,
+      explanation_vi: fastPolishVi(`Khi đếm số lượng 2 đứng trực tiếp trước lượng từ, tiếng Trung bắt buộc dùng 两 ${wrapPy('liǎng', true)}, không dùng 二 ${wrapPy('èr', true)}.`),
+    };
+  }
+
+  // variant === 9: L1-Vietnamese word-order transfer trap (all 4 options contain w)
+  const correctL1 = `我们今天上午在办公室认真复习了“${w}”。`;
+  const wrongL1s = [
+    `我们复习了“${w}”在办公室今天上午。`,
+    `今天上午复习了我们“${w}”在办公室。`,
+    `我们认真了“${w}”在办公室昨天不。`,
+  ];
+  return {
+    ...base,
+    type: 'usage_collocation',
+    subtype: 'l1_vietnamese_trap',
+    question_vi: `Tránh bẫy dịch ngược trật tự tiếng Việt: câu nào sắp xếp trạng ngữ thời gian & nơi chốn đúng chuẩn với “${w}” ${wrapPy(py, true)}?`,
+    sentence_cn: `Trật tự chuẩn · ${w}`,
+    sentence_tr: `Trật tự chuẩn · ${tr}`,
+    options: ensureFourUniqueOptions(correctL1, wrongL1s, wrongL1s, prng),
+    answer: correctL1,
+    explanation_vi: fastPolishVi(`Khác với tiếng Việt, tiếng Trung đặt Thời gian → Nơi chốn (在...) TRƯỚC động từ chính: ${correctL1}`),
+  };
+}
+
+function buildTrack4Slot(norm, profile, variant, pool, prng, idBase) {
+  const w = norm.w;
+  const tr = norm.tr;
+  const py = norm.py;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+  const safeShortVi = redactTargetInHint(shortVi, w, tr);
+  const wChars = Array.from(w);
+  const wLen = wChars.length;
+  const hasDistinctTrad = Boolean(tr && tr !== w && !tr.includes(w) && !w.includes(tr));
+
+  const lenBucket = pool._byLen ? pool._byLen.get(wLen) : null;
+  const distEntries = samplePoolWhere(lenBucket || pool, 5, prng, (c) => c.w !== w && c.tr !== tr && c.len === wLen, 24)
+    .concat(samplePoolWhere(pool, 4, prng, (c) => c.w !== w && c.tr !== tr, 24));
+  const base = {
+    id: `${idBase}_t4_${variant}`,
+    kind: 'mc',
+    type: 'script_trad_simp',
+    target_hanzi: w,
+    no_hide_vi: false,
+    no_hide_pinyin: false,
+    pinyinRequired: false,
+  };
+
+  if (variant === 0) {
+    // Simp -> Trad
+    if (hasDistinctTrad) {
+      return {
+        ...base,
+        subtype: 'simp_to_trad',
+        question_vi: `Chuyển từ Giản thể “${w}” ${wrapPy(py, true)} sang dạng Phồn thể chuẩn:`,
+        sentence_cn: `${w} → ?`,
+        sentence_tr: `${w} → ?`,
+        options: ensureFourUniqueOptions(tr, distEntries.map((d) => d.tr || d.w).filter((x) => x !== w && x !== tr), ['學習', '採購', '報價', '供應商'], prng),
+        answer: tr,
+        explanation_vi: fastPolishVi(`Giản thể “${w}” chuyển sang Phồn thể là “${tr}” ${wrapPy(py, true)}.`),
+      };
+    }
+    return {
+      ...base,
+      subtype: 'same_script_recognize',
+      no_hide_vi: true,
+      question_vi: `Từ mang nghĩa “${safeShortVi}” ${wrapPy(py, true)} viết giống nhau ở cả Giản thể và Phồn thể. Chọn đúng mặt chữ:`,
+      sentence_cn: `${safeShortVi} · ${wrapPy(py)}`,
+      sentence_tr: `${safeShortVi} · ${wrapPy(py)}`,
+      options: ensureFourUniqueOptions(w, distEntries.map((d) => d.w), ['山', '水', '文化', '朋友'], prng),
+      answer: w,
+      explanation_vi: fastPolishVi(`“${w}” ${wrapPy(py, true)} giữ nguyên mặt chữ ở cả hai hệ Giản – Phồn.`),
+    };
+  }
+
+  if (variant === 1) {
+    // Trad -> Simp
+    if (hasDistinctTrad) {
+      return {
+        ...base,
+        subtype: 'trad_to_simp',
+        question_vi: `Chuyển chữ Phồn thể “${tr}” ${wrapPy(py, true)} về dạng Giản thể hiện đại:`,
+        sentence_cn: `${tr} → ?`,
+        sentence_tr: `${tr} → ?`,
+        options: ensureFourUniqueOptions(w, distEntries.map((d) => d.w).filter((x) => x !== w && x !== tr), ['学习', '采购', '报价', '物流'], prng),
+        answer: w,
+        explanation_vi: fastPolishVi(`Phồn thể “${tr}” viết sang Giản thể là “${w}” ${wrapPy(py, true)}.`),
+      };
+    }
+    const ansEq = 'Giản thể và Phồn thể hoàn toàn giống nhau';
+    return {
+      ...base,
+      subtype: 'script_invariance_check',
+      no_hide_vi: true,
+      question_vi: `Nhận xét nào đúng về đối chiếu Giản thể – Phồn thể của từ “${w}” ${wrapPy(py, true)}?`,
+      sentence_cn: `${w} ⇄ ${tr}`,
+      sentence_tr: `${w} ⇄ ${tr}`,
+      options: ensureFourUniqueOptions(
+        ansEq,
+        [
+          'Phồn thể đổi toàn bộ bộ thủ sang nét phồn phức',
+          'Chỉ tồn tại trong văn bản cổ, không dùng ở Giản thể',
+          'Bắt buộc thêm ký tự phụ khi viết sang Phồn thể',
+        ],
+        ['Thay đổi số lượng ký tự khi chuyển hệ chữ'],
+        prng,
+      ),
+      answer: ansEq,
+      explanation_vi: fastPolishVi(`“${w}” có dạng Giản thể và Phồn thể trùng khớp hoàn toàn (${w} = ${tr}).`),
+    };
+  }
+
+  if (variant === 2) {
+    // Sentence swap Simp -> Trad
+    const simpSent = `我们认真学习了“${w}”。`;
+    const tradSent = toTraditional(simpSent);
+    const fake1 = `我們認真學習了“${distEntries[0]?.tr || '時間'}”。`;
+    const fake2 = `我們認真學習了“${distEntries[1]?.tr || '文化'}”。`;
+    const fake3 = `我們認真學習了“${distEntries[2]?.tr || '朋友'}”。`;
+    if (hasDistinctTrad) {
+      return {
+        ...base,
+        subtype: 'sentence_simp_to_trad',
+        question_vi: `Chọn bản chuyển đổi sang chữ Phồn thể chuẩn cho câu: “${simpSent}”`,
+        sentence_cn: simpSent,
+        sentence_tr: simpSent,
+        options: ensureFourUniqueOptions(tradSent, [fake1, fake2, fake3], ['我們正在工作。', '這是常用詞。'], prng),
+        answer: tradSent,
+        explanation_vi: fastPolishVi(`Bản Phồn thể chuẩn là: ${tradSent}`),
+      };
+    }
+    // When tr === w, all 4 options contain w so there is 0 exclusive leak!
+    const sameFake1 = `我们认真学习了“${w}”。`;
+    const sameFake2 = `們我認真學習了“${w}”。`;
+    const sameFake3 = `我們認真習學了“${w}”。`;
+    return {
+      ...base,
+      subtype: 'sentence_simp_to_trad',
+      question_vi: `Chọn bản viết Phồn thể chuẩn xác cho cả câu chứa từ “${w}”:`,
+      sentence_cn: simpSent,
+      sentence_tr: simpSent,
+      options: ensureFourUniqueOptions(tradSent, [sameFake1, sameFake2, sameFake3], [`我們認眞学了“${w}”。`], prng),
+      answer: tradSent,
+      explanation_vi: fastPolishVi(`Các chữ 们/认/真/学/习 chuyển thành 們/認/真/學/習, còn “${w}” giữ nguyên → ${tradSent}`),
+    };
+  }
+
+  if (variant === 3) {
+    // Sentence swap Trad -> Simp
+    const simpSent = `大家经常讨论“${w}”。`;
+    const tradSent = toTraditional(simpSent);
+    if (hasDistinctTrad) {
+      const f1 = `大家经常讨论“${distEntries[0]?.w || '时间'}”。`;
+      const f2 = `大家经常讨论“${distEntries[1]?.w || '文化'}”。`;
+      const f3 = `大家经常讨论“${distEntries[2]?.w || '环境'}”。`;
+      return {
+        ...base,
+        subtype: 'sentence_trad_to_simp',
+        question_vi: `Chuyển câu Phồn thể sau sang chữ Giản thể chuẩn: “${tradSent}”`,
+        sentence_cn: tradSent,
+        sentence_tr: tradSent,
+        options: ensureFourUniqueOptions(simpSent, [f1, f2, f3], ['大家喜欢学习。', '我们一起工作。'], prng),
+        answer: simpSent,
+        explanation_vi: fastPolishVi(`Bản Giản thể chuẩn là: ${simpSent}`),
+      };
+    }
+    const sf1 = `大家經常討論“${w}”。`;
+    const sf2 = `大家常经讨論“${w}”。`;
+    const sf3 = `家大经常讨论“${w}”。`;
+    return {
+      ...base,
+      subtype: 'sentence_trad_to_simp',
+      question_vi: `Chuyển câu Phồn thể sau về dạng Giản thể hoàn chỉnh (từ “${w}” giữ nguyên):`,
+      sentence_cn: tradSent,
+      sentence_tr: tradSent,
+      options: ensureFourUniqueOptions(simpSent, [sf1, sf2, sf3], [`大家经常論讨“${w}”。`], prng),
+      answer: simpSent,
+      explanation_vi: fastPolishVi(`Các chữ 經/討/論 giản hóa thành 经/讨/论 → ${simpSent}`),
+    };
+  }
+
+  if (variant === 4) {
+    // Character count & orthographic class
+    const ansLen = `${wLen} chữ Hán (${wLen === 1 ? 'đơn tự' : wLen === 2 ? 'song âm tiết' : wLen === 4 ? 'khối 4 chữ' : `đa âm tiết ${wLen} chữ`})`;
+    const fakeLens = [1, 2, 3, 4].filter((n) => n !== wLen).map((n) => `${n} chữ Hán (${n === 1 ? 'đơn tự' : n === 2 ? 'song âm tiết' : n === 4 ? 'khối 4 chữ' : `đa âm tiết ${n} chữ`})`);
+    return {
+      ...base,
+      subtype: 'orthography_length',
+      no_hide_vi: true,
+      question_vi: `Mục từ “${w}” ${wrapPy(py, true)} gồm bao nhiêu chữ Hán?`,
+      sentence_cn: `${w} · Đếm số chữ`,
+      sentence_tr: `${tr} · Đếm số chữ`,
+      options: ensureFourUniqueOptions(ansLen, fakeLens, ['5 chữ Hán (cụm dài)'], prng),
+      answer: ansLen,
+      explanation_vi: fastPolishVi(`“${w}” gồm đúng ${wLen} chữ Hán: ${wChars.join(' + ')}.`),
+    };
+  }
+
+  if (variant === 5) {
+    // Radical / structure ID of head char
+    const rad = resolveSemanticRadical(norm);
+    const focusChar = wChars[0] || w;
+    if (rad && KANGXI_RADICAL_SEMANTICS[rad] && rad !== w && !rad.includes(w)) {
+      const ans = `Bộ ${rad} (${KANGXI_RADICAL_SEMANTICS[rad]})`;
+      const dists = shuffleWithPrng(KANGXI_RADICAL_KEYS.filter((r) => r !== rad && r !== w && !r.includes(w)), prng)
+        .slice(0, 3)
+        .map((r) => `Bộ ${r} (${KANGXI_RADICAL_SEMANTICS[r]})`);
+      return {
+        ...base,
+        subtype: 'radical_id',
+        no_hide_vi: true,
+        question_vi: `Nhận diện bộ thủ cấu tạo của chữ “${focusChar}” trong mục từ “${w}” ${wrapPy(py, true)}:`,
+        sentence_cn: `${focusChar} ← ${w}`,
+        sentence_tr: `${toTraditional(focusChar)} ← ${tr}`,
+        options: ensureFourUniqueOptions(ans, dists, ['Bộ 木 (cây cối)', 'Bộ 水 (nước)', 'Bộ 火 (lửa)'], prng),
+        answer: ans,
+        explanation_vi: fastPolishVi(`Chữ “${focusChar}” có bộ thủ ${rad} — liên quan tới ${KANGXI_RADICAL_SEMANTICS[rad]}.`),
+      };
+    }
+    const diffCount = wChars.filter((ch, i) => Array.from(tr)[i] !== ch).length;
+    const ansDiff = diffCount === 0
+      ? '0 chữ thay đổi nét khi chuyển Phồn thể'
+      : `${diffCount} chữ thay đổi nét khi chuyển sang Phồn thể`;
+    const fakeDiffs = [0, 1, 2, 3].filter((n) => n !== diffCount).map((n) => (n === 0 ? '0 chữ thay đổi nét khi chuyển Phồn thể' : `${n} chữ thay đổi nét khi chuyển sang Phồn thể`));
+    return {
+      ...base,
+      subtype: 'script_diff_count',
+      no_hide_vi: true,
+      question_vi: `Khi chuyển “${w}” ${wrapPy(py, true)} từ Giản thể sang Phồn thể, có mấy chữ thay đổi nét viết?`,
+      sentence_cn: `${w} → ?`,
+      sentence_tr: `${w} → ?`,
+      options: ensureFourUniqueOptions(ansDiff, fakeDiffs, ['4 chữ thay đổi nét khi chuyển sang Phồn thể'], prng),
+      answer: ansDiff,
+      explanation_vi: fastPolishVi(`Giản thể “${w}” → Phồn thể “${tr}” có ${diffCount} chữ khác nét.`),
+    };
+  }
+
+  if (variant === 6) {
+    // Compound completion via zero-spoiler Q9 logic
+    const rel = getRelatedWordsForWord(norm, 6);
+    const q9 = buildZeroSpoilerQ9(norm, profile, pool, rel, variant, prng, `${idBase}_t4c`);
+    return {
+      ...q9,
+      id: `${idBase}_t4_${variant}`,
+      kind: 'mc',
+    };
+  }
+
+  if (variant === 7) {
+    // Visual lookalike / same-length selection (prompt does NOT expose w)
+    return {
+      ...base,
+      subtype: 'visual_distinction',
+      no_hide_vi: true,
+      question_vi: `Phân biệt mặt chữ cùng độ dài (${wLen} chữ): chọn chữ Hán mang nghĩa “${safeShortVi}” ${wrapPy(py, true)}:`,
+      sentence_cn: `${safeShortVi} · ${wrapPy(py)}`,
+      sentence_tr: `${safeShortVi} · ${wrapPy(py)}`,
+      options: ensureFourUniqueOptions(w, distEntries.map((d) => d.w), ['时间', '朋友', '学习', '文化'], prng),
+      answer: w,
+      explanation_vi: fastPolishVi(`Chữ Hán đúng là “${w}” ${wrapPy(py, true)} (${safeShortVi}).`),
+    };
+  }
+
+  if (variant === 8) {
+    // Missing-character slot inside word (for multi-char) or context blank (for 1-char)
+    if (wLen >= 2) {
+      const missingIdx = wLen - 1;
+      const missingCh = wChars[missingIdx];
+      const prefixStr = wChars.slice(0, missingIdx).join('');
+      const singleDists = pickCompoundSingleCharDistractors(prefixStr, missingCh, true, new Set([w]), prng);
+      return {
+        ...base,
+        subtype: 'internal_char_complete',
+        question_vi: `Hoàn thiện chữ còn thiếu của từ có nghĩa “${safeShortVi}” ${wrapPy(py, true)}: “${prefixStr}__”`,
+        sentence_cn: `${prefixStr}__`,
+        sentence_tr: `${toTraditional(prefixStr)}__`,
+        options: ensureFourUniqueOptions(missingCh, singleDists, ['山', '水', '火', '石'], prng),
+        answer: missingCh,
+        explanation_vi: fastPolishVi(`Điền “${missingCh}” tạo thành từ hoàn chỉnh “${w}” ${wrapPy(py, true)}.`),
+      };
+    }
+    return {
+      ...base,
+      subtype: 'single_char_blank',
+      question_vi: `Chọn đúng 1 chữ Hán tương ứng với âm ${wrapPy(py)} và nghĩa “${safeShortVi}”:`,
+      sentence_cn: `__ · ${wrapPy(py)}`,
+      sentence_tr: `__ · ${wrapPy(py)}`,
+      options: ensureFourUniqueOptions(w, distEntries.map((d) => d.w), ['山', '茶', '桥', '雨'], prng),
+      answer: w,
+      explanation_vi: fastPolishVi(`Đáp án chính xác là “${w}” ${wrapPy(py, true)}.`),
+    };
+  }
+
+  // variant === 9: Paired Simp / Trad verification (all 4 options contain w -> 0 exclusive leak)
+  const ansPair = `Giản: ${w} · Phồn: ${tr}`;
+  const wrongPairs = distEntries.slice(0, 3).map((d) => `Giản: ${w} · Phồn: ${d.tr || d.w}`);
+  return {
+    ...base,
+    subtype: 'paired_script_match',
+    question_vi: `Đối chiếu cặp Giản thể · Phồn thể chuẩn xác nhất của từ “${w}” ${wrapPy(py, true)}:`,
+    sentence_cn: `${w} · Đối chiếu song thể`,
+    sentence_tr: `${tr} · Đối chiếu song thể`,
+    options: ensureFourUniqueOptions(
+      ansPair,
+      wrongPairs,
+      [`Giản: ${w} · Phồn: 學習`, `Giản: ${w} · Phồn: 採購`, `Giản: ${w} · Phồn: 時間`],
+      prng,
+    ),
+    answer: ansPair,
+    explanation_vi: fastPolishVi(`Cặp chuẩn là Giản thể “${w}” — Phồn thể “${tr}”.`),
+  };
+}
+
+function buildTrack5Slot(norm, profile, variant, pool, prng, idBase) {
+  const w = norm.w;
+  const tr = norm.tr;
+  const py = norm.py;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+  const firstMw = getFirstMeasureWord(norm);
+  const mwW = firstMw && firstMw.w !== w ? firstMw.w : (POS_PROFILE_META[profile]?.default_mw || '个');
+  const toneDists = generateToneDistractors(py);
+
+  const errorSpecs = [
+    // 0: Word-order place adverbial at end
+    () => ({
+      mutation_type: 'word_order_place',
+      prompt_vi: `Bắt bệnh trật tự trạng ngữ nơi chốn (đặt 在... sai cuối câu) với từ “${w}”:`,
+      sentence_display: `我昨天学习了“${w}”[在图书馆]。`,
+      answer: `我昨天在图书馆学习了“${w}”。`,
+      distractors: [
+        `我学习了“${w}”在图书馆昨天。`,
+        `昨天学习了我“${w}”在图书馆。`,
+        `在图书馆我“${w}”学习了昨天。`,
+      ],
+      explanation_vi: `Trạng ngữ nơi chốn “在图书馆” phải đứng TRƯỚC động từ chính “学习”.`,
+    }),
+    // 1: Wrong past negation 不 + 了
+    () => ({
+      mutation_type: 'wrong_negation_past',
+      prompt_vi: `Bắt bệnh phủ định quá khứ (nhầm 不 thành 没) trong câu chứa “${w}”:`,
+      sentence_display: `昨天他[不]在会上提到“${w}”[了]。`,
+      answer: `昨天他没在会上提到“${w}”。`,
+      distractors: [
+        `昨天他不在会上提到“${w}”了。`,
+        `昨天他没在会上提到了“${w}”。`,
+        `他不昨天在会上提到“${w}”。`,
+      ],
+      explanation_vi: `Phủ định hành động trong quá khứ dùng “没” và không thêm “了” sau động từ.`,
+    }),
+    // 2: Missing / wrong measure word
+    () => {
+      const wrongMw = COMMON_MEASURE_WORDS.find((m) => m.w !== mwW && m.w !== w)?.w || '条';
+      return {
+        mutation_type: 'wrong_measure_word',
+        prompt_vi: `Sửa lỗi thiếu hoặc dùng sai lượng từ cho từ “${w}”:`,
+        sentence_display: `我们整理了[一${wrongMw}]关于“${w}”的例句。`,
+        answer: `我们整理了一个关于“${w}”的例句。`,
+        distractors: [
+          `我们整理了一关于“${w}”的例句。`,
+          `我们整理了二个关于“${w}”的例句。`,
+          `我们整理了个一关于“${w}”的例句。`,
+        ],
+        explanation_vi: `Trước danh từ “例句” dùng lượng từ chuẩn “个”, không lược bỏ lượng từ và không dùng “二个”.`,
+      };
+    },
+    // 3: Tense clash (明天 + 了)
+    () => ({
+      mutation_type: 'tense_clash',
+      prompt_vi: `Bắt bệnh xung đột thời gian (tương lai 明天 đi cùng 了 hoàn thành) với “${w}”:`,
+      sentence_display: `明天上午我们复习[了]“${w}”。`,
+      answer: `明天上午我们要复习“${w}”。`,
+      distractors: [
+        `明天上午我们复习过了“${w}”。`,
+        `昨天上午我们将要复习“${w}”。`,
+        `明天上午我们正在复习了“${w}”。`,
+      ],
+      explanation_vi: `Mốc thời gian tương lai “明天上午” đi cùng “要/打算/会”, không ghép trực tiếp trợ từ quá khứ “过/了”.`,
+    }),
+    // 4: Preposition error (跟/对/在)
+    () => ({
+      mutation_type: 'preposition_error',
+      prompt_vi: `Bắt bệnh dùng sai giới từ (对 / 跟 / 在) trong câu chứa “${w}”:`,
+      sentence_display: `大家[在]“${w}”非常感兴趣。`,
+      answer: `大家对“${w}”非常感兴趣。`,
+      distractors: [
+        `大家在“${w}”非常感兴趣。`,
+        `大家从“${w}”非常感兴趣。`,
+        `大家把“${w}”非常感兴趣。`,
+      ],
+      explanation_vi: `Cụm cố định là “对 + đối tượng + 感兴趣” (quan tâm/hứng thú với…), không dùng 在 hoặc 从.`,
+    }),
+    // 5: Adjective/comparative misuse (比...很...)
+    () => ({
+      mutation_type: 'comparative_hen_error',
+      prompt_vi: `Bắt bệnh dùng thừa “很” trong câu so sánh 比 có từ “${w}”:`,
+      sentence_display: `今天学的“${w}”比昨天的[很]实用。`,
+      answer: `今天学的“${w}”比昨天的更实用。`,
+      distractors: [
+        `今天学的“${w}”比昨天的很实用。`,
+        `今天学的“${w}”比昨天的非常实用。`,
+        `今天学的“${w}”很比昨天实用。`,
+      ],
+      explanation_vi: `Trong câu chữ 比 chỉ dùng 更 / 还 hoặc bổ ngữ 得多 / 一点儿, tuyệt đối không dùng 很 / 非常.`,
+    }),
+    // 6: Duplicate subject / misplaced time
+    () => ({
+      mutation_type: 'duplicate_subject',
+      prompt_vi: `Bắt bệnh lặp chủ ngữ và đặt sai vị trí thời gian trong câu có “${w}”:`,
+      sentence_display: `[我]昨天[我]认真记住了“${w}”。`,
+      answer: `我昨天认真记住了“${w}”。`,
+      distractors: [
+        `我昨天我认真记住了“${w}”。`,
+        `我认真记住了“${w}”昨天我。`,
+        `昨天记住了我认真“${w}”。`,
+      ],
+      explanation_vi: `Giữ 1 chủ ngữ duy nhất và đặt trạng ngữ thời gian ngay sau chủ ngữ hoặc đầu câu.`,
+    }),
+    // 7: 把-sentence negation order
+    () => ({
+      mutation_type: 'ba_negation_order',
+      prompt_vi: `Bắt bệnh đặt sai vị trí phủ định trong câu chữ 把 chứa từ “${w}”:`,
+      sentence_display: `他把“${w}”的笔记[没]带过来。`,
+      answer: `他没把“${w}”的笔记带过来。`,
+      distractors: [
+        `他把“${w}”的笔记没带过来。`,
+        `他把“${w}”的笔记不带过来了。`,
+        `他把没“${w}”的笔记带过来。`,
+      ],
+      explanation_vi: `Trong câu chữ 把, từ phủ định “没 / 不 / 别” bắt buộc đặt TRƯỚC chữ “把”.`,
+    }),
+    // 8: Tone mismatch (pinyinRequired: true)
+    () => {
+      const wrongTone = toneDists[0] || 'shēngcí';
+      return {
+        mutation_type: 'tone_mismatch',
+        pinyinRequired: true,
+        prompt_vi: `Tìm và sửa lỗi thanh điệu bị ghi sai của từ “${w}”:`,
+        sentence_display: `${w} → [${wrongTone}] (nghĩa: ${redactTargetInHint(shortVi, w, tr)})`,
+        answer: py,
+        distractors: toneDists,
+        corrected_cn: `${w} ${wrapPy(py, true)}`,
+        explanation_vi: `Lỗi sai nằm ở dấu thanh [${wrongTone}]; cách đọc đúng là ${wrapPy(py)}.`,
+      };
+    },
+    // 9: Semantic/homophone wrong word in sentence (prompt masks with [badWord], does NOT expose w)
+    () => {
+      const ex = buildSingleSlotSentence(norm, profile, 0, prng);
+      const wrongCands = samplePoolWhere(pool, 4, prng, (c) => c.w !== w && c.isCleanVi, 24);
+      const badW = wrongCands[0]?.w || '山';
+      const flawed = ex.cn.includes(w) ? ex.cn.split(w).join(`[${badW}]`) : `今天大家一起复习了[${badW}]。`;
+      const fixed = ex.cn.includes(w) ? ex.cn : `今天大家一起复习了${w}。`;
+      const hintVi = redactTargetInHint(ex.vi, w, tr);
+      return {
+        mutation_type: 'semantic_word_error',
+        prompt_vi: `Từ trong ngoặc [${badW}] bị dùng sai nghĩa (ý câu: “${hintVi}”). Chọn từ thay thế chuẩn:`,
+        sentence_display: flawed,
+        answer: w,
+        distractors: wrongCands.map((c) => c.w),
+        corrected_cn: fixed,
+        explanation_vi: `Thay [${badW}] bằng “${w}” ${wrapPy(py, true)} để câu đúng nghĩa: ${fixed}`,
+      };
+    },
+  ];
+
+  const spec = errorSpecs[variant]();
+  const correctedCn = spec.corrected_cn || spec.answer;
+  return {
+    id: `${idBase}_t5_${variant}`,
+    kind: 'spot_error',
+    type: 'spot_error',
+    mutation_type: spec.mutation_type,
+    target_hanzi: w,
+    pinyinRequired: Boolean(spec.pinyinRequired),
+    prompt_vi: spec.prompt_vi,
+    question_vi: spec.prompt_vi,
+    sentence_display: spec.sentence_display,
+    options: ensureFourUniqueOptions(
+      spec.answer,
+      spec.distractors,
+      spec.pinyinRequired ? ['shēngcí', 'cíhuì', 'yǔfǎ', 'biǎodá'] : [`我学习了“${w}”。`, `大家复习了“${w}”。`, `请记住“${w}”。`],
+      prng,
+    ),
+    answer: spec.answer,
+    corrected_cn: correctedCn,
+    corrected_tr: toTraditional(correctedCn),
+    explanation_vi: fastPolishVi(spec.explanation_vi),
+  };
+}
+
+function buildTrack6Slot(norm, profile, variant, prng, idBase) {
+  const w = norm.w;
+  const ex = buildSingleSlotSentence(norm, profile, variant, prng);
+  const isViToZh = variant < 5;
+  if (isViToZh) {
+    return {
+      id: `${idBase}_t6_${variant}`,
+      kind: 'translation',
+      type: 'translation_vi_to_zh',
+      direction: 'vi_to_zh',
+      target_hanzi: w,
+      question_vi: `Dịch Việt → Trung (Khung ${variant + 1}/5): ${ex.vi}`,
+      vietnamese_prompt: ex.vi,
+      required_words: [w],
+      hint_pinyin: ex.py,
+      reference_cn: ex.cn,
+      reference_tr: ex.tr,
+      reference_pinyin: ex.py,
+      grammar_note_vi: inferGrammarNote(ex.cn, norm, profile),
+      level: variant < 2 ? 'cơ bản' : variant < 4 ? 'trung cấp' : 'ứng dụng',
+    };
+  }
+  return {
+    id: `${idBase}_t6_${variant}`,
+    kind: 'translation',
+    type: 'translation_zh_to_vi',
+    direction: 'zh_to_vi',
+    target_hanzi: w,
+    question_vi: `Dịch Trung → Việt (Khung ${variant - 4}/5): ${ex.cn}`,
+    chinese_prompt: ex.cn,
+    chinese_tr: ex.tr,
+    vietnamese_prompt: `Dịch sang tiếng Việt tự nhiên: ${ex.cn}`,
+    required_words: [w],
+    hint_pinyin: ex.py,
+    reference_cn: ex.cn,
+    reference_tr: ex.tr,
+    reference_vi: ex.vi,
+    reference_pinyin: ex.py,
+    grammar_note_vi: `Nghĩa chuẩn tiếng Việt: ${ex.vi}`,
+    level: variant < 7 ? 'cơ bản' : variant < 9 ? 'trung cấp' : 'ứng dụng',
+  };
+}
+
+function buildTrack7Slot(norm, profile, variant, prng, idBase) {
+  const w = norm.w;
+  const py = norm.py;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+  const s1 = SUBJECT_SLOTS[variant % SUBJECT_SLOTS.length];
+  const s2 = SUBJECT_SLOTS[(variant + 4) % SUBJECT_SLOTS.length];
+  const pl = PHYSICAL_PLACE_SLOTS[variant % PHYSICAL_PLACE_SLOTS.length];
+
+  const patterns = [
+    { label: 'Câu trần thuật khẳng định', cn: `${s1.cn}今天认真学习了${w}。`, py: `${capFirst(s1.py)} jīntiān rènzhēn xuéxí le ${py}.`, vi: `Hôm nay ${s1.vi} học rất kỹ "${shortVi}".` },
+    { label: 'Câu phủ định chuẩn 不/没', cn: `${s1.cn}以前没有用过${w}。`, py: `${capFirst(s1.py)} yǐqián méiyǒu yòngguò ${py}.`, vi: `Trước đây ${s1.vi} chưa từng dùng "${shortVi}".` },
+    { label: 'Câu nghi vấn 吗', cn: `${s2.cn}平时经常提到${w}吗？`, py: `${capFirst(s2.py)} píngshí jīngcháng tídào ${py} ma?`, vi: `Thường ngày ${s2.vi} có hay nhắc đến "${shortVi}" không?` },
+    { label: 'Câu trạng ngữ nơi chốn 在', cn: `${s1.cn}${pl.cn}仔细整理了${w}。`, py: `${capFirst(s1.py)} ${pl.py} zǐxì zhěnglǐ le ${py}.`, vi: `${capFirst(s1.vi)} sắp xếp kỹ "${shortVi}" ${pl.vi}.` },
+    { label: 'Câu trạng ngữ thời gian', cn: `昨天下午${s1.cn}复习了${w}。`, py: `Zuótiān xiàwǔ ${s1.py} fùxí le ${py}.`, vi: `Chiều hôm qua ${s1.vi} đã ôn lại "${shortVi}".` },
+    { label: 'Câu điều kiện 如果……就……', cn: `如果每天练习${w}就会记住。`, py: `Rúguǒ měitiān liànxí ${py} jiù huì jìzhù.`, vi: `Nếu mỗi ngày luyện "${shortVi}" thì sẽ nhớ ngay.` },
+    { label: 'Câu tiếp diễn 正在……', cn: `${s1.cn}现在正在仔细查${w}。`, py: `${capFirst(s1.py)} xiànzài zhèngzài zǐxì chá ${py}.`, vi: `Lúc này ${s1.vi} đang tra kỹ "${shortVi}".` },
+    { label: 'Câu so sánh 比', cn: `今天记${w}比昨天更快。`, py: `Jīntiān jì ${py} bǐ zuótiān gèng kuài.`, vi: `Hôm nay nhớ "${shortVi}" nhanh hơn hôm qua.` },
+    { label: 'Câu đề nghị lịch sự 请……', cn: `请你在本子上写下${w}。`, py: `Qǐng nǐ zài běnzi shàng xiěxià ${py}.`, vi: `Phiền bạn ghi "${shortVi}" vào sổ tay nhé.` },
+    { label: 'Câu ghép nguyên nhân 因为……所以……', cn: `因为常用${w}所以要记牢。`, py: `Yīnwèi chángyòng ${py} suǒyǐ yào jìláo.`, vi: `Vì hay dùng "${shortVi}" nên cần nhớ thật chắc.` },
+  ];
+
+  const chosen = patterns[variant];
+  let tokens = splitSentenceKeepWord(chosen.cn, w);
+  if (tokens.length < 4 || !tokens.includes(w)) {
+    tokens = [s1.cn, '今天', '认真', '学习了', w];
+  }
+
+  return {
+    id: `${idBase}_t7_${variant}`,
+    kind: 'word_order',
+    type: 'word_order',
+    pattern_label_vi: chosen.label,
+    target_hanzi: w,
+    question_vi: `Sắp xếp các thẻ từ thành câu đúng (${chosen.label}): ${fastPolishVi(chosen.vi, w)}`,
+    target_cn: chosen.cn,
+    target_tr: toTraditional(chosen.cn),
+    target_py: chosen.py,
+    meaning_vi: fastPolishVi(chosen.vi, w),
+    tokens_answer: tokens,
+    tokens_shuffled: shuffleDistinctOrder(tokens, prng),
+  };
+}
+
+function buildTrack8Slot(norm, profile, variant, pool, prng, idBase) {
+  const w = norm.w;
+  const tr = norm.tr;
+  const py = norm.py;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+  const targetTokens = tokenizeViForJaccard(shortVi);
+  const posLabel = POS_PROFILE_META[profile]?.label_vi || 'Từ vựng tiếng Trung';
+
+  if (variant < 5) {
+    // 5 Authentic TRUE statements
+    const ex = buildSingleSlotSentence(norm, profile, variant, prng);
+    if (variant === 0) {
+      return {
+        id: `${idBase}_t8_${variant}`,
+        kind: 'true_false',
+        type: 'true_false',
+        target_hanzi: w,
+        sentence_cn: ex.cn,
+        statement_cn: ex.cn,
+        sentence_tr: ex.tr,
+        statement_py: ex.py,
+        question_vi: `Nhận định Đúng/Sai #1 (Nghĩa cốt lõi): Trong câu trên, “${w}” mang nghĩa “${shortVi}”.`,
+        statement_vi: `Trong câu này, từ “${w}” được dùng với nghĩa “${shortVi}”.`,
+        claim_vi: `Trong câu này, từ “${w}” được dùng với nghĩa “${shortVi}”.`,
+        is_true: true,
+        explanation_vi: fastPolishVi(`Đúng! “${w}” ${wrapPy(py, true)} có nghĩa là "${shortVi}".`),
+      };
+    }
+    if (variant === 1) {
+      return {
+        id: `${idBase}_t8_${variant}`,
+        kind: 'true_false',
+        type: 'true_false',
+        target_hanzi: w,
+        sentence_cn: ex.cn,
+        statement_cn: ex.cn,
+        sentence_tr: ex.tr,
+        statement_py: ex.py,
+        question_vi: `Nhận định Đúng/Sai #2 (Ngữ cảnh giao tiếp): Câu trên sử dụng “${w}” đúng trật tự ngữ pháp tiếng Trung.`,
+        statement_vi: `Câu trên đặt từ “${w}” đúng trật tự ngữ pháp tiếng Trung hiện đại.`,
+        claim_vi: `Câu trên đặt từ “${w}” đúng trật tự ngữ pháp tiếng Trung hiện đại.`,
+        is_true: true,
+        explanation_vi: fastPolishVi(`Đúng! Câu “${ex.cn}” hoàn toàn chuẩn ngữ pháp (${ex.vi}).`),
+      };
+    }
+    if (variant === 2) {
+      return {
+        id: `${idBase}_t8_${variant}`,
+        kind: 'true_false',
+        type: 'true_false',
+        target_hanzi: w,
+        sentence_cn: ex.cn,
+        statement_cn: ex.cn,
+        sentence_tr: ex.tr,
+        statement_py: ex.py,
+        question_vi: `Nhận định Đúng/Sai #3 (Dịch nghĩa tình huống): Ý câu trên khớp với “${ex.vi}”.`,
+        statement_vi: `Ý nghĩa tiếng Việt của câu trên là: “${ex.vi}”.`,
+        claim_vi: `Ý nghĩa tiếng Việt của câu trên là: “${ex.vi}”.`,
+        is_true: true,
+        explanation_vi: fastPolishVi(`Đúng! Câu “${ex.cn}” dịch sát nghĩa là: ${ex.vi}`),
+      };
+    }
+    if (variant === 3) {
+      return {
+        id: `${idBase}_t8_${variant}`,
+        kind: 'true_false',
+        type: 'true_false',
+        target_hanzi: w,
+        sentence_cn: `${w} ⇄ ${tr}`,
+        statement_cn: `${w} ⇄ ${tr}`,
+        sentence_tr: `${w} ⇄ ${tr}`,
+        statement_py: py,
+        question_vi: `Nhận định Đúng/Sai #4 (Giản – Phồn): Dạng Phồn thể tương ứng của “${w}” là “${tr}”.`,
+        statement_vi: `Dạng chữ Phồn thể tương ứng chuẩn của “${w}” là “${tr}”.`,
+        claim_vi: `Dạng chữ Phồn thể tương ứng chuẩn của “${w}” là “${tr}”.`,
+        is_true: true,
+        explanation_vi: fastPolishVi(`Đúng! Giản thể “${w}” tương ứng Phồn thể “${tr}”.`),
+      };
+    }
+    return {
+      id: `${idBase}_t8_${variant}`,
+      kind: 'true_false',
+      type: 'true_false',
+      target_hanzi: w,
+      sentence_cn: `${w} ${wrapPy(py, true)}`,
+      statement_cn: `${w} ${wrapPy(py, true)}`,
+      sentence_tr: `${tr} ${wrapPy(py, true)}`,
+      statement_py: py,
+      question_vi: `Nhận định Đúng/Sai #5 (Từ loại): Từ “${w}” thuộc nhóm ${posLabel}.`,
+      statement_vi: `Trong phân loại ngữ pháp, “${w}” thuộc nhóm ${posLabel}.`,
+      claim_vi: `Trong phân loại ngữ pháp, “${w}” thuộc nhóm ${posLabel}.`,
+      is_true: true,
+      explanation_vi: fastPolishVi(`Đúng! “${w}” được phân loại chuẩn vào nhóm ${posLabel}.`),
+    };
+  }
+
+  // 5 Distinct FALSE mutations (variant 5..9)
+  const fakeHits = samplePoolWhere(
+    pool,
+    3,
+    prng,
+    (c) => c.w !== w && c.isCleanVi && jaccardSimilarity(targetTokens, c.tokenSet) < 0.25,
+    32,
+  );
+  const fake0 = fakeHits[0] || { w: '茶', shortVi: 'nước trà xanh' };
+  const fake1 = fakeHits[1] || { w: '桥', shortVi: 'cây cầu bắc sông' };
+
+  if (variant === 5) {
+    const ex = buildSingleSlotSentence(norm, profile, 5, prng);
+    return {
+      id: `${idBase}_t8_${variant}`,
+      kind: 'true_false',
+      type: 'true_false',
+      target_hanzi: w,
+      sentence_cn: ex.cn,
+      statement_cn: ex.cn,
+      sentence_tr: ex.tr,
+      statement_py: ex.py,
+      question_vi: `Nhận định Đúng/Sai #6 (Đánh tráo nghĩa): Từ “${w}” trong câu trên mang nghĩa “${fake0.shortVi}”.`,
+      statement_vi: `Từ “${w}” trong câu trên mang nghĩa là “${fake0.shortVi}”.`,
+      claim_vi: `Từ “${w}” trong câu trên mang nghĩa là “${fake0.shortVi}”.`,
+      is_true: false,
+      explanation_vi: fastPolishVi(`Sai! “${w}” nghĩa là "${shortVi}", còn "${fake0.shortVi}" là nghĩa của “${fake0.w}”.`),
+    };
+  }
+  if (variant === 6) {
+    const wrongTone = generateToneDistractors(py)[0] || 'shēngcí';
+    return {
+      id: `${idBase}_t8_${variant}`,
+      kind: 'true_false',
+      type: 'true_false',
+      pinyinRequired: true,
+      target_hanzi: w,
+      sentence_cn: `${w} ${wrapPy(wrongTone, true)}`,
+      statement_cn: `${w} ${wrapPy(wrongTone, true)}`,
+      sentence_tr: `${tr} ${wrapPy(wrongTone, true)}`,
+      statement_py: wrongTone,
+      question_vi: `Nhận định Đúng/Sai #7 (Thanh điệu): Phiên âm chuẩn của “${w}” là “${wrongTone}”.`,
+      statement_vi: `Phiên âm chuẩn của từ “${w}” là “${wrongTone}”.`,
+      claim_vi: `Phiên âm chuẩn của từ “${w}” là “${wrongTone}”.`,
+      is_true: false,
+      explanation_vi: fastPolishVi(`Sai thanh điệu! Cách đọc đúng của “${w}” là ${wrapPy(py)}, không phải ${wrapPy(wrongTone)}.`),
+    };
+  }
+  if (variant === 7) {
+    const wrongPos = Object.values(POS_PROFILE_META).find((m) => m.label_vi !== posLabel)?.label_vi || 'Lượng từ';
+    return {
+      id: `${idBase}_t8_${variant}`,
+      kind: 'true_false',
+      type: 'true_false',
+      target_hanzi: w,
+      sentence_cn: `${w} · Phân loại từ loại`,
+      statement_cn: `${w} · Phân loại từ loại`,
+      sentence_tr: `${tr} · Phân loại từ loại`,
+      statement_py: py,
+      question_vi: `Nhận định Đúng/Sai #8 (Sai từ loại): Từ “${w}” thuộc nhóm ${wrongPos}.`,
+      statement_vi: `Từ “${w}” thuộc nhóm từ loại ${wrongPos}.`,
+      claim_vi: `Từ “${w}” thuộc nhóm từ loại ${wrongPos}.`,
+      is_true: false,
+      explanation_vi: fastPolishVi(`Sai! “${w}” thuộc nhóm ${posLabel}, không phải ${wrongPos}.`),
+    };
+  }
+  if (variant === 8) {
+    const badSent = `昨天我不学习了“${w}”在教室里。`;
+    return {
+      id: `${idBase}_t8_${variant}`,
+      kind: 'true_false',
+      type: 'true_false',
+      target_hanzi: w,
+      sentence_cn: badSent,
+      statement_cn: badSent,
+      sentence_tr: toTraditional(badSent),
+      statement_py: synthesizePinyinFast(badSent, norm),
+      question_vi: `Nhận định Đúng/Sai #9 (Lỗi ngữ pháp): Câu “${badSent}” viết hoàn toàn chuẩn ngữ pháp.`,
+      statement_vi: `Câu trên viết đúng hoàn toàn về phủ định quá khứ và vị trí trạng ngữ nơi chốn.`,
+      claim_vi: `Câu trên viết đúng hoàn toàn về phủ định quá khứ và vị trí trạng ngữ nơi chốn.`,
+      is_true: false,
+      explanation_vi: fastPolishVi(`Sai! Phủ định quá khứ dùng 没 (bỏ 了) và trạng ngữ 在教室里 phải đặt trước động từ.`),
+    };
+  }
+  const ex9 = buildSingleSlotSentence(norm, profile, 9, prng);
+  return {
+    id: `${idBase}_t8_${variant}`,
+    kind: 'true_false',
+    type: 'true_false',
+    target_hanzi: w,
+    sentence_cn: ex9.cn,
+    statement_cn: ex9.cn,
+    sentence_tr: ex9.tr,
+    statement_py: ex9.py,
+    question_vi: `Nhận định Đúng/Sai #10 (Hiểu nhầm ngữ cảnh): Câu trên đang nói về “${fake1.shortVi}”.`,
+    statement_vi: `Nội dung chính của câu trên đang bàn về “${fake1.shortVi}”.`,
+    claim_vi: `Nội dung chính của câu trên đang bàn về “${fake1.shortVi}”.`,
+    is_true: false,
+    explanation_vi: fastPolishVi(`Sai! Câu trên xoay quanh “${shortVi}” (${ex9.vi}), không liên quan tới "${fake1.shortVi}".`),
+  };
+}
+
+function buildTrack9Slot(norm, profile, variant, pool, prng, idBase, seed) {
+  const w = norm.w;
+  const tr = norm.tr;
+  const py = norm.py;
+  const shortVi = norm.short_vi || shortGlossV3(norm.vi);
+
+  // 0..3: 4 Audio drills
+  if (variant <= 3) {
+    const dists = samplePoolWhere(pool, 3, prng, (c) => c.w !== w && c.isCleanVi, 24);
+    const opts = shuffleWithPrng(
+      [{ cn: w, tr, py, vi: shortVi }, ...dists.map((d) => ({ cn: d.w, tr: d.tr, py: d.py, vi: d.shortVi }))],
+      prng,
+    );
+    if (variant === 0) {
+      return {
+        id: `${idBase}_t9_${variant}`,
+        kind: 'audio_quiz',
+        type: 'audio_quiz',
+        subtype: 'audio_single_word',
+        target_hanzi: w,
+        audio_text_cn: w,
+        audio_text_tr: tr,
+        hint_py: py,
+        question_vi: `Nghe hiểu 1/4 — Bấm nghe phát âm từ đơn và chọn đúng chữ Hán tương ứng:`,
+        options: opts,
+        answer_cn: w,
+        answer: w,
+        explanation_vi: fastPolishVi(`Âm vừa nghe là “${w}” ${wrapPy(py, true)} — nghĩa: ${shortVi}.`),
+      };
+    }
+    const ex = buildSingleSlotSentence(norm, profile, variant, prng);
+    const audioPrompts = [
+      '',
+      `Nghe hiểu 2/4 — Nghe câu giao tiếp ngắn và chọn từ khóa trọng tâm xuất hiện trong câu:`,
+      `Nghe hiểu 3/4 — Nghe câu bối cảnh thực tế và nhận diện đúng từ vừa đọc:`,
+      `Nghe hiểu 4/4 — Nghe tốc độ tự nhiên và chọn từ khóa chính xác trong hội thoại:`,
+    ];
+    return {
+      id: `${idBase}_t9_${variant}`,
+      kind: 'audio_quiz',
+      type: 'audio_quiz',
+      subtype: `audio_sentence_${variant}`,
+      target_hanzi: w,
+      audio_text_cn: ex.cn,
+      audio_text_tr: ex.tr,
+      hint_py: ex.py,
+      question_vi: audioPrompts[variant],
+      options: opts,
+      answer_cn: w,
+      answer: w,
+      explanation_vi: fastPolishVi(`Câu vừa nghe: “${ex.cn}” ${wrapPy(ex.py, true)} — từ khóa là “${w}” (${shortVi}).`),
+    };
+  }
+
+  // 4..6: 3 Orthogonal 4x4 Matching Boards
+  if (variant <= 6) {
+    const boardIdx = variant - 3; // 1..3
+    const boardSeed = ((seed + variant * 131 + 7) >>> 0);
+    const boardPrng = createPrng(mixWordSeed(w, boardSeed, 211 + variant));
+    const board = buildMatching4x4(norm, pool, boardSeed, boardPrng);
+    const boardTitles = [
+      'Ghép cặp 4×4 (Bảng 1/3 — Nền tảng đời sống)',
+      'Ghép cặp 4×4 (Bảng 2/3 — Mở rộng từ vựng)',
+      'Ghép cặp 4×4 (Bảng 3/3 — Phản xạ tốc độ)',
+    ];
+    return {
+      ...board,
+      id: `${idBase}_t9_${variant}`,
+      kind: 'matching_4x4',
+      target_hanzi: w,
+      question_vi: `${boardTitles[boardIdx - 1]}: nối 4 chữ Hán với 4 nghĩa tiếng Việt tương ứng.`,
+    };
+  }
+
+  // 7..8: 2 Related-word chain drills
+  if (variant <= 8) {
+    const rawRel = getRelatedWordsForWord(norm, 6);
+    const validRel = rawRel
+      .map((r) => preparePoolEntry(r))
+      .filter((r) => r && r.w !== w && r.isCleanVi);
+    const fallbackRel = samplePoolWhere(pool, 4, prng, (c) => c.w !== w && c.isCleanVi, 24);
+    const pickRel = validRel[variant - 7] || fallbackRel[variant - 7] || { w: '学习', tr: '學習', py: 'xuéxí', shortVi: 'học tập' };
+    if (variant === 7) {
+      const dists = samplePoolWhere(pool, 4, prng, (c) => c.w !== pickRel.w && c.w !== w && c.isCleanVi && c.viLower !== pickRel.viLower, 24)
+        .map((c) => c.shortVi);
+      return {
+        id: `${idBase}_t9_${variant}`,
+        kind: 'mc',
+        type: 'meaning',
+        subtype: 'related_chain_meaning',
+        target_hanzi: pickRel.w,
+        question_vi: `Chuỗi từ liên quan 1/2: Từ mở rộng “${pickRel.w}” ${wrapPy(pickRel.py, true)} (cùng mạng từ với “${w}”) mang nghĩa nào dưới đây?`,
+        sentence_cn: `${w} → ${pickRel.w}`,
+        sentence_tr: `${tr} → ${pickRel.tr}`,
+        options: ensureFourUniqueOptions(pickRel.shortVi, dists, ['kế hoạch làm việc', 'thời gian rảnh', 'người bạn thân', 'văn hóa truyền thống'], prng),
+        answer: pickRel.shortVi,
+        explanation_vi: fastPolishVi(`Từ liên quan “${pickRel.w}” ${wrapPy(pickRel.py, true)} mang nghĩa “${pickRel.shortVi}”.`),
+        no_hide_vi: true,
+        no_hide_pinyin: false,
+        pinyinRequired: false,
+      };
+    }
+    const hDists = samplePoolWhere(pool, 4, prng, (c) => c.w !== pickRel.w && c.w !== w && c.isCleanVi, 24).map((c) => c.w);
+    return {
+      id: `${idBase}_t9_${variant}`,
+      kind: 'mc',
+      type: 'vi_to_zh',
+      subtype: 'related_chain_hanzi',
+      target_hanzi: pickRel.w,
+      question_vi: `Chuỗi từ liên quan 2/2: Chọn chữ Hán liên kết gần với chủ đề này có nghĩa “${pickRel.shortVi}”:`,
+      sentence_cn: `${pickRel.shortVi} → ?`,
+      sentence_tr: `${pickRel.shortVi} → ?`,
+      options: ensureFourUniqueOptions(pickRel.w, hDists, ['时间', '朋友', '文化', '环境'], prng),
+      answer: pickRel.w,
+      explanation_vi: fastPolishVi(`Nghĩa “${pickRel.shortVi}” tương ứng với từ liên quan “${pickRel.w}” ${wrapPy(pickRel.py, true)}.`),
+      no_hide_vi: true,
+      no_hide_pinyin: false,
+      pinyinRequired: false,
+    };
+  }
+
+  // variant === 9: Blind Visual Clue Image Guess (0-spoiler, leak-proof SVG)
+  const blindSvg = buildBlindVisualClueSvg(norm, norm.char_breakdown);
+  const imgDists = samplePoolWhere(pool, 3, prng, (c) => c.w !== w && c.isCleanVi, 24);
+  const imgOpts = shuffleWithPrng(
+    [{ cn: w, tr, py, vi: shortVi }, ...imgDists.map((d) => ({ cn: d.w, tr: d.tr, py: d.py, vi: d.shortVi }))],
+    prng,
+  );
+  const profileMeta = POS_PROFILE_META[profile] || POS_PROFILE_META[POS_PROFILES.NOUN_ABSTRACT];
+  return {
+    id: `${idBase}_t9_${variant}`,
+    kind: 'image_guess',
+    type: 'image_guess',
+    target_hanzi: w,
+    should_try_web_image: Boolean(profileMeta.supports_web_image),
+    blind_clue_svg: blindSvg,
+    category_vi: profileMeta.label_vi,
+    question_vi: `Đuổi hình bắt chữ (Blind Clue 0-Spoiler): Quan sát thẻ gợi ý trực quan và chọn đúng chữ Hán (${Array.from(w).length} ký tự):`,
+    clue_vi: `Gợi ý nghĩa: ${redactTargetInHint(shortVi, w, tr)} (${Array.from(w).length} ký tự).`,
+    options: imgOpts,
+    answer_cn: w,
+    answer: w,
+    explanation_vi: fastPolishVi(`Đáp án chính xác là “${w}” ${wrapPy(py, true)} — ${shortVi}.`),
+  };
+}
+
+/**
+ * O(1) Lazy Single-Slot Question Builder (< 0.2 ms/slot, deterministic per (w, slotIndex, seed)).
+ * Maps `slotIndex ∈ [0..99]` -> `track = floor(slotIndex / 10) ∈ [0..9]`, `variant = slotIndex % 10 ∈ [0..9]`.
+ */
+export function buildWordQuestionSlot(wordObj, slotIndex = 0, opts = {}) {
+  const norm = wordObj && wordObj._v3_norm ? wordObj : normalizeWordObj(wordObj);
+  const slot = ((Math.trunc(Number(slotIndex) || 0) % QUESTIONS_PER_WORD_V7) + QUESTIONS_PER_WORD_V7) % QUESTIONS_PER_WORD_V7;
+  const track = Math.floor(slot / 10);
+  const variant = slot % 10;
+  const seed = normalizeSeed(norm.w, opts?.seed ?? 0);
+  const scriptMode = normalizeScriptMode(opts?.scriptMode, 'simplified');
+  const pool = getPreparedPool(opts?.samplePool);
+  const profile = classifyPosProfile(norm);
+  const prng = createPrng(mixWordSeed(`${norm.w}#s${slot}`, seed, 313 + slot * 17));
+  const idBase = `v7_${fnv1a32(`${norm.w}:${seed}:${slot}`).toString(36)}`;
+
+  let item;
+  switch (track) {
+    case 0:
+      item = buildTrack0Slot(norm, profile, variant, pool, prng, idBase);
+      break;
+    case 1:
+      item = buildTrack1Slot(norm, profile, variant, pool, prng, idBase);
+      break;
+    case 2:
+      item = buildTrack2Slot(norm, profile, variant, pool, prng, idBase);
+      break;
+    case 3:
+      item = buildTrack3Slot(norm, profile, variant, pool, prng, idBase);
+      break;
+    case 4:
+      item = buildTrack4Slot(norm, profile, variant, pool, prng, idBase);
+      break;
+    case 5:
+      item = buildTrack5Slot(norm, profile, variant, pool, prng, idBase);
+      break;
+    case 6:
+      item = buildTrack6Slot(norm, profile, variant, prng, idBase);
+      break;
+    case 7:
+      item = buildTrack7Slot(norm, profile, variant, prng, idBase);
+      break;
+    case 8:
+      item = buildTrack8Slot(norm, profile, variant, pool, prng, idBase);
+      break;
+    case 9:
+    default:
+      item = buildTrack9Slot(norm, profile, variant, pool, prng, idBase, seed);
+      break;
+  }
+
+  const trackMeta = SKILL_TRACKS_V7[track] || SKILL_TRACKS_V7[0];
+  return {
+    ...item,
+    slotIndex: slot,
+    slot_index: slot,
+    track,
+    trackCode: trackMeta.code,
+    trackLabel: trackMeta.label_vi,
+    variant,
+    word: norm.w,
+    word_tr: norm.tr,
+    word_py: norm.py,
+    script_mode: scriptMode,
+    seed,
+  };
+}
+
+function normalizeTrackFilter(track) {
+  if (track === undefined || track === null || track === '' || track === 'all') return 'all';
+  if (typeof track === 'number' && Number.isInteger(track) && track >= 0 && track <= 9) return track;
+  const s = String(track).trim().toUpperCase();
+  if (s === 'ALL') return 'all';
+  const m = s.match(/^T?([0-9])$/);
+  if (m) return Number.parseInt(m[1], 10);
+  return 'all';
+}
+
+/**
+ * O(pageSize) Lazy Paginated Reader over a word's 100 deterministic slots (`T0..T9`).
+ */
+export function buildWordQuestionPage(
+  wordObj,
+  { page = 1, pageSize = 10, track = 'all', seed = 0, scriptMode = 'simplified', samplePool } = {},
+) {
+  const norm = wordObj && wordObj._v3_norm ? wordObj : normalizeWordObj(wordObj);
+  const normTrack = normalizeTrackFilter(track);
+  const size = Math.max(1, Math.min(QUESTIONS_PER_WORD_V7, Math.trunc(Number(pageSize) || 10)));
+
+  const slotList = [];
+  if (normTrack === 'all') {
+    for (let s = 0; s < QUESTIONS_PER_WORD_V7; s += 1) slotList.push(s);
+  } else {
+    const start = normTrack * 10;
+    for (let v = 0; v < 10; v += 1) slotList.push(start + v);
+  }
+
+  const totalPages = Math.max(1, Math.ceil(slotList.length / size));
+  const safePage = Math.max(1, Math.min(totalPages, Math.trunc(Number(page) || 1)));
+  const offset = (safePage - 1) * size;
+  const slice = slotList.slice(offset, offset + size);
+  const pool = getPreparedPool(samplePool);
+
+  const items = slice.map((slotIdx) =>
+    buildWordQuestionSlot(norm, slotIdx, { seed, scriptMode, samplePool: pool }),
+  );
+
+  return {
+    word: norm.w,
+    page: safePage,
+    pageSize: size,
+    totalPages,
+    totalQuestions: QUESTIONS_PER_WORD_V7,
+    filteredTotal: slotList.length,
+    track: normTrack,
+    tracks: SKILL_TRACKS_V7,
+    items,
+  };
+}
+
+function resolveWordFromLookup(wordIdx, dictIndexOrLookup) {
+  const convertRaw = (raw) => {
+    if (!raw) return null;
+    if (Array.isArray(raw)) {
+      return { w: raw[0], py: raw[1] || '', hv: raw[2] || '', vi: raw[3] || '', hsk: raw[4] || '' };
+    }
+    return raw;
+  };
+
+  if (typeof dictIndexOrLookup === 'function') {
+    return convertRaw(dictIndexOrLookup(wordIdx));
+  }
+  if (Array.isArray(dictIndexOrLookup) && dictIndexOrLookup.length > 0) {
+    const idx = wordIdx < dictIndexOrLookup.length ? wordIdx : (wordIdx % dictIndexOrLookup.length);
+    return convertRaw(dictIndexOrLookup[idx]);
+  }
+  if (dictIndexOrLookup && typeof dictIndexOrLookup === 'object') {
+    if (typeof dictIndexOrLookup.getByIndex === 'function') {
+      return convertRaw(dictIndexOrLookup.getByIndex(wordIdx));
+    }
+    const base = Array.isArray(dictIndexOrLookup.searchIndex) ? dictIndexOrLookup.searchIndex : null;
+    const ext = Array.isArray(dictIndexOrLookup.searchIndexExt) ? dictIndexOrLookup.searchIndexExt : null;
+    if (base || ext) {
+      const bLen = base ? base.length : 0;
+      const eLen = ext ? ext.length : 0;
+      const total = bLen + eLen;
+      if (total > 0) {
+        const clamped = wordIdx < total ? wordIdx : (wordIdx % total);
+        return convertRaw(clamped < bLen ? base[clamped] : ext[clamped - bLen]);
+      }
+    }
+    if (Array.isArray(dictIndexOrLookup.entries) && dictIndexOrLookup.entries.length > 0) {
+      const arr = dictIndexOrLookup.entries;
+      return convertRaw(arr[wordIdx < arr.length ? wordIdx : (wordIdx % arr.length)]);
+    }
+  }
+  const fallbackPool = getPreparedPool();
+  return fallbackPool.length > 0 ? fallbackPool[wordIdx % fallbackPool.length] : { w: '学习' };
+}
+
+/**
+ * Exact Global Mathematical Addressing: `G ∈ [0 .. 7,199,999]` -> O(1) lazy question object.
+ */
+export function getQuestionByGlobalId(globalId, dictIndexOrLookup, opts = {}) {
+  const G = Math.trunc(Number(globalId));
+  if (!Number.isFinite(G) || G < 0 || G >= TOTAL_PROCEDURAL_QUESTIONS) {
+    return null;
+  }
+  const wordIdx = Math.floor(G / QUESTIONS_PER_WORD_V7);
+  const slotIndex = G % QUESTIONS_PER_WORD_V7;
+  const wordObj = resolveWordFromLookup(wordIdx, dictIndexOrLookup);
+  if (!wordObj) return null;
+  const q = buildWordQuestionSlot(wordObj, slotIndex, opts);
+  return {
+    ...q,
+    globalId: G,
+    wordIndex: wordIdx,
+    slotIndex,
   };
 }
