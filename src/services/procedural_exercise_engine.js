@@ -44,6 +44,13 @@ import {
   buildVisualCard,
   generateToneDistractors,
 } from './word_studio_engine.js';
+import {
+  ensureTenExamplesPerSense,
+  getAllSenseExamplesFlat,
+} from './sense_example_engine.js';
+import {
+  buildRealisticGrammarGuide,
+} from './grammar_realism_engine.js';
 
 const HANZI_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const CJK_EXT_A_RE = /[\u3400-\u4DBF]/;
@@ -4076,7 +4083,30 @@ export function buildWordPracticePackV3(wordObj, options = {}) {
     seed,
     prng,
   );
-  const grammarGuide = buildCompactGrammarGuide(norm, profile, examples);
+  const enrichedPosDefs = ensureTenExamplesPerSense(wordObj || norm, wordObj?.pos_defs || norm.pos_defs);
+  const allSenseExamples = getAllSenseExamplesFlat(enrichedPosDefs);
+  const realisticGuide = buildRealisticGrammarGuide(
+    wordObj || norm,
+    enrichedPosDefs,
+    allSenseExamples.length > 0 ? allSenseExamples : examples,
+    { breakdown: norm.char_breakdown },
+  );
+  const commonMistakesStrings = Array.isArray(realisticGuide.common_mistakes)
+    ? realisticGuide.common_mistakes.map((m) =>
+        m && typeof m === 'object'
+          ? `Sai: ${m.wrong} -> Đúng: ${m.right}${m.why_vi ? ` (${m.why_vi})` : ''}`
+          : String(m || '')
+      ).filter(Boolean)
+    : [];
+  const grammarGuide = {
+    ...realisticGuide,
+    usage_notes: Array.isArray(realisticGuide.usage_notes) && realisticGuide.usage_notes.length > 0
+      ? realisticGuide.usage_notes
+      : buildCompactGrammarGuide(norm, profile, examples).usage_notes,
+    common_mistakes_vi: commonMistakesStrings.length > 0
+      ? commonMistakesStrings
+      : buildCompactGrammarGuide(norm, profile, examples).common_mistakes_vi,
+  };
 
   let visualCard;
   if (includeVisualCard) {
@@ -4108,6 +4138,8 @@ export function buildWordPracticePackV3(wordObj, options = {}) {
     short_vi: norm.short_vi,
     hsk: norm.hsk,
     rad: norm.rad,
+    pos_defs: enrichedPosDefs,
+    all_sense_examples: allSenseExamples,
     examples,
     mc_quizzes: mcQuizzes,
     translation_drills: translationDrills,
@@ -4117,6 +4149,7 @@ export function buildWordPracticePackV3(wordObj, options = {}) {
     related_chain: relatedWords,
     grammar_guide: grammarGuide,
     usage_notes: grammarGuide.usage_notes,
+    common_mistakes: grammarGuide.common_mistakes || [],
     common_mistakes_vi: grammarGuide.common_mistakes_vi,
     visual_card: visualCard,
     stats: {

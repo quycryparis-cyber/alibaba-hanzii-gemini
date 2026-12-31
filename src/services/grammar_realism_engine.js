@@ -182,23 +182,35 @@ function extractPosList(wordObj, posDefs) {
   return list.length > 0 ? list : ['Từ vựng thông dụng'];
 }
 
+function matchPosKey(text) {
+  const s = String(text || '').toLowerCase();
+  if (!s) return '';
+  if (/thành ngữ|tục ngữ|quán dụng|ngạn ngữ/.test(s)) return 'idiom';
+  if (/động từ|动词/.test(s)) return 'verb';
+  if (/tính từ|形容词/.test(s)) return 'adj';
+  if (/danh từ|名词/.test(s)) return 'noun';
+  if (/lượng từ|量词/.test(s)) return 'mw';
+  if (/phó từ|副词/.test(s)) return 'adv';
+  if (/giới từ|介词/.test(s)) return 'prep';
+  if (/liên từ|连词/.test(s)) return 'conj';
+  if (/trợ từ|助词/.test(s)) return 'part';
+  if (/bổ ngữ/.test(s)) return 'comp';
+  if (/phương vị/.test(s)) return 'loc';
+  if (/đại từ|代词/.test(s)) return 'pron';
+  if (/thán từ|叹词/.test(s)) return 'interj';
+  return '';
+}
+
 function primaryPosKeyFromList(posList, w, wordObj) {
   const joined = posList.join(' | ').toLowerCase();
   if (wordObj?.is_idiom || (wordObj?.literal_vi && wordObj?.tone) || /thành ngữ|tục ngữ|quán dụng|ngạn ngữ/.test(joined)) {
     return 'idiom';
   }
-  if (/lượng từ|量词/.test(joined)) return 'mw';
-  if (/phó từ|副词/.test(joined)) return 'adv';
-  if (/giới từ|介词/.test(joined)) return 'prep';
-  if (/liên từ|连词/.test(joined)) return 'conj';
-  if (/trợ từ|助词/.test(joined)) return 'part';
-  if (/bổ ngữ/.test(joined)) return 'comp';
-  if (/phương vị/.test(joined)) return 'loc';
-  if (/đại từ|代词/.test(joined)) return 'pron';
-  if (/thán từ|叹词/.test(joined)) return 'interj';
-  if (/động từ|动词/.test(joined)) return 'verb';
-  if (/tính từ|形容词/.test(joined)) return 'adj';
-  if (/danh từ|名词/.test(joined)) return 'noun';
+  // Always honor the PRIMARY (first) POS before inspecting secondary POS tags!
+  const firstKey = matchPosKey(posList[0]);
+  if (firstKey) return firstKey;
+  const fallbackKey = matchPosKey(joined);
+  if (fallbackKey) return fallbackKey;
   const chars = Array.from(w || '');
   if (chars.length === 4 && !/[\s,，]/.test(w)) return 'idiom';
   const viLow = String(wordObj?.vi || '').toLowerCase();
