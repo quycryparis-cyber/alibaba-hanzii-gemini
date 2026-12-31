@@ -500,7 +500,8 @@ html[data-theme="light"] .hsk-vi-trans,
 }
 
 .dsp-btn-score:disabled {
-  opacity: 0.48;
+  opacity: 0.72;
+  color: #E2F8F0;
   cursor: not-allowed;
   box-shadow: none;
 }
@@ -1204,6 +1205,20 @@ html:not([data-bg-theme])[data-theme="light"] .syn-ant-block {
   .v7-page-btn {
     transition: none !important;
     animation: none !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .version-badge,
+  #appVersionBadge {
+    font-size: 9.5px;
+    padding: 1px 6px;
+    opacity: 0.58;
+    left: 6px;
+  }
+
+  main.container {
+    padding-bottom: 104px;
   }
 }
 

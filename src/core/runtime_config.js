@@ -12,7 +12,7 @@ export const APP_VERSION_TARGET = 'v7.0.0';
 export const DEFAULT_CLOUDFLARE_WORKER_URL = 'https://hancidian-edge.quycryparis.workers.dev';
 
 export const DEFAULT_CLOUD_BRIDGE_URL =
-  'https://script.google.com/macros/s/AKfycby8-B5_L8x2654W-4v5N4c2iR9pK5lY0S6V8M7g9F8xX2_u5tL6H_j8W2C4P1Q/exec';
+  'https://script.google.com/macros/s/AKfycby8-lUc3ACveAuTkNnhv1ONQob58cN-wDY9bv067m-Ud7Y-LqhFKGRcdOjsq1nfM1W0PA/exec';
 
 export const TTS_CACHE_STORAGE_NAME = 'hancidian-tts-v7';
 export const TTS_MAX_ACTIVE_BLOB_URLS = 40;
