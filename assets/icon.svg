@@ -1,12 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="HanCidian 汉典">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#132238"/>
-      <stop offset="100%" stop-color="#1E3A5F"/>
+    <linearGradient id="hcJadeBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F766E"/>
+      <stop offset="55%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#115E59"/>
+    </linearGradient>
+    <linearGradient id="hcGoldRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FCD34D"/>
+      <stop offset="50%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <rect x="76" y="76" width="360" height="360" rx="64" fill="#C83E2B"/>
-  <rect x="96" y="96" width="320" height="320" rx="48" fill="none" stroke="#FAF7F2" stroke-width="10" opacity="0.88"/>
-  <text x="256" y="316" text-anchor="middle" fill="#FAF7F2" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="210" font-weight="700">阿</text>
+  <!-- Obsidian outer base -->
+  <rect width="512" height="512" rx="112" fill="#080D18"/>
+  <!-- Scholar Jade academic seal fill -->
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="url(#hcJadeBg)"/>
+  <!-- Outer Amber Gold seal frame -->
+  <rect x="52" y="52" width="408" height="408" rx="72" fill="none" stroke="url(#hcGoldRing)" stroke-width="14"/>
+  <!-- Inner fine academic hairline -->
+  <rect x="74" y="74" width="364" height="364" rx="54" fill="none" stroke="#FCD34D" stroke-width="3" opacity="0.5"/>
+  <!-- Subtle gold seal corner accents -->
+  <circle cx="96" cy="96" r="6" fill="#FCD34D" opacity="0.85"/>
+  <circle cx="416" cy="96" r="6" fill="#FCD34D" opacity="0.85"/>
+  <circle cx="96" cy="416" r="6" fill="#FCD34D" opacity="0.85"/>
+  <circle cx="416" cy="416" r="6" fill="#FCD34D" opacity="0.85"/>
+  <!-- Crisp Hanzi seal character -->
+  <text x="256" y="336" text-anchor="middle" fill="#F8FAFC" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-size="252" font-weight="700">汉</text>
 </svg>

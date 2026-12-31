@@ -12,11 +12,524 @@ import {
   auditVietnameseNaturalness,
   naturalizeVietnameseText,
 } from '../core/van_phong_tu_nhien.js';
-import { searchBilingual, toSimplified } from './dict_engine.js';
+import {
+  getHsk3LevelPool,
+  getIndexEntrySync,
+  searchBilingual,
+  toSimplified,
+} from './dict_engine.js';
+import { generateToneDistractors } from './word_studio_engine.js';
 
 const MODEL_FALLBACK_CHAIN = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 const HANZI_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const HANZI_SEQ_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+/g;
+
+function wrapHwPy(py, withParens = false) {
+  const s = String(py || '').trim();
+  if (!s) return '';
+  return withParens ? `{{py:(${s})}}` : `{{py:${s}}}`;
+}
+
+function hashSeedStr(str) {
+  let h = 0x811c9dc5;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function normalizeHwSeed(seedInput) {
+  if (seedInput === undefined || seedInput === null || seedInput === '') return 0;
+  if (typeof seedInput === 'number') {
+    if (!Number.isFinite(seedInput)) return 0;
+    return Math.abs(Math.trunc(seedInput)) >>> 0;
+  }
+  const raw = String(seedInput).trim();
+  if (!raw) return 0;
+  const numMatch = raw.match(/^#?(\d+)$/);
+  if (numMatch) return Number.parseInt(numMatch[1], 10) >>> 0;
+  return hashSeedStr(raw);
+}
+
+function formatSeedCode(seedNum) {
+  const n = Math.abs(Math.trunc(Number(seedNum) || 0)) % 10000;
+  return `#${String(n).padStart(4, '0')}`;
+}
+
+function createMulberry32(seedNum) {
+  let a = (Number(seedNum) >>> 0) || 0x6d2b79f5;
+  return function next() {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleArrPrng(arr, prng) {
+  const out = arr.slice();
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(prng() * (i + 1));
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+function shortViHw(rawVi, maxLen = 40) {
+  const raw = String(rawVi || '').replace(/\b(?:LT|CL)\s*:[^;,.()]+/gi, '').replace(/\[[^\]]*\]/g, '').trim();
+  const first = raw.split(/[;；(（]/)[0].trim();
+  let chosen = first || raw || 'từ vựng tiếng Trung';
+  if (chosen.includes(',')) {
+    const parts = chosen.split(',').map((p) => p.trim()).filter(Boolean);
+    chosen = parts.length >= 2 && parts[0].length + parts[1].length + 2 <= maxLen
+      ? `${parts[0]}, ${parts[1]}`
+      : (parts[0] || chosen);
+  }
+  chosen = chosen.replace(/[:：,\-–—\s]+$/, '').trim();
+  if (chosen.length > maxLen) return `${chosen.slice(0, maxLen - 1).trim()}…`;
+  return chosen || 'từ vựng tiếng Trung';
+}
+
+function resolveDifficultyToHsk(difficulty) {
+  const raw = String(difficulty || 'HSK 3-4').trim();
+  const low = raw.toLowerCase().replace(/[–—]/g, '-');
+  if (/alibaba|thương\s*mại|thuong\s*mai|b2b/.test(low)) {
+    return { poolKey: '5-6', label: 'Thương mại Alibaba', isAlibaba: true };
+  }
+  const m = low.match(/^(?:hsk\s*)?(1-2|3-4|5-6|7-9|[1-6])$/);
+  if (m) {
+    const key = m[1];
+    return { poolKey: key, label: `HSK ${key}`, isAlibaba: false };
+  }
+  if (low.includes('7') || low.includes('8') || low.includes('9')) {
+    return { poolKey: '7-9', label: 'HSK 7-9', isAlibaba: false };
+  }
+  return { poolKey: '3-4', label: raw || 'HSK 3-4', isAlibaba: false };
+}
+
+// Built-in HSK 1..7-9 & Alibaba fallback pools used when dict_engine hsk3_levels.json is not hydrated
+const BUILTIN_HSK_FALLBACK_BANK = Object.freeze({
+  '1': [
+    { hanzi: '朋友', pinyin: 'péngyou', meaning_vi: 'bạn bè, người bạn' },
+    { hanzi: '学习', pinyin: 'xuéxí', meaning_vi: 'học tập' },
+    { hanzi: '工作', pinyin: 'gōngzuò', meaning_vi: 'công việc, làm việc' },
+    { hanzi: '喜欢', pinyin: 'xǐhuan', meaning_vi: 'yêu thích' },
+    { hanzi: '老师', pinyin: 'lǎoshī', meaning_vi: 'thầy cô giáo' },
+    { hanzi: '学生', pinyin: 'xuésheng', meaning_vi: 'học sinh, sinh viên' },
+    { hanzi: '电脑', pinyin: 'diànnǎo', meaning_vi: 'máy tính' },
+    { hanzi: '手机', pinyin: 'shǒujī', meaning_vi: 'điện thoại di động' },
+    { hanzi: '水果', pinyin: 'shuǐguǒ', meaning_vi: 'hoa quả, trái cây' },
+    { hanzi: '天气', pinyin: 'tiānqì', meaning_vi: 'thời tiết' },
+    { hanzi: '医生', pinyin: 'yīshēng', meaning_vi: 'bác sĩ' },
+    { hanzi: '医院', pinyin: 'yīyuàn', meaning_vi: 'bệnh viện' },
+    { hanzi: '商店', pinyin: 'shāngdiàn', meaning_vi: 'cửa hàng' },
+    { hanzi: '电影', pinyin: 'diànyǐng', meaning_vi: 'bộ phim, điện ảnh' },
+    { hanzi: '米饭', pinyin: 'mǐfàn', meaning_vi: 'cơm trắng' },
+    { hanzi: '苹果', pinyin: 'píngguǒ', meaning_vi: 'quả táo' },
+    { hanzi: '衣服', pinyin: 'yīfu', meaning_vi: 'quần áo' },
+    { hanzi: '高兴', pinyin: 'gāoxìng', meaning_vi: 'vui vẻ, phấn khởi' },
+    { hanzi: '说话', pinyin: 'shuōhuà', meaning_vi: 'nói chuyện' },
+    { hanzi: '吃饭', pinyin: 'chīfàn', meaning_vi: 'ăn cơm' },
+    { hanzi: '喝茶', pinyin: 'hēchá', meaning_vi: 'uống trà' },
+    { hanzi: '看书', pinyin: 'kànshū', meaning_vi: 'đọc sách' },
+    { hanzi: '明天', pinyin: 'míngtiān', meaning_vi: 'ngày mai' },
+    { hanzi: '星期', pinyin: 'xīngqī', meaning_vi: 'tuần lễ, thứ' },
+  ],
+  '2': [
+    { hanzi: '时间', pinyin: 'shíjiān', meaning_vi: 'thời gian' },
+    { hanzi: '准备', pinyin: 'zhǔnbèi', meaning_vi: 'chuẩn bị' },
+    { hanzi: '问题', pinyin: 'wèntí', meaning_vi: 'vấn đề, câu hỏi' },
+    { hanzi: '公司', pinyin: 'gōngsī', meaning_vi: 'công ty' },
+    { hanzi: '介绍', pinyin: 'jièshào', meaning_vi: 'giới thiệu' },
+    { hanzi: '帮助', pinyin: 'bāngzhù', meaning_vi: 'giúp đỡ' },
+    { hanzi: '休息', pinyin: 'xiūxi', meaning_vi: 'nghỉ ngơi' },
+    { hanzi: '旅游', pinyin: 'lǚyóu', meaning_vi: 'du lịch' },
+    { hanzi: '机场', pinyin: 'jīchǎng', meaning_vi: 'sân bay' },
+    { hanzi: '房间', pinyin: 'fángjiān', meaning_vi: 'căn phòng' },
+    { hanzi: '便宜', pinyin: 'piányi', meaning_vi: 'rẻ, giá hợp lý' },
+    { hanzi: '希望', pinyin: 'xīwàng', meaning_vi: 'hy vọng' },
+    { hanzi: '回答', pinyin: 'huídá', meaning_vi: 'trả lời' },
+    { hanzi: '身体', pinyin: 'shēntǐ', meaning_vi: 'sức khỏe, cơ thể' },
+    { hanzi: '运动', pinyin: 'yùndòng', meaning_vi: 'vận động, thể thao' },
+    { hanzi: '眼睛', pinyin: 'yǎnjing', meaning_vi: 'đôi mắt' },
+    { hanzi: '咖啡', pinyin: 'kāfēi', meaning_vi: 'cà phê' },
+    { hanzi: '牛奶', pinyin: 'niúnǎi', meaning_vi: 'sữa tươi' },
+    { hanzi: '公共汽车', pinyin: 'gōnggòng qìchē', meaning_vi: 'xe buýt' },
+    { hanzi: '地铁', pinyin: 'dìtiě', meaning_vi: 'tàu điện ngầm' },
+    { hanzi: '报纸', pinyin: 'bàozhǐ', meaning_vi: 'tờ báo' },
+    { hanzi: '手表', pinyin: 'shǒubiǎo', meaning_vi: 'đồng hồ đeo tay' },
+    { hanzi: '颜色', pinyin: 'yánsè', meaning_vi: 'màu sắc' },
+    { hanzi: '意思', pinyin: 'yìsi', meaning_vi: 'ý nghĩa, thú vị' },
+  ],
+  '3': [
+    { hanzi: '文化', pinyin: 'wénhuà', meaning_vi: 'văn hóa' },
+    { hanzi: '方便', pinyin: 'fāngbiàn', meaning_vi: 'thuận tiện' },
+    { hanzi: '习惯', pinyin: 'xíguàn', meaning_vi: 'thói quen' },
+    { hanzi: '环境', pinyin: 'huánjìng', meaning_vi: 'môi trường' },
+    { hanzi: '影响', pinyin: 'yǐngxiǎng', meaning_vi: 'ảnh hưởng' },
+    { hanzi: '解决', pinyin: 'jiějué', meaning_vi: 'giải quyết' },
+    { hanzi: '决定', pinyin: 'juédìng', meaning_vi: 'quyết định' },
+    { hanzi: '选择', pinyin: 'xuǎnzé', meaning_vi: 'lựa chọn' },
+    { hanzi: '参加', pinyin: 'cānjiā', meaning_vi: 'tham gia' },
+    { hanzi: '照顾', pinyin: 'zhàogù', meaning_vi: 'chăm sóc' },
+    { hanzi: '关心', pinyin: 'guānxīn', meaning_vi: 'quan tâm' },
+    { hanzi: '清楚', pinyin: 'qīngchu', meaning_vi: 'rõ ràng' },
+    { hanzi: '认真', pinyin: 'rènzhēn', meaning_vi: 'nghiêm túc' },
+    { hanzi: '满意', pinyin: 'mǎnyì', meaning_vi: 'hài lòng' },
+    { hanzi: '历史', pinyin: 'lìshǐ', meaning_vi: 'lịch sử' },
+    { hanzi: '地图', pinyin: 'dìtú', meaning_vi: 'bản đồ' },
+    { hanzi: '行李箱', pinyin: 'xínglixiāng', meaning_vi: 'vali hành lý' },
+    { hanzi: '护照', pinyin: 'hùzhào', meaning_vi: 'hộ chiếu' },
+    { hanzi: '银行', pinyin: 'yínháng', meaning_vi: 'ngân hàng' },
+    { hanzi: '图书馆', pinyin: 'túshūguǎn', meaning_vi: 'thư viện' },
+    { hanzi: '季节', pinyin: 'jìjié', meaning_vi: 'mùa trong năm' },
+    { hanzi: '健康', pinyin: 'jiànkāng', meaning_vi: 'khỏe mạnh' },
+    { hanzi: '提高', pinyin: 'tígāo', meaning_vi: 'nâng cao' },
+    { hanzi: '检查', pinyin: 'jiǎnchá', meaning_vi: 'kiểm tra' },
+  ],
+  '4': [
+    { hanzi: '经验', pinyin: 'jīngyàn', meaning_vi: 'kinh nghiệm' },
+    { hanzi: '经济', pinyin: 'jīngjì', meaning_vi: 'kinh tế' },
+    { hanzi: '发展', pinyin: 'fāzhǎn', meaning_vi: 'phát triển' },
+    { hanzi: '交流', pinyin: 'jiāoliú', meaning_vi: 'giao lưu, trao đổi' },
+    { hanzi: '计划', pinyin: 'jìhuà', meaning_vi: 'kế hoạch' },
+    { hanzi: '安排', pinyin: 'ānpái', meaning_vi: 'sắp xếp' },
+    { hanzi: '保证', pinyin: 'bǎozhèng', meaning_vi: 'bảo đảm' },
+    { hanzi: '质量', pinyin: 'zhìliàng', meaning_vi: 'chất lượng' },
+    { hanzi: '价格', pinyin: 'jiàgé', meaning_vi: 'giá cả' },
+    { hanzi: '收入', pinyin: 'shōurù', meaning_vi: 'thu nhập' },
+    { hanzi: '竞争', pinyin: 'jìngzhēng', meaning_vi: 'cạnh tranh' },
+    { hanzi: '鼓励', pinyin: 'gǔlì', meaning_vi: 'khích lệ' },
+    { hanzi: '坚持', pinyin: 'jiānchí', meaning_vi: 'kiên trì' },
+    { hanzi: '积累', pinyin: 'jīlěi', meaning_vi: 'tích lũy' },
+    { hanzi: '联系', pinyin: 'liánxì', meaning_vi: 'liên hệ' },
+    { hanzi: '适应', pinyin: 'shìyìng', meaning_vi: 'thích nghi' },
+    { hanzi: '态度', pinyin: 'tàidù', meaning_vi: 'thái độ' },
+    { hanzi: '责任', pinyin: 'zérèn', meaning_vi: 'trách nhiệm' },
+    { hanzi: '印象', pinyin: 'yìnxiàng', meaning_vi: 'ấn tượng' },
+    { hanzi: '细节', pinyin: 'xìjié', meaning_vi: 'chi tiết nhỏ' },
+    { hanzi: '规律', pinyin: 'guīlǜ', meaning_vi: 'quy luật' },
+    { hanzi: '效率', pinyin: 'xiàolǜ', meaning_vi: 'hiệu suất' },
+    { hanzi: '顺利', pinyin: 'shùnlì', meaning_vi: 'thuận lợi' },
+    { hanzi: '耐心', pinyin: 'nàixīn', meaning_vi: 'kiên nhẫn' },
+  ],
+  '5': [
+    { hanzi: '采购', pinyin: 'cǎigòu', meaning_vi: 'thu mua hàng sỉ' },
+    { hanzi: '发货', pinyin: 'fāhuò', meaning_vi: 'xuất kho giao hàng' },
+    { hanzi: '物流', pinyin: 'wùliú', meaning_vi: 'vận chuyển, kho vận' },
+    { hanzi: '合作', pinyin: 'hézuò', meaning_vi: 'hợp tác' },
+    { hanzi: '谈判', pinyin: 'tánpàn', meaning_vi: 'đàm phán' },
+    { hanzi: '合同', pinyin: 'hétong', meaning_vi: 'hợp đồng' },
+    { hanzi: '利润', pinyin: 'lìrùn', meaning_vi: 'lợi nhuận' },
+    { hanzi: '成本', pinyin: 'chéngběn', meaning_vi: 'chi phí, giá vốn' },
+    { hanzi: '市场', pinyin: 'shìchǎng', meaning_vi: 'thị trường' },
+    { hanzi: '趋势', pinyin: 'qūshì', meaning_vi: 'xu hướng' },
+    { hanzi: '创新', pinyin: 'chuàngxīn', meaning_vi: 'đổi mới sáng tạo' },
+    { hanzi: '分析', pinyin: 'fēnxī', meaning_vi: 'phân tích' },
+    { hanzi: '方案', pinyin: 'fāng\'àn', meaning_vi: 'phương án' },
+    { hanzi: '原则', pinyin: 'yuánzé', meaning_vi: 'nguyên tắc' },
+    { hanzi: '核心', pinyin: 'héxīn', meaning_vi: 'cốt lõi' },
+    { hanzi: '渠道', pinyin: 'qúdào', meaning_vi: 'kênh phân phối' },
+    { hanzi: '品牌', pinyin: 'pǐnpái', meaning_vi: 'thương hiệu' },
+    { hanzi: '信誉', pinyin: 'xìnyù', meaning_vi: 'uy tín' },
+    { hanzi: '客户', pinyin: 'kèhù', meaning_vi: 'khách hàng' },
+    { hanzi: '订单', pinyin: 'dìngdān', meaning_vi: 'đơn đặt hàng' },
+    { hanzi: '标准', pinyin: 'biāozhǔn', meaning_vi: 'tiêu chuẩn' },
+    { hanzi: '优化', pinyin: 'yōuhuà', meaning_vi: 'tối ưu hóa' },
+    { hanzi: '评估', pinyin: 'pínggū', meaning_vi: 'đánh giá' },
+    { hanzi: '风险', pinyin: 'fēngxiǎn', meaning_vi: 'rủi ro' },
+  ],
+  '6': [
+    { hanzi: '供应商', pinyin: 'gōngyìngshāng', meaning_vi: 'nhà cung cấp' },
+    { hanzi: '报价', pinyin: 'bàojià', meaning_vi: 'báo giá' },
+    { hanzi: '样品', pinyin: 'yàngpǐn', meaning_vi: 'hàng mẫu' },
+    { hanzi: '供应链', pinyin: 'gōngyìngliàn', meaning_vi: 'chuỗi cung ứng' },
+    { hanzi: '战略', pinyin: 'zhànlüè', meaning_vi: 'chiến lược' },
+    { hanzi: '共识', pinyin: 'gòngshí', meaning_vi: 'sự đồng thuận' },
+    { hanzi: '贯彻', pinyin: 'guànchè', meaning_vi: 'quán triệt, thực thi' },
+    { hanzi: '突破', pinyin: 'tūpò', meaning_vi: 'đột phá' },
+    { hanzi: '机制', pinyin: 'jīzhì', meaning_vi: 'cơ chế' },
+    { hanzi: '格局', pinyin: 'géjú', meaning_vi: 'cục diện' },
+    { hanzi: '统筹', pinyin: 'tǒngchóu', meaning_vi: 'điều phối tổng thể' },
+    { hanzi: '妥善', pinyin: 'tuǒshàn', meaning_vi: 'ổn thỏa, chu đáo' },
+    { hanzi: '斟酌', pinyin: 'zhēnzhuó', meaning_vi: 'cân nhắc kỹ lưỡng' },
+    { hanzi: '衡量', pinyin: 'héngliáng', meaning_vi: 'đo lường, cân nhắc' },
+    { hanzi: '凸显', pinyin: 'tūxiǎn', meaning_vi: 'làm nổi bật' },
+    { hanzi: '涵盖', pinyin: 'hángài', meaning_vi: 'bao hàm' },
+    { hanzi: '瓶颈', pinyin: 'píngjǐng', meaning_vi: 'nút thắt cổ chai' },
+    { hanzi: '契机', pinyin: 'qìjī', meaning_vi: 'thời cơ thuận lợi' },
+    { hanzi: '韧性', pinyin: 'rènxìng', meaning_vi: 'sức bền, khả năng chống chịu' },
+    { hanzi: '协同', pinyin: 'xiétóng', meaning_vi: 'phối hợp đồng bộ' },
+  ],
+  '7-9': [
+    { hanzi: '清关', pinyin: 'qīngguān', meaning_vi: 'thủ tục thông quan' },
+    { hanzi: '缝', pinyin: 'fèng', meaning_vi: 'kẽ hở, đường may, khâu vá' },
+    { hanzi: '跨境电商', pinyin: 'kuàjìng diànshāng', meaning_vi: 'thương mại điện tử xuyên biên giới' },
+    { hanzi: '宏观调控', pinyin: 'hóngguān tiáokòng', meaning_vi: 'điều tiết vĩ mô' },
+    { hanzi: '合规', pinyin: 'héguī', meaning_vi: 'tuân thủ quy định' },
+    { hanzi: '赋能', pinyin: 'fùnéng', meaning_vi: 'trao quyền, tăng năng lực' },
+    { hanzi: '迭代', pinyin: 'diédài', meaning_vi: 'cải tiến lặp vòng' },
+    { hanzi: '生态圈', pinyin: 'shēngtàiquān', meaning_vi: 'hệ sinh thái' },
+    { hanzi: '数字化', pinyin: 'shùzìhuà', meaning_vi: 'chuyển đổi số' },
+    { hanzi: '溯源', pinyin: 'sùyuán', meaning_vi: 'truy xuất nguồn gốc' },
+    { hanzi: '履约', pinyin: 'lǚyuē', meaning_vi: 'thực hiện cam kết hợp đồng' },
+    { hanzi: '壁垒', pinyin: 'bìlěi', meaning_vi: 'rào cản thương mại' },
+    { hanzi: '增值', pinyin: 'zēngzhí', meaning_vi: 'gia tăng giá trị' },
+    { hanzi: '契约', pinyin: 'qìyuē', meaning_vi: 'khế ước, thỏa thuận' },
+    { hanzi: '博弈', pinyin: 'bóyì', meaning_vi: 'cạnh tranh chiến lược' },
+    { hanzi: '枢纽', pinyin: 'shūniǔ', meaning_vi: 'đầu mối then chốt' },
+    { hanzi: '洞察', pinyin: 'dòngchá', meaning_vi: 'nhìn thấu bản chất' },
+    { hanzi: '统筹兼顾', pinyin: 'tǒngchóu jiāngù', meaning_vi: 'cân đối toàn diện' },
+    { hanzi: '精益求精', pinyin: 'jīngyì qiújīng', meaning_vi: 'tỉ mỉ hướng tới hoàn hảo' },
+    { hanzi: '循序渐进', pinyin: 'xúnxù jiànjìn', meaning_vi: 'tiến từng bước vững chắc' },
+  ],
+  alibaba: [
+    { hanzi: '阿里巴巴', pinyin: 'Ālǐbābā', meaning_vi: 'Alibaba (sàn thương mại điện tử)' },
+    { hanzi: '供应商', pinyin: 'gōngyìngshāng', meaning_vi: 'nhà cung cấp' },
+    { hanzi: '采购', pinyin: 'cǎigòu', meaning_vi: 'thu mua hàng sỉ' },
+    { hanzi: '报价', pinyin: 'bàojià', meaning_vi: 'báo giá' },
+    { hanzi: '样品', pinyin: 'yàngpǐn', meaning_vi: 'hàng mẫu' },
+    { hanzi: '发货', pinyin: 'fāhuò', meaning_vi: 'giao hàng, xuất kho' },
+    { hanzi: '物流', pinyin: 'wùliú', meaning_vi: 'vận chuyển, logistics' },
+    { hanzi: '清关', pinyin: 'qīngguān', meaning_vi: 'thông quan hải quan' },
+    { hanzi: '起订量', pinyin: 'qǐdìngliàng', meaning_vi: 'số lượng đặt tối thiểu (MOQ)' },
+    { hanzi: '报价单', pinyin: 'bàojiàdān', meaning_vi: 'bảng báo giá chi tiết' },
+    { hanzi: '质检', pinyin: 'zhìjiǎn', meaning_vi: 'kiểm định chất lượng (QC)' },
+    { hanzi: '工厂', pinyin: 'gōngchǎng', meaning_vi: 'nhà máy sản xuất' },
+    { hanzi: '包装', pinyin: 'bāozhuāng', meaning_vi: 'đóng gói bao bì' },
+    { hanzi: '运费', pinyin: 'yùnfèi', meaning_vi: 'cước vận chuyển' },
+    { hanzi: '交期', pinyin: 'jiāoqī', meaning_vi: 'thời hạn giao hàng' },
+    { hanzi: '定金', pinyin: 'dìngjīn', meaning_vi: 'tiền đặt cọc' },
+    { hanzi: '尾款', pinyin: 'wěikuǎn', meaning_vi: 'tiền thanh toán đợt cuối' },
+    { hanzi: '发票', pinyin: 'fāpiào', meaning_vi: 'hóa đơn chứng từ' },
+    { hanzi: '退换货', pinyin: 'tuìhuànhuò', meaning_vi: 'đổi trả hàng hóa' },
+    { hanzi: '定制', pinyin: 'dìngzhì', meaning_vi: 'gia công theo yêu cầu (OEM)' },
+  ],
+});
+
+const HW_MEASURE_WORD_BANK = Object.freeze([
+  { sentence: '我们收到了三___新样品。', vi: 'Chúng tôi đã nhận 3 lô hàng mẫu mới.', ans: '批', ansPy: 'pī', dists: [['条', 'tiáo'], ['张', 'zhāng'], ['杯', 'bēi']], exp: 'Lượng từ “批” {{py:(pī)}} dùng cho lô hàng hoặc đợt mẫu (一批样品).' },
+  { sentence: '请发给我一___最新的报价单。', vi: 'Vui lòng gửi giúp tôi một bản báo giá mới nhất.', ans: '份', ansPy: 'fèn', dists: [['辆', 'liàng'], ['棵', 'kē'], ['双', 'shuāng']], exp: 'Lượng từ “份” {{py:(fèn)}} dùng cho tài liệu, hợp đồng, bảng báo giá (一份报价单).' },
+  { sentence: '这家工厂是我们合作多年的___靠谱供应商。', vi: 'Nhà máy này là một nhà cung cấp uy tín hợp tác lâu năm với chúng tôi.', ans: '家', ansPy: 'jiā', dists: [['本', 'běn'], ['条', 'tiáo'], ['朵', 'duǒ']], exp: 'Lượng từ “家” {{py:(jiā)}} dùng cho công ty, nhà máy, cửa hàng, nhà cung cấp.' },
+  { sentence: '会议室里坐着五___来自杭州的客户。', vi: 'Trong phòng họp có năm vị khách hàng đến từ Hàng Châu.', ans: '位', ansPy: 'wèi', dists: [['张', 'zhāng'], ['件', 'jiàn'], ['支', 'zhī']], exp: 'Lượng từ “位” {{py:(wèi)}} dùng trang trọng, lịch sự khi đếm người.' },
+  { sentence: '桌子上放着两___中文词典。', vi: 'Trên bàn có đặt hai quyển từ điển tiếng Trung.', ans: '本', ansPy: 'běn', dists: [['只', 'zhī'], ['杯', 'bēi'], ['座', 'zuò']], exp: 'Lượng từ “本” {{py:(běn)}} dùng cho sách vở, từ điển, sổ tay (两本词典).' },
+  { sentence: '我想点两___热茶和一份点心。', vi: 'Tôi muốn gọi hai ly trà nóng và một phần dimsum.', ans: '杯', ansPy: 'bēi', dists: [['批', 'pī'], ['条', 'tiáo'], ['座', 'zuò']], exp: 'Lượng từ “杯” {{py:(bēi)}} dùng cho đồ uống đựng trong cốc, ly (两杯热茶).' },
+  { sentence: '这___新款外套的面料非常舒服。', vi: 'Chiếc áo khoác mẫu mới này có chất vải rất dễ chịu.', ans: '件', ansPy: 'jiàn', dists: [['杯', 'bēi'], ['辆', 'liàng'], ['页', 'yè']], exp: 'Lượng từ “件” {{py:(jiàn)}} dùng cho áo, quần áo, sự việc và kiện hàng (一件外套).' },
+  { sentence: '我们在重庆坐了那___穿楼而过的轻轨。', vi: 'Ở Trùng Khánh chúng tôi đã đi tuyến tàu điện xuyên chung cư đó.', ans: '条', ansPy: 'tiáo', dists: [['本', 'běn'], ['杯', 'bēi'], ['位', 'wèi']], exp: 'Lượng từ “条” {{py:(tiáo)}} dùng cho vật dài, con đường, tuyến tàu, tin nhắn.' },
+  { sentence: '请把这___发票仔细核对一下。', vi: 'Vui lòng đối chiếu kỹ tờ hóa đơn này.', ans: '张', ansPy: 'zhāng', dists: [['位', 'wèi'], ['批', 'pī'], ['辆', 'liàng']], exp: 'Lượng từ “张” {{py:(zhāng)}} dùng cho vật có bề mặt phẳng như tờ giấy, hóa đơn, vé, bàn.' },
+  { sentence: '他们公司刚买了一___新的货车运送货物。', vi: 'Công ty họ vừa mua một chiếc xe tải mới để chở hàng.', ans: '辆', ansPy: 'liàng', dists: [['份', 'fèn'], ['杯', 'bēi'], ['本', 'běn']], exp: 'Lượng từ “辆” {{py:(liàng)}} dùng cho các phương tiện có bánh xe như ô tô, xe tải, xe đạp.' },
+  { sentence: '远处的山谷里有一___历史悠久的古桥。', vi: 'Trong thung lũng phía xa có một cây cầu cổ lâu đời.', ans: '座', ansPy: 'zuò', dists: [['张', 'zhāng'], ['支', 'zhī'], ['杯', 'bēi']], exp: 'Lượng từ “座” {{py:(zuò)}} dùng cho núi, cầu, tòa nhà, công trình cố định lớn.' },
+  { sentence: '老板给大家讲了一___非常实用的谈判经验。', vi: 'Sếp đã chia sẻ với mọi người một đoạn kinh nghiệm đàm phán rất thực tế.', ans: '段', ansPy: 'duàn', dists: [['双', 'shuāng'], ['辆', 'liàng'], ['棵', 'kē']], exp: 'Lượng từ “段” {{py:(duàn)}} dùng cho khoảng thời gian, đoạn đường, đoạn chuyện/kinh nghiệm.' },
+]);
+
+const HW_CONTEXT_USAGE_BANK = Object.freeze([
+  { q: 'Trong thương mại & đời sống, từ nào diễn đạt đúng “báo giá cho khách hàng”?', sentence: '请尽快给客户___。', ans: '报价', ansPy: 'bàojià', dists: [['肚子', 'dùzi'], ['轻轨', 'qīngguǐ'], ['喝茶', 'hēchá']], exp: '“报价” {{py:(bàojià)}} nghĩa là báo giá; thường dùng trong câu “请发给我最新的报价单”.' },
+  { q: 'Khi muốn nói “kiểm tra kỹ hàng mẫu trước khi đặt sỉ”, chọn từ đúng điền vào chỗ trống:', sentence: '下单前请先仔细查看___。', ans: '样品', ansPy: 'yàngpǐn', dists: [['天气', 'tiānqì'], ['公园', 'gōngyuán'], ['音乐', 'yīnyuè']], exp: '“样品” {{py:(yàngpǐn)}} nghĩa là hàng mẫu để kiểm tra chất lượng trước khi chốt đơn lớn.' },
+  { q: 'Muốn hỏi đối tác về “tiến độ vận chuyển quốc tế”, từ nào chính xác nhất?', sentence: '我们可以随时在网上跟踪国际___。', ans: '物流', ansPy: 'wùliú', dists: [['菜单', 'càidān'], ['铅笔', 'qiānbǐ'], ['电影', 'diànyǐng']], exp: '“物流” {{py:(wùliú)}} là vận chuyển / kho vận (logistics), rất hay dùng khi theo dõi đơn hàng.' },
+  { q: 'Khi nói “thích nghi với môi trường làm việc mới”, từ nào điền chuẩn nhất?', sentence: '她很快就___了新公司的工作节奏。', ans: '适应', ansPy: 'shìyìng', dists: [['苹果', 'píngguǒ'], ['桌子', 'zhuōzi'], ['行李', 'xíngli']], exp: '“适应” {{py:(shìyìng)}} là động từ “thích nghi, làm quen với” môi trường hoặc nhịp sống mới.' },
+  { q: 'Để diễn đạt “giải quyết ổn thỏa vấn đề khách hàng nêu ra”, chọn từ đúng:', sentence: '客服团队及时___了客户的疑问。', ans: '解决', ansPy: 'jiějué', dists: [['睡觉', 'shuìjiào'], ['下雨', 'xiàyǔ'], ['游泳', 'yóuyǒng']], exp: '“解决” {{py:(jiějué)}} đi rất chuẩn với tân ngữ 问题 (vấn đề) hoặc 疑问 (thắc mắc).' },
+  { q: 'Muốn nói “tích lũy kinh nghiệm thực tế từng ngày”, từ nào khớp ngữ cảnh nhất?', sentence: '多参加项目能帮你积累宝贵的___。', ans: '经验', ansPy: 'jīngyàn', dists: [['牛奶', 'niúnǎi'], ['帽子', 'màozi'], ['火车', 'huǒchē']], exp: '“经验” {{py:(jīngyàn)}} nghĩa là kinh nghiệm; cụm cố định hay gặp là “积累经验”.' },
+  { q: 'Khi nói “đàm phán điều khoản hợp tác lâu dài”, chọn từ phù hợp nhất:', sentence: '两家公司正在就长期___进行谈判。', ans: '合作', ansPy: 'hézuò', dists: [['米饭', 'mǐfàn'], ['下雨', 'xiàyǔ'], ['衣服', 'yīfu']], exp: '“合作” {{py:(hézuò)}} là hợp tác; cụm “长期合作” nghĩa là hợp tác lâu dài.' },
+  { q: 'Khi muốn bày tỏ “rất hài lòng với chất lượng sản phẩm”, từ nào điền đúng?', sentence: '客户对这批产品的质量非常___。', ans: '满意', ansPy: 'mǎnyì', dists: [['地图', 'dìtú'], ['机场', 'jīchǎng'], ['书包', 'shūbāo']], exp: '“满意” {{py:(mǎnyì)}} là tính từ “hài lòng”, thường đi theo khung “对……满意”.' },
+  { q: 'Khi muốn nhắc nhở “nên hình thành thói quen ôn bài mỗi tối”, chọn từ đúng:', sentence: '每天坚持复习，很快就能养成好___。', ans: '习惯', ansPy: 'xíguàn', dists: [['医院', 'yīyuàn'], ['茶馆', 'cháguǎn'], ['飞机', 'fēijī']], exp: '“习惯” {{py:(xíguàn)}} là thói quen; đi cùng động từ 养成 (hình thành thói quen).' },
+  { q: 'Trong câu “mua sắm trực tuyến ngày càng thuận tiện”, chọn từ chính xác:', sentence: '现在用手机在网上购物越来越___了。', ans: '方便', ansPy: 'fāngbiàn', dists: [['护照', 'hùzhào'], ['冰箱', 'bīngxiāng'], ['筷子', 'kuàizi']], exp: '“方便” {{py:(fāngbiàn)}} nghĩa là thuận tiện, tiện lợi — đi tự nhiên sau 越来越.' },
+  { q: 'Khi nói “đảm bảo xuất kho giao hàng đúng hạn”, từ nào chuẩn xác nhất?', sentence: '工厂承诺这周一定按时___。', ans: '发货', ansPy: 'fāhuò', dists: [['唱歌', 'chànggē'], ['散步', 'sànbù'], ['看病', 'kànbìng']], exp: '“发货” {{py:(fāhuò)}} nghĩa là xuất kho giao hàng; cụm “按时发货” = giao hàng đúng hẹn.' },
+  { q: 'Khi muốn nói “nâng cao hiệu suất làm việc của cả nhóm”, chọn động từ phù hợp:', sentence: '优化流程以后，大家明显___了工作效率。', ans: '提高', ansPy: 'tígāo', dists: [['喝水', 'hēshuǐ'], ['关门', 'guānmén'], ['睡觉', 'shuìjiào']], exp: '“提高” {{py:(tígāo)}} nghĩa là nâng cao, cải thiện — kết hợp chuẩn với 效率 (hiệu suất) hoặc 水平 (trình độ).' },
+]);
+
+const HW_MEANING_SENTENCE_FRAMES = Object.freeze([
+  (w) => `我们在今天的日常交流中提到了“${w.hanzi}”。`,
+  (w) => `学会灵活运用“${w.hanzi}”，能让表达更地道。`,
+  (w) => `同事在刚才的会议纪要里专门标出了“${w.hanzi}”。`,
+  (w) => `读完这段中文文章，我对“${w.hanzi}”印象很深刻。`,
+  (w) => `请你把“${w.hanzi}”放进今天的重点复习清单里。`,
+  (w) => `在实际沟通时，准确理解“${w.hanzi}”非常重要。`,
+  (w) => `这段对话里反复出现了关键词“${w.hanzi}”。`,
+  (w) => `如果能用“${w.hanzi}”造两个自然句子，就记得特别牢。`,
+]);
+
+const HW_FILL_BLANK_FRAMES = Object.freeze([
+  (w, m) => ({ cn: `今天在工作中，我们经常会提到“______”。`, vi: `Hôm nay trong công việc, chúng tôi rất hay nhắc tới “${m}”.` }),
+  (w, m) => ({ cn: `在和客户沟通之前，请先确认清楚“______”。`, vi: `Trước khi trao đổi với khách hàng, hãy xác nhận rõ “${m}”.` }),
+  (w, m) => ({ cn: `这段关于中国文化的短文里重点讲到了“______”。`, vi: `Đoạn văn ngắn về văn hóa Trung Hoa này nhắc trọng tâm tới “${m}”.` }),
+  (w, m) => ({ cn: `如果每天都花十分钟练习“______”，进步就会很快。`, vi: `Nếu mỗi ngày dành 10 phút luyện “${m}” thì sẽ tiến bộ rất nhanh.` }),
+  (w, m) => ({ cn: `大家在讨论方案时，一致认为“______”最关键。`, vi: `Khi bàn phương án, mọi người đều đồng ý “${m}” là then chốt nhất.` }),
+  (w, m) => ({ cn: `老师提醒我们写句子时别忘了用上“______”。`, vi: `Thầy giáo nhắc chúng tôi khi đặt câu đừng quên dùng “${m}”.` }),
+  (w, m) => ({ cn: `最近在朋友圈和新闻里，经常能看到“______”。`, vi: `Gần đây trên mạng xã hội và tin tức rất hay bắt gặp “${m}”.` }),
+  (w, m) => ({ cn: `做好笔记以后，我对“______”的理解更透彻了。`, vi: `Sau khi ghi chú cẩn thận, tôi đã hiểu sâu hơn về “${m}”.` }),
+]);
+
+// 16 Distinct Vietnamese -> Chinese Translation Frames (disjoint rotation per seed)
+const VI_TO_ZH_FRAMES = Object.freeze([
+  (w, m, py) => ({
+    vietnamese_prompt: `Hôm nay tôi đang ôn tập và sử dụng từ "${m}" trong công việc hằng ngày.`,
+    hint_pinyin: `Jīntiān wǒ zài gōngzuò zhōng shǐyòng le ${py}.`,
+    reference_cn: w.example_cn || `今天我在工作中使用了${w.hanzi}。`,
+    reference_pinyin: `Jīntiān wǒ zài gōngzuò zhōng shǐyòng le ${py}.`,
+    grammar_note_vi: `Cấu trúc "在 + địa điểm/ngữ cảnh + động từ" (trong công việc...), đặt "${w.hanzi}" ${wrapHwPy(py, true)} đúng vị trí tân ngữ.`,
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Xin vui lòng gửi giúp tôi thông tin mới nhất về "${m}" trước thứ Sáu nhé.`,
+    hint_pinyin: `Qǐng zài xīngqīwǔ zhīqián fā gěi wǒ zuìxīn de ${py} xìnxī.`,
+    reference_cn: `请在星期五之前发给我最新的${w.hanzi}信息。`,
+    reference_pinyin: `Qǐng zài xīngqīwǔ zhīqián fā gěi wǒ zuìxīn de ${py} xìnxī.`,
+    grammar_note_vi: 'Cấu trúc thời gian "在 + mốc thời gian + 之前" luôn đứng TRƯỚC động từ chính "发给我".',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Trước khi quyết định, chúng ta nên kiểm tra kỹ "${m}" rồi mới trao đổi tiếp.`,
+    hint_pinyin: `Juédìng zhīqián, wǒmen yīnggāi zǐxì jiǎnchá ${py} zài gōutōng.`,
+    reference_cn: `决定之前，我们应该仔细检查${w.hanzi}再沟通。`,
+    reference_pinyin: `Juédìng zhīqián, wǒmen yīnggāi zǐxì jiǎnchá ${py} zài gōutōng.`,
+    grammar_note_vi: 'Cấu trúc "应该... 再..." diễn tả trình tự làm việc A trước rồi mới thực hiện việc B.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Nhờ tìm hiểu văn hóa Trung Quốc và luyện tập từ "${m}", tiếng Trung của tôi ngày càng tốt hơn!`,
+    hint_pinyin: `Tōngguò liǎojiě Zhōngguó wénhuà hé liànxí ${py}, wǒ de Zhōngwén yuèláiyuè hǎo le!`,
+    reference_cn: `通过了解中国文化和练习“${w.hanzi}”，我的中文越来越好了！`,
+    reference_pinyin: `Tōngguò liǎojiě Zhōngguó wénhuà hé liànxí "${py}", wǒ de Zhōngwén yuèláiyuè hǎo le!`,
+    grammar_note_vi: 'Mẫu câu "通过... + 越来越 + Tính từ" diễn đạt kết quả tích lũy tăng dần rất tự nhiên.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Cuối tuần này tôi dự định cùng bạn bè bàn kỹ hơn về "${m}".`,
+    hint_pinyin: `Zhè ge zhōumò wǒ dǎsuàn hé péngyou yìqǐ tǎolùn ${py}.`,
+    reference_cn: `这个周末我打算和朋友一起仔细讨论${w.hanzi}。`,
+    reference_pinyin: `Zhè ge zhōumò wǒ dǎsuàn hé péngyou yìqǐ zǐxì tǎolùn ${py}.`,
+    grammar_note_vi: 'Mẫu "打算 + và/cùng ai (和……一起) + Động từ": cụm "和朋友一起" luôn đứng trước động từ.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Theo bạn thì yếu tố "${m}" có quan trọng đối với kế hoạch tháng tới không?`,
+    hint_pinyin: `Nǐ juéde ${py} duì xià gè yuè de jìhuà zhòngyào ma?`,
+    reference_cn: `你觉得${w.hanzi}对下个月的计划重要吗？`,
+    reference_pinyin: `Nǐ juéde ${py} duì xià gè yuè de jìhuà zhòngyào ma?`,
+    grammar_note_vi: 'Cấu trúc "A 对 B + Tính từ" (A đối với B như thế nào), chú ý đưa cụm "对……" lên trước tính từ 重要.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Sáng nay trong cuộc họp, quản lý đã nhấn mạnh ba lần về "${m}".`,
+    hint_pinyin: `Jīntiān shàngwǔ zài huìyì shàng, jīnglǐ qiángdiào le sān cì ${py}.`,
+    reference_cn: `今天上午在会议上，经理强调了三次${w.hanzi}。`,
+    reference_pinyin: `Jīntiān shàngwǔ zài huìyì shàng, jīnglǐ qiángdiào le sān cì ${py}.`,
+    grammar_note_vi: 'Trật tự trạng ngữ chuẩn: Thời gian (今天上午) + Địa điểm (在会议上) + Chủ ngữ + Động từ + Số lần (三次).',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Nếu đối tác muốn biết thêm về "${m}", chúng ta có thể gửi tài liệu ngay hôm nay.`,
+    hint_pinyin: `Rúguǒ hézuò huǒbàn xiǎng liǎojiě ${py}, wǒmen jīntiān jiù kěyǐ fā zīliào.`,
+    reference_cn: `如果合作伙伴想了解${w.hanzi}，我们今天就可以发资料。`,
+    reference_pinyin: `Rúguǒ hézuò huǒbàn xiǎng liǎojiě ${py}, wǒmen jīntiān jiù kěyǐ fā zīliào.`,
+    grammar_note_vi: 'Cặp liên từ điều kiện "如果……，就……" (nếu… thì…), nhớ đặt 就 sau chủ ngữ 我们 ở vế hai.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Hôm qua tôi chưa kịp xem kỹ phần ghi chú liên quan đến "${m}".`,
+    hint_pinyin: `Zuótiān wǒ méi láidejí zǐxì kàn guānyú ${py} de bǐjì.`,
+    reference_cn: `昨天我没来得及仔细看关于${w.hanzi}的笔记。`,
+    reference_pinyin: `Zuótiān wǒ méi láidejí zǐxì kàn guānyú ${py} de bǐjì.`,
+    grammar_note_vi: 'Phủ định việc chưa kịp làm trong quá khứ dùng "没来得及" {{py:(méi láidejí)}}, không dùng 不.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `So với năm ngoái, năm nay mọi người quan tâm nhiều hơn tới "${m}".`,
+    hint_pinyin: `Gēn qùnián bǐ, jīnnián dàjiā gèng guānzhù ${py}.`,
+    reference_cn: `跟去年比，今年大家更关注${w.hanzi}。`,
+    reference_pinyin: `Gēn qùnián bǐ, jīnnián dàjiā gèng guānzhù ${py}.`,
+    grammar_note_vi: 'Mẫu so sánh "跟 A 比，B 更……" (so với A thì B càng...), tránh dùng 很 sau 比.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Làm ơn giải thích ngắn gọn giúp tôi điểm khác biệt của "${m}" được không?`,
+    hint_pinyin: `Qǐngwèn néng bù néng jiǎndān jiěshì yíxià ${py} de qūbié?`,
+    reference_cn: `请问能不能简单解释一下${w.hanzi}的区别？`,
+    reference_pinyin: `Qǐngwèn néng bù néng jiǎndān jiěshì yíxià ${py} de qūbié?`,
+    grammar_note_vi: 'Câu hỏi lịch sự chính phản "请问能不能 + Động từ + 一下" rất hay dùng khi giao tiếp thực tế.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Tôi đã lưu cụm từ "${m}" vào sổ tay để mỗi sáng đọc lại một lượt.`,
+    hint_pinyin: `Wǒ bǎ ${py} cún jìn le bǐjìběn, měitiān zǎoshang dú yí biàn.`,
+    reference_cn: `我把“${w.hanzi}”存进了笔记本，每天早上读一遍。`,
+    reference_pinyin: `Wǒ bǎ "${py}" cún jìn le bǐjìběn, měitiān zǎoshang dú yí biàn.`,
+    grammar_note_vi: 'Câu chữ 把: "Chủ ngữ + 把 + Tân ngữ + Động từ + Bổ ngữ kết quả (进/好/完)".',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Dù lịch làm việc khá bận, cô ấy vẫn sắp xếp thời gian tìm hiểu "${m}".`,
+    hint_pinyin: `Suīrán gōngzuò hěn máng, dànshì tā háishì ānpái shíjiān liǎojiě ${py}.`,
+    reference_cn: `虽然工作很忙，但是她还是安排时间了解${w.hanzi}。`,
+    reference_pinyin: `Suīrán gōngzuò hěn máng, dànshì tā háishì ānpái shíjiān liǎojiě ${py}.`,
+    grammar_note_vi: 'Cặp liên từ nhượng bộ "虽然……，但是……还是……" (tuy… nhưng vẫn…).',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Ở Hàng Châu và Thượng Hải, người trẻ rất hay nhắc đến "${m}" khi trò chuyện.`,
+    hint_pinyin: `Zài Hángzhōu hé Shànghǎi, niánqīngrén liáotiān shí cháng tídào ${py}.`,
+    reference_cn: `在杭州和上海，年轻人聊天时常提到${w.hanzi}。`,
+    reference_pinyin: `Zài Hángzhōu hé Shànghǎi, niánqīngrén liáotiān shí cháng tídào ${py}.`,
+    grammar_note_vi: 'Cụm thời gian "……时" (khi...) đặt ngay sau chủ ngữ và trước phó từ tần suất 常.',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Chỉ cần chuẩn bị chu đáo phần "${m}", buổi trao đổi ngày mai sẽ rất suôn sẻ.`,
+    hint_pinyin: `Zhǐyào zhǔnbèi hǎo ${py}, míngtiān de gōutōng jiù huì hěn shùnlì.`,
+    reference_cn: `只要准备好${w.hanzi}，明天的沟通就会很顺利。`,
+    reference_pinyin: `Zhǐyào zhǔnbèi hǎo ${py}, míngtiān de gōutōng jiù huì hěn shùnlì.`,
+    grammar_note_vi: 'Cấu trúc điều kiện đủ "只要……，就……" (chỉ cần… là sẽ…).',
+  }),
+  (w, m, py) => ({
+    vietnamese_prompt: `Bạn đã từng gặp tình huống thực tế nào cần dùng đến "${m}" chưa?`,
+    hint_pinyin: `Nǐ yǐqián yùdào guò xūyào yòngdào ${py} de qíngkuàng ma?`,
+    reference_cn: `你以前遇到过需要用到${w.hanzi}的情况吗？`,
+    reference_pinyin: `Nǐ yǐqián yùdào guò xūyào yòngdào ${py} de qíngkuàng ma?`,
+    grammar_note_vi: 'Trợ từ động thái "过" {{py:(guò)}} sau động từ 遇到 diễn tả trải nghiệm "đã từng gặp qua".',
+  }),
+]);
+
+// 8 Distinct Word-Order Puzzle Templates (4 disjoint templates per seed)
+const WORD_ORDER_FRAMES = Object.freeze([
+  (w, m, py) => ({
+    tokens: ['今天', '我在', '工作中', '使用了', w.hanzi],
+    target_cn: `今天我在工作中使用了${w.hanzi}。`,
+    target_py: `Jīntiān wǒ zài gōngzuò zhōng shǐyòng le ${py}.`,
+    meaning_vi: `Hôm nay tôi đã sử dụng "${m}" trong công việc.`,
+  }),
+  (w, m, py) => ({
+    tokens: ['请在', '星期五之前', '发给我', '最新的', w.hanzi, '信息'],
+    target_cn: `请在星期五之前发给我最新的${w.hanzi}信息。`,
+    target_py: `Qǐng zài xīngqīwǔ zhīqián fā gěi wǒ zuìxīn de ${py} xìnxī.`,
+    meaning_vi: `Vui lòng gửi cho tôi thông tin mới nhất về "${m}" trước thứ Sáu.`,
+  }),
+  (w, m, py) => ({
+    tokens: ['决定之前，', '我们应该', '仔细检查', w.hanzi, '再沟通'],
+    target_cn: `决定之前，我们应该仔细检查${w.hanzi}再沟通。`,
+    target_py: `Juédìng zhīqián, wǒmen yīnggāi zǐxì jiǎnchá ${py} zài gōutōng.`,
+    meaning_vi: `Trước khi quyết định, chúng ta nên kiểm tra kỹ "${m}" rồi mới trao đổi tiếp.`,
+  }),
+  (w, m, py) => ({
+    tokens: ['通过了解', '中国文化和', '练习', w.hanzi, '我的中文', '越来越好了'],
+    target_cn: `通过了解中国文化和练习${w.hanzi}，我的中文越来越好了！`,
+    target_py: `Tōngguò liǎojiě Zhōngguó wénhuà hé liànxí ${py}, wǒ de Zhōngwén yuèláiyuè hǎo le!`,
+    meaning_vi: `Nhờ tìm hiểu văn hóa Trung Quốc và luyện "${m}", tiếng Trung của tôi ngày càng tiến bộ!`,
+  }),
+  (w, m, py) => ({
+    tokens: ['这个周末', '我打算', '和朋友一起', '认真讨论', w.hanzi],
+    target_cn: `这个周末我打算和朋友一起认真讨论${w.hanzi}。`,
+    target_py: `Zhè ge zhōumò wǒ dǎsuàn hé péngyou yìqǐ rènzhēn tǎolùn ${py}.`,
+    meaning_vi: `Cuối tuần này tôi dự định cùng bạn bè thảo luận kỹ về "${m}".`,
+  }),
+  (w, m, py) => ({
+    tokens: ['只要', '提前准备好', w.hanzi, '明天的会议', '就会很顺利'],
+    target_cn: `只要提前准备好${w.hanzi}，明天的会议就会很顺利。`,
+    target_py: `Zhǐyào tíqián zhǔnbèi hǎo ${py}, míngtiān de huìyì jiù huì hěn shùnlì.`,
+    meaning_vi: `Chỉ cần chuẩn bị trước "${m}", cuộc họp ngày mai sẽ rất suôn sẻ.`,
+  }),
+  (w, m, py) => ({
+    tokens: ['大家在', '会议室里', '重点分享了', '关于', w.hanzi, '的经验'],
+    target_cn: `大家在会议室里重点分享了关于${w.hanzi}的经验。`,
+    target_py: `Dàjiā zài huìyìshì lǐ zhòngdiǎn fēnxiǎng le guānyú ${py} de jīngyàn.`,
+    meaning_vi: `Mọi người trong phòng họp đã chia sẻ trọng tâm kinh nghiệm về "${m}".`,
+  }),
+  (w, m, py) => ({
+    tokens: ['虽然', '时间很紧，', '但是她依然', '耐心核对了', w.hanzi],
+    target_cn: `虽然时间很紧，但是她依然耐心核对了${w.hanzi}。`,
+    target_py: `Suīrán shíjiān hěn jǐn, dànshì tā yīrán nàixīn héduì le ${py}.`,
+    meaning_vi: `Dù thời gian gấp rút, cô ấy vẫn kiên nhẫn đối chiếu "${m}".`,
+  }),
+]);
 
 /**
  * 8 Curated Cultural & Practical Homework Topics
@@ -373,7 +886,7 @@ const CURATED_OFFLINE_READINGS = {
       },
       {
         id: 'cr_mc_2',
-        question_vi: 'Từ “打卡” (dǎkǎ) trong bài đọc được giới trẻ dùng với nghĩa nào?',
+        question_vi: 'Từ “打卡” {{py:(dǎkǎ)}} trong bài đọc được giới trẻ dùng với nghĩa nào?',
         options: [
           'Chụp ảnh check-in tại quán đẹp/góc phố rồi chia sẻ lên mạng xã hội',
           'Quẹt thẻ đi làm vào buổi sáng ở nhà máy',
@@ -389,6 +902,281 @@ const CURATED_OFFLINE_READINGS = {
     essay_hint_vi: 'Gợi ý: 周末我喜欢和朋友一起喝奶茶，在老街慢慢散步、拍照打卡，感觉非常放松！',
   },
 };
+
+// Alternate Cultural Readings so consecutive seeds rotate passages, MC questions & essays
+const ALT_OFFLINE_READINGS = {
+  unique_china: {
+    title_cn: '中国公园的傍晚：热闹的“广场舞”与相亲角',
+    title_vi: 'Buổi chiều công viên Trung Quốc: Vũ điệu quảng trường sôi động & góc mai mối',
+    region_tag: 'Bắc Kinh · Thượng Hải · Trung Quốc',
+    passage_cn:
+      '每天傍晚吃完晚饭，如果你走进中国的公园或社区广场，一定会听到欢快的音乐声。成群结队的阿姨和大叔排成整齐的队列，跟着节奏跳起充满活力的“广场舞”。对许多退休老人来说，这不仅是锻炼身体的好习惯，也是结交新朋友的温暖社交方式。而在上海人民公园等大城市里，周末还有独特的“相亲角”：父母们把子女的简介贴在雨伞上，互相交流条件，希望能为忙碌的年轻人牵线搭桥。一动一静，展现了中国城市生活里最接地气的人情味。',
+    passage_pinyin:
+      'Měitiān bàngwǎn chīwán wǎnfàn, rúguǒ nǐ zǒujìn Zhōngguó de gōngyuán huò shèqū guǎngchǎng, yídìng huì tīngdào huānkuài de yīnyuèshēng. Chéngqúnjiéduì de āyí hé dàshū páichéng zhěngqí de duìliè, gēnzhe jiézòu tiàoqǐ chōngmǎn huólì de "guǎngchǎngwǔ". Duì xǔduō tuìxiū lǎorén lái shuō, zhè bùjǐn shì duànliàn shēntǐ de hǎo xíguàn, yě shì jiéjiāo xīn péngyou de wēnnuǎn shèjiāo fāngshì. Ér zài Shànghǎi Rénmín Gōngyuán děng dà chéngshì lǐ, zhōumò hái yǒu dútè de "xiāngqīnjiǎo": fùmǔmen bǎ zǐnǚ de jiǎnjiè tiē zài yǔsǎn shàng, hùxiāng jiāoliú tiáojiàn, xīwàng néng wèi mánglù de niánqīngrén qiānxiàn dāqiáo. Yí dòng yí jìng, zhǎnxiàn le Zhōngguó chéngshì shēnghuó lǐ zuì jiēdìqì de rénqíngwèi.',
+    passage_vi:
+      'Mỗi chiều tối sau bữa cơm, bước vào công viên hay quảng trường khu dân cư ở Trung Quốc bạn sẽ nghe ngay tiếng nhạc rộn ràng. Từng tốp cô chú xếp hàng ngay ngắn, nhảy theo điệu “vũ điệu quảng trường” tràn đầy năng lượng. Với nhiều người về hưu, đây vừa là thói quen rèn luyện sức khỏe vừa là cách kết bạn ấm áp. Còn tại các công viên lớn như Công viên Nhân dân Thượng Hải, cuối tuần có “góc mai mối” độc đáo: các bậc cha mẹ dán hồ sơ giới thiệu con cái lên chiếc ô mở rộng để trò chuyện, mong se duyên cho lớp trẻ bận rộn.',
+    highlighted_words: ['广场舞', '习惯', '朋友', '交流', '生活'],
+    mc_questions: [
+      {
+        id: 'cr_alt_1',
+        question_vi: 'Với nhiều người lớn tuổi Trung Quốc, nhảy “广场舞” {{py:(guǎngchǎngwǔ)}} mang lại hai lợi ích chính nào?',
+        options: [
+          'Rèn luyện sức khỏe và kết giao thêm bạn bè mới',
+          'Kiếm tiền biểu diễn chuyên nghiệp ở rạp hát',
+          'Thi đấu giải thể thao quốc tế',
+          'Thay thế hoàn toàn bữa cơm tối',
+        ],
+        answer: 'Rèn luyện sức khỏe và kết giao thêm bạn bè mới',
+        explanation_vi: 'Đoạn văn viết: 这不仅是锻炼身体的好习惯，也是结交新朋友的温暖社交方式.',
+      },
+      {
+        id: 'cr_alt_2',
+        question_vi: 'Tại “góc mai mối” ở công viên Thượng Hải, các bậc phụ huynh thường dán thông tin con cái ở đâu?',
+        options: [
+          'Dán lên mặt những chiếc ô mở sẵn đặt trên lối đi',
+          'Dán lên cửa xe buýt công cộng',
+          'Gửi qua báo giấy mỗi sáng',
+          'Treo trên ngọn cây cao nhất',
+        ],
+        answer: 'Dán lên mặt những chiếc ô mở sẵn đặt trên lối đi',
+        explanation_vi: 'Câu gốc: 父母们把子女的简介贴在雨伞上，互相交流条件.',
+      },
+    ],
+    essay_question_vi: 'Buổi chiều tối ở khu bạn sống mọi người hay tập thể dục hay sinh hoạt cộng đồng thế nào? Hãy viết 2–3 câu tiếng Trung chia sẻ nhé!',
+    essay_hint_vi: 'Gợi ý: 每天傍晚，我家附近的公园里有很多人散步、慢跑，气氛非常热闹。',
+  },
+
+  street_food_tea: {
+    title_cn: '成都的灵魂美食：麻辣火锅与香油蒜泥蘸料',
+    title_vi: 'Linh hồn ẩm thực Thành Đô: Lẩu cay Tứ Xuyên & chén nước chấm dầu mè tỏi băm',
+    region_tag: 'Thành Đô · Tứ Xuyên',
+    passage_cn:
+      '去四川成都旅游，绝对不能错过热气腾腾的麻辣火锅。很多人以为四川火锅只有“辣”，其实当地人最讲究的是“麻”与“香”的平衡——花椒带来微微发麻的口感，牛油锅底越煮越醇厚。更有趣的是四川人的蘸料秘诀：他们不会放太多酱油，而是在小碗里倒满香油，加上蒜泥、香菜和一点点醋。香油不仅能瞬间给刚捞出来的烫菜降温，还能保护肠胃、衬托食材本身的鲜味。围着红彤彤的火锅边吃边聊，正是成都慢生活最迷人的打开方式！',
+    passage_pinyin:
+      'Qù Sìchuān Chéngdū lǚyóu, juéduì bù néng cuòguò rèqì téngténg de málà huǒguō. Hěn duō rén yǐwéi Sìchuān huǒguō zhǐyǒu "là", qíshí dāngdìrén zuì jiǎngjiu de shì "má" yǔ "xiāng" de pínghéng — huājiāo dàilái wēiwēi fāmá de kǒugǎn, niúyóu guōdǐ yuè zhǔ yuè chúnhòu. Gèng yǒuqù de shì Sìchuānrén de zhànliào mìjué: tāmen búhuì fàng tài duō jiàngyóu, érshì zài xiǎowǎn lǐ dàomǎn xiāngyóu, jiāshàng suànní, xiāngcài hé yìdiǎndiǎn cù. Xiāngyóu bùjǐn néng shùnjiān gěi gāng lāo chūlái de tàng cài jiàngwēn, hái néng bǎohù chángwèi, chèntuō shícái běnshēn de xiānwèi. Wéizhe hóngtōngtōng de huǒguō biān chī biān liáo, zhèngshì Chéngdū màn shēnghuó zuì mírén de dǎkāi fāngshì!',
+    passage_vi:
+      'Du lịch Thành Đô (Tứ Xuyên) tuyệt đối không thể bỏ lỡ nồi lẩu cay nghi ngút khói. Nhiều người tưởng lẩu Tứ Xuyên chỉ có vị cay, nhưng người bản địa coi trọng sự cân bằng giữa tê nhẹ của hoa tiêu và hương thơm đậm đà của cốt lẩu. Bí quyết thú vị nằm ở chén nước chấm: họ rót dầu mè thơm cùng tỏi băm, rau mùi và chút giấm — dầu mè giúp làm dịu độ nóng của đồ ăn vừa gắp ra, bảo vệ dạ dày và tôn vị ngọt tự nhiên của nguyên liệu.',
+    highlighted_words: ['火锅', '旅游', '香油', '保护', '生活'],
+    mc_questions: [
+      {
+        id: 'cr_alt_1',
+        question_vi: 'Vì sao người Tứ Xuyên hay dùng dầu mè (香油) làm nước chấm chính khi ăn lẩu cay?',
+        options: [
+          'Giúp làm nguội nhanh đồ ăn nóng, dịu dạ dày và dậy vị thơm nguyên liệu',
+          'Vì ở Tứ Xuyên không bán muối hay giấm',
+          'Để làm món ăn cay gấp đôi',
+          'Chỉ dùng để trang trí bàn tiệc',
+        ],
+        answer: 'Giúp làm nguội nhanh đồ ăn nóng, dịu dạ dày và dậy vị thơm nguyên liệu',
+        explanation_vi: 'Câu gốc: 香油不仅能瞬间给刚捞出来的烫菜降温，还能保护肠胃、衬托食材本身的鲜味.',
+      },
+      {
+        id: 'cr_alt_2',
+        question_vi: 'Gia vị nào tạo nên cảm giác “tê nhẹ đầu lưỡi” (麻) đặc trưng của lẩu Tứ Xuyên?',
+        options: ['Hoa tiêu (花椒)', 'Đường phèn', 'Trà xanh', 'Hạt sen'],
+        answer: 'Hoa tiêu (花椒)',
+        explanation_vi: 'Đoạn văn nêu: 花椒带来微微发麻的口感.',
+      },
+    ],
+    essay_question_vi: 'Bạn có ăn được đồ cay không? Hãy viết 2 câu tiếng Trung giới thiệu món lẩu hoặc món ăn bạn yêu thích!',
+    essay_hint_vi: 'Gợi ý: 我很喜欢和朋友一起吃火锅，虽然不太能吃辣，但觉得特别香！',
+  },
+
+  alibaba_hangzhou: {
+    title_cn: '义乌国际商贸城：连通全球买家的“世界超市”',
+    title_vi: 'Chợ thương mại quốc tế Nghĩa Ô: “Siêu thị thế giới” kết nối nhà mua hàng toàn cầu',
+    region_tag: 'Nghĩa Ô · Chiết Giang',
+    passage_cn:
+      '如果说杭州是阿里巴巴的互联网大脑，那么距离杭州不远的义乌就是名副其实的“世界超市”。义乌国际商贸城拥有七万多个商铺，哪怕你在每个摊位只停留三分钟，每天逛八个小时，也要走上好几个月才能看完！来自亚洲、欧洲和非洲的采购商在这里直接与工厂面对面看样品、谈起订量、确认包装和交期。如今，许多义乌商家不仅会说流利的英语和阿拉伯语，还借助AI工具翻译产品介绍、在阿里巴巴国际站接单发货，把小商品做成了大生意。',
+    passage_pinyin:
+      'Rúguǒ shuō Hángzhōu shì Ālǐbābā de hùliánwǎng dànǎo, nàme jùlí Hángzhōu bù yuǎn de Yìwū jiùshì míngfùqíshí de "shìjiè chāoshì". Yìwū Guójì Shāngmàochéng yōngyǒu qīwàn duō gè shāngpù, nǎpà nǐ zài měi gè tānwèi zhǐ tíngliú sān fēnzhōng, měitiān guàng bā gè xiǎoshí, yě yào zǒu shàng hǎo jǐ gè yuè cái néng kànwán! Láizì Yàzhōu, Ōuzhōu hé Fēizhōu de cǎigòushāng zài zhèlǐ zhíjiē yǔ gōngchǎng miànduìmiàn kàn yàngpǐn, tán qǐdìngliàng, quèrèn bāozhuāng hé jiāoqī. Rújīn, xǔduō Yìwū shāngjiā bùjǐn huì shuō liúlì de Yīngyǔ hé Ālābóyǔ, hái jièzhù AI gōngjù fānyì chǎnpǐn jièshào, zài Ālǐbābā Guójìzhàn jiēdān fāhuò, bǎ xiǎo shāngpǐn zuòchéng le dà shēngyi.',
+    passage_vi:
+      'Nếu Hàng Châu là bộ não Internet của Alibaba, thì Nghĩa Ô ngay gần đó chính là “siêu thị thế giới” đúng nghĩa. Chợ thương mại quốc tế Nghĩa Ô có hơn 70.000 gian hàng; dù chỉ dừng 3 phút mỗi quầy, đi 8 tiếng mỗi ngày cũng mất nhiều tháng mới xem hết! Nhà thu mua từ khắp châu Á, Âu, Phi trực tiếp gặp xưởng xem hàng mẫu, thương lượng MOQ, chốt bao bì và ngày giao hàng. Ngày nay nhiều tiểu thương Nghĩa Ô còn tận dụng AI dịch giới thiệu sản phẩm và chốt đơn xuất hàng trên Alibaba.com.',
+    highlighted_words: ['阿里巴巴', '样品', '发货', '工厂', '采购'],
+    mc_questions: [
+      {
+        id: 'cr_alt_1',
+        question_vi: 'Tại chợ Nghĩa Ô, các nhà thu mua quốc tế thường trực tiếp trao đổi những nội dung nào với nhà máy?',
+        options: [
+          'Xem hàng mẫu, bàn số lượng đặt tối thiểu (MOQ), chốt bao bì và thời hạn giao hàng',
+          'Chỉ mua vé tham quan bảo tàng',
+          'Thuê khách sạn nghỉ dưỡng mùa đông',
+          'Học cách nấu trà đạo',
+        ],
+        answer: 'Xem hàng mẫu, bàn số lượng đặt tối thiểu (MOQ), chốt bao bì và thời hạn giao hàng',
+        explanation_vi: 'Đoạn văn viết: 面对面看样品、谈起订量、确认包装和交期.',
+      },
+      {
+        id: 'cr_alt_2',
+        question_vi: 'Nhiều chủ gian hàng Nghĩa Ô hiện nay tận dụng công cụ gì để mở rộng đơn hàng quốc tế?',
+        options: [
+          'Ngoại ngữ, công cụ dịch AI và nền tảng Alibaba.com để nhận đơn xuất hàng',
+          'Chỉ viết thư tay gửi đường biển',
+          'Chỉ bán lẻ trong phạm vi một con phố',
+          'Tạm dừng kinh doanh trực tuyến',
+        ],
+        answer: 'Ngoại ngữ, công cụ dịch AI và nền tảng Alibaba.com để nhận đơn xuất hàng',
+        explanation_vi: 'Câu gốc: 借助AI工具翻译产品介绍、在阿里巴巴国际站接单发货.',
+      },
+    ],
+    essay_question_vi: 'Nếu được sang Nghĩa Ô hoặc Hàng Châu tìm nguồn hàng, bạn muốn tìm mặt hàng nào? Viết 2–3 câu tiếng Trung nhé!',
+    essay_hint_vi: 'Gợi ý: 如果去义乌考察，我想找靠谱的工厂供应商，比较样品质量和起订量。',
+  },
+
+  world_festivals: {
+    title_cn: '元宵节的浪漫：赏花灯、猜灯谜与吃汤圆',
+    title_vi: 'Nét lãng mạn Tết Nguyên Tiêu: Ngắm hoa đăng, giải đố đèn lồng & ăn bánh trôi',
+    region_tag: 'Trung Hoa · Lễ hội truyền thống',
+    passage_cn:
+      '每年农历正月十五是中国的元宵节，也标志着春节庆祝活动达到高潮。夜幕降临时，大街小巷和古镇河畔挂满形态各异的彩色花灯，有威武的龙灯、可爱的兔子灯，还有写着汉字谜语的灯笼。人们一边散步赏灯，一边兴致勃勃地“猜灯谜”——猜中了不仅有小奖品，还寓意新年聪明顺遂。回到家后，全家人会围坐在一起吃热乎乎的汤圆，圆滚滚的汤圆读音接近“团圆”，寄托着阖家平安、幸福美满的美好祝愿。',
+    passage_pinyin:
+      'Měinián nónglì zhēngyuè shíwǔ shì Zhōngguó de Yuánxiāojié, yě biāozhì zhe Chūnjié qìngzhù huódòng dádào gāocháo. Yèmù jiànglín shí, dàjiē xiǎoxiàng hé gǔzhèn hépàn guàmǎn xíngtài gèyì de cǎisè huādēng, yǒu wēiwǔ de lóngdēng, kě\'ài de tùzidēng, hái yǒu xiězhe Hànzì míyǔ de dēnglong. Rénmen yìbiān sànbù shǎngdēng, yìbiān xìngzhì bóbó de "cāi dēngmí" — cāizhòng le bùjǐn yǒu xiǎo jiǎngpǐn, hái yùyì xīnnián cōngming shùnsuì. Huídào jiā hòu, quánjiārén huì wéizuò zài yìqǐ chī rèhūhū de tāngyuán, yuángǔngǔn de tāngyuán dúyīn jiējìn "tuányuán", jìtuō zhe héjiā píng\'ān, xìngfú měimǎn de měihǎo zhùyuàn.',
+    passage_vi:
+      'Rằm tháng Giêng âm lịch hằng năm là Tết Nguyên Tiêu Trung Quốc, đánh dấu cao trào mùa lễ hội đầu xuân. Khi màn đêm buông xuống, phố xá và ven sông cổ trấn rực sáng muôn kiểu hoa đăng: đèn rồng, đèn thỏ và đèn lồng viết câu đố chữ Hán. Mọi người vừa dạo phố ngắm đèn vừa hào hứng giải đố đèn lồng, rồi quây quần bên gia đình ăn bát bánh trôi nóng hổi — tên gọi “thang viên” gần âm với “đoàn viên”, gửi gắm ước mong cả nhà sum vầy bình an.',
+    highlighted_words: ['元宵节', '灯笼', '汤圆', '团圆', '传统'],
+    mc_questions: [
+      {
+        id: 'cr_alt_1',
+        question_vi: 'Món bánh trôi “汤圆” {{py:(tāngyuán)}} dịp Tết Nguyên Tiêu mang biểu tượng gì?',
+        options: [
+          'Đoàn viên, sum họp gia đình bình an hạnh phúc',
+          'Mùa thu hoạch lúa mì',
+          'Kỷ niệm ngày khai giảng',
+          'Lời chào tạm biệt mùa hè',
+        ],
+        answer: 'Đoàn viên, sum họp gia đình bình an hạnh phúc',
+        explanation_vi: 'Đoạn văn viết: 圆滚滚的汤圆读音接近“团圆”，寄托着阖家平安、幸福美满的美好祝愿.',
+      },
+      {
+        id: 'cr_alt_2',
+        question_vi: 'Hoạt động giải trí nào thường diễn ra ngay bên những chiếc đèn lồng rực rỡ?',
+        options: [
+          'Giải đố chữ Hán treo trên đèn lồng (猜灯谜)',
+          'Đua thuyền rồng trên sông',
+          'Trượt tuyết trên núi cao',
+          'Đấu giá tranh sơn dầu',
+        ],
+        answer: 'Giải đố chữ Hán treo trên đèn lồng (猜灯谜)',
+        explanation_vi: 'Câu gốc: 人们一边散步赏灯，一边兴致勃勃地“猜灯谜”.',
+      },
+    ],
+    essay_question_vi: 'Ở Việt Nam cũng có lễ hội đèn lồng rất đẹp (như Hội An hay Trung Thu). Hãy viết 2 câu tiếng Trung kể về lễ hội đèn lồng bạn từng thấy!',
+    essay_hint_vi: 'Gợi ý: 在越南中秋节，街道上也挂满五颜六色的灯笼，孩子们特别开心！',
+  },
+
+  chinese_etiquette: {
+    title_cn: '中国商务礼仪小课堂：送礼与称呼的讲究',
+    title_vi: 'Lớp học nhỏ về lễ nghi thương mại Trung Hoa: Nghệ thuật tặng quà & cách xưng hô',
+    region_tag: 'Giao tiếp & Thương mại',
+    passage_cn:
+      '和中国合作伙伴初次见面，掌握几个贴心的礼仪细节会立刻拉近距离。首先在称呼上，中国人习惯把姓氏放在职务前面，比如称呼姓李的经理为“李经理”、姓王的老师为“王老师”，递名片或礼物时最好双手奉上以示尊重。其次在送礼方面，茶叶、地方特产和精致文具都很受欢迎，但要注意避开送钟表（因为“送钟”与“送终”同音）以及单独送梨（“分梨”听起来像“分离”）。真诚周到的礼貌，往往比昂贵的礼物更能赢得长期信任。',
+    passage_pinyin:
+      'Hé Zhōngguó hézuò huǒbàn chūcì jiànmiàn, zhǎngwò jǐ gè tiēxīn de lǐyí xìjié huì lìkè lājìn jùlí. Shǒuxiān zài chēnghu shàng, Zhōngguórén xíguàn bǎ xìngshì fàng zài zhíwù qiánmiàn, bǐrú chēnghu xìng Lǐ de jīnglǐ wéi "Lǐ jīnglǐ", xìng Wáng de lǎoshī wéi "Wáng lǎoshī", dì míngpiàn huò lǐwù shí zuìhǎo shuāngshǒu fèngshàng yǐshì zūnzhòng. Qícì zài sònglǐ fāngmiàn, cháyè, dìfāng tèchǎn hé jīngzhì wénjù dōu hěn shòu huānyíng, dàn yào zhùyì bìkāi sòng zhōngbiǎo (yīnwèi "sòngzhōng" yǔ "sòngzhōng" tóngyīn) yǐjí dāndú sòng lí ("fēnlí" tīng qǐlái xiàng "fēnlí"). Zhēnchéng zhōudào de lǐmào, wǎngwǎng bǐ ángguì de lǐwù gèng néng yíngdé chángqī xìnrèn.',
+    passage_vi:
+      'Lần đầu gặp đối tác Trung Quốc, nắm vài chi tiết lễ nghi tinh tế sẽ giúp rút ngắn khoảng cách ngay lập tức. Về xưng hô, người Trung Quốc đặt họ trước chức danh như “Lý kinh lý” (李经理), “Vương lão sư” (王老师), khi trao danh thiếp hay quà nên đưa bằng hai tay. Khi tặng quà, trà ngon, đặc sản vùng miền hay văn phòng phẩm tinh tế rất được ưa chuộng, nhưng cần tránh tặng đồng hồ (đồng âm với từ kiêng kỵ) hoặc chia lê (đồng âm với chia ly).',
+    highlighted_words: ['合作', '礼貌', '习惯', '细节', '信任'],
+    mc_questions: [
+      {
+        id: 'cr_alt_1',
+        question_vi: 'Khi gọi một quản lý mang họ Lý (李) theo chuẩn giao tiếp Trung Quốc, cách gọi nào đúng?',
+        options: ['李经理 (Họ đứng trước chức danh)', '经理李 (Chức danh đứng trước họ)', 'Gọi thẳng tên không kèm chức danh', 'Không bao giờ dùng chức danh'],
+        answer: '李经理 (Họ đứng trước chức danh)',
+        explanation_vi: 'Đoạn văn nêu: 中国人习惯把姓氏放在职务前面，比如称呼姓李的经理为“李经理”.',
+      },
+      {
+        id: 'cr_alt_2',
+        question_vi: 'Món quà nào được khuyên NÊN TRÁNH tặng đối tác Trung Quốc vì yếu tố đồng âm?',
+        options: ['Đồng hồ (钟表)', 'Trà ngon đặc sản', 'Sổ tay & bút ký tinh tế', 'Cà phê đặc sản Việt Nam'],
+        answer: 'Đồng hồ (钟表)',
+        explanation_vi: 'Câu gốc: 要注意避开送钟表（因为“送钟”与“送终”同音）.',
+      },
+    ],
+    essay_question_vi: 'Nếu chuẩn bị một món quà đặc sản Việt Nam tặng đối tác Trung Quốc, bạn sẽ chọn gì? Viết 2 câu tiếng Trung nhé!',
+    essay_hint_vi: 'Gợi ý: 我想送给中国合作伙伴一盒越南咖啡或特产茶叶，希望双方合作愉快！',
+  },
+
+  world_wonders_travel: {
+    title_cn: '云南丽江古城：小桥流水与纳西族的慢时光',
+    title_vi: 'Cổ trấn Lệ Giang (Vân Nam): Cầu nhỏ nước chảy & nhịp sống chậm vùng cao nguyên',
+    region_tag: 'Vân Nam · Trung Quốc',
+    passage_cn:
+      '位于云南高原的丽江古城，已有八百多年历史，是中国保存最完整的古城之一。走进古城，脚下是磨得发亮的五花石板路，抬头便能望见终年积雪的玉龙雪山。最迷人的是纵横交错的清澈溪水——雪山融水穿街过巷，几乎家家门前都有小桥流水、鲜花垂柳。夜晚华灯初上，纳西族传统音乐从木质老宅里悠扬传出，游客们坐在临水茶馆品一杯普洱茶，仿佛时间一下子慢了下来，让人流连忘返。',
+    passage_pinyin:
+      'Wèiyú Yúnnán gāoyuán de Lìjiāng Gǔchéng, yǐ yǒu bābǎi duō nián lìshǐ, shì Zhōngguó bǎocún zuì wánzhěng de gǔchéng zhī yī. Zǒujìn gǔchéng, jiǎoxià shì mó de fāliàng de wǔhuā shíbǎnlù, táitóu biàn néng wàngjiàn zhōngnián jīxuě de Yùlóng Xuěshān. Zuì mírén de shì zònghéng jiāocuò de qīngchè xīshuǐ — xuěshān róngshuǐ chuān jiē guò xiàng, jīhū jiājiā ménqián dōu yǒu xiǎoqiáo liúshuǐ, xiānhuā chuíliǔ. Yèwǎn huádēng chūshàng, Nàxīzú chuántǒng yīnyuè cóng mùzhì lǎozhái lǐ yōuyáng chuánchū, yóukèmen zuò zài línshuǐ cháguǎn pǐn yì bēi Pǔ\'ěrchá, fǎngfú shíjiān yíxiàzi màn le xiàlái, ràng rén liúlián wàngfǎn.',
+    passage_vi:
+      'Nằm trên cao nguyên Vân Nam, cổ trấn Lệ Giang đã hơn 800 năm lịch sử và là một trong những cổ trấn được bảo tồn nguyên vẹn nhất Trung Quốc. Bước chân trên con đường lát đá bóng mịn, ngẩng đầu thấy ngay núi tuyết Ngọc Long quanh năm phủ trắng. Dòng suối trong vắt từ băng tuyết tan chảy len lỏi khắp ngõ nhỏ tạo nên khung cảnh cầu gỗ, hoa tươi và liễu rủ trước từng nếp nhà; tối xuống ngồi quán trà ven suối nhâm nhi trà Phổ Nhĩ khiến thời gian như lắng đọng.',
+    highlighted_words: ['古城', '历史', '游客', '传统', '时间'],
+    mc_questions: [
+      {
+        id: 'cr_alt_1',
+        question_vi: 'Dòng nước trong vắt chảy len lỏi khắp cổ trấn Lệ Giang bắt nguồn từ đâu?',
+        options: [
+          'Nước tuyết tan từ núi tuyết Ngọc Long',
+          'Nước biển bơm từ phía Đông',
+          'Hồ nhân tạo xây năm ngoái',
+          'Sông Tùng Hoa ở Đông Bắc',
+        ],
+        answer: 'Nước tuyết tan từ núi tuyết Ngọc Long',
+        explanation_vi: 'Câu gốc: 抬头便能望见终年积雪的玉龙雪山……雪山融水穿街过巷.',
+      },
+      {
+        id: 'cr_alt_2',
+        question_vi: 'Du khách thường làm gì vào buổi tối tại cổ trấn Lệ Giang theo đoạn văn?',
+        options: [
+          'Ngồi quán trà ven suối thưởng trà Phổ Nhĩ và nghe nhạc truyền thống dân tộc Nạp Tây',
+          'Đi siêu thị điện tử mua linh kiện',
+          'Xem đua tàu điện 8D',
+          'Lặn biển ngắm san hô',
+        ],
+        answer: 'Ngồi quán trà ven suối thưởng trà Phổ Nhĩ và nghe nhạc truyền thống dân tộc Nạp Tây',
+        explanation_vi: 'Đoạn văn nêu: 纳西族传统音乐从木质老宅里悠扬传出，游客们坐在临水茶馆品一杯普洱茶.',
+      },
+    ],
+    essay_question_vi: 'Bạn thích du lịch cổ trấn yên bình hay thành phố hiện đại sôi động hơn? Viết 2 câu tiếng Trung giải thích nhé!',
+    essay_hint_vi: 'Gợi ý: 我更喜欢去历史悠久的古镇旅游，因为那里风景安静，可以放松心情。',
+  },
+
+  china_youth_life: {
+    title_cn: '手机扫一扫：中国日常生活的无现金便利',
+    title_vi: 'Quét mã QR một chạm: Nhịp sống không tiền mặt cực tiện lợi tại Trung Quốc',
+    region_tag: 'Thâm Quyến · Hàng Châu · Trung Quốc',
+    passage_cn:
+      '如今到中国出差或旅行，最让人印象深刻的体验之一就是“一部手机走天下”。不管是早点摊买一根油条、坐地铁公交，还是在商场购物、在餐厅扫码点单，大家几乎都习惯用微信或支付宝“扫一扫”完成付款，很少再带厚厚的现金钱包。就连街边租借充电宝和共享单车，也只需要扫码几秒钟就能立刻使用。这种高效率的数字生活方式，让日常出行、办公和跨境商务都变得前所未有的轻松方便。',
+    passage_pinyin:
+      'Rújīn dào Zhōngguó chūchāi huò lǚxíng, zuì ràng rén yìnxiàng shēnkè de tǐyàn zhī yī jiùshì "yí bù shǒujī zǒu tiānxià". Bùguǎn shì zǎodiǎntān mǎi yì gēn yóutiáo, zuò dìtiě gōngjiāo, háishì zài shāngchǎng gòuwù, zài cāntīng sǎomǎ diǎndān, dàjiā jīhū dōu xíguàn yòng Wēixìn huò Zhīfùbǎo "sǎo yì sǎo" wánchéng fùkuǎn, hěn shǎo zài dài hòuhòu de xiànjīn qiánbāo. Jiù lián jiēbiān zūjiè chōngdiànbǎo hé gòngxiǎng dānchē, yě zhǐ xūyào sǎomǎ jǐ miǎozhōng jiù néng lìkè shǐyòng. Zhè zhǒng gāo xiàolǜ de shùzì shēnghuó fāngshì, ràng rìcháng chūxíng, bàngōng hé kuàjìng shāngwù dōu biànde qiánsuǒwèiyǒu de qīngsōng fāngbiàn.',
+    passage_vi:
+      'Ngày nay đi công tác hay du lịch Trung Quốc, ấn tượng mạnh nhất là cảnh “một chiếc điện thoại đi khắp nơi”. Từ mua đồ ăn sáng vỉa hè, đi tàu điện ngầm, mua sắm trung tâm thương mại cho tới gọi món tại nhà hàng, ai cũng quen quét mã WeChat hoặc Alipay trong vài giây thay vì mang ví tiền mặt dày cộm. Ngay cả thuê pin sạc dự phòng hay xe đạp công cộng ven đường cũng chỉ mất vài giây quét mã.',
+    highlighted_words: ['手机', '习惯', '方便', '效率', '生活'],
+    mc_questions: [
+      {
+        id: 'cr_alt_1',
+        question_vi: 'Cụm “一部手机走天下” trong bài đọc mô tả thói quen nào tại Trung Quốc?',
+        options: [
+          'Chỉ cần một chiếc điện thoại quét mã là có thể thanh toán, đi tàu, gọi món và thuê xe đạp khắp nơi',
+          'Mọi người chỉ dùng điện thoại để gọi điện thoại bàn',
+          'Bắt buộc phải mang theo nhiều tiền xu khi đi tàu điện',
+          'Không được dùng điện thoại trong nhà hàng',
+        ],
+        answer: 'Chỉ cần một chiếc điện thoại quét mã là có thể thanh toán, đi tàu, gọi món và thuê xe đạp khắp nơi',
+        explanation_vi: 'Đoạn văn nêu: 大家几乎都习惯用微信或支付宝“扫一扫”完成付款，就连租借充电宝和共享单车也只需扫码.',
+      },
+      {
+        id: 'cr_alt_2',
+        question_vi: 'Hai ứng dụng thanh toán mã QR phổ biến nhất được nhắc tới trong đoạn văn là gì?',
+        options: ['WeChat (微信) và Alipay (支付宝)', 'Email và SMS', 'Bản đồ giấy và thẻ từ', 'Fax và tiền xu'],
+        answer: 'WeChat (微信) và Alipay (支付宝)',
+        explanation_vi: 'Câu gốc: 习惯用微信或支付宝“扫一扫”完成付款.',
+      },
+    ],
+    essay_question_vi: 'Hằng ngày bạn thích thanh toán bằng mã QR chuyển khoản hay tiền mặt hơn? Viết 2 câu tiếng Trung chia sẻ nhé!',
+    essay_hint_vi: 'Gợi ý: 我平时习惯用手机扫码付款，既快捷又方便，出门不用带太多现金。',
+  },
+};
+
+const ALL_CULTURAL_READING_POOL = Object.freeze([
+  ...Object.values(CURATED_OFFLINE_READINGS),
+  ...Object.values(ALT_OFFLINE_READINGS),
+]);
 
 function normalizeWordInput(w) {
   if (!w) return null;
@@ -494,216 +1282,465 @@ function shuffleWordOrderTokens(tokens, seedStr) {
   return rotated;
 }
 
-function buildOfflineHomeworkPack({ wordList, topicObj, difficulty }) {
-  const activeWords = wordList.length > 0 ? wordList : DEFAULT_FALLBACK_WORDS;
-  const meaningsPool = activeWords.map((w) => w.meaning_vi || w.pinyin || w.hanzi).filter(Boolean);
+function getHskCandidateWords(diffInfo) {
+  const seen = new Set();
+  const out = [];
+
+  const pushEntry = (raw) => {
+    const norm = normalizeWordInput(raw);
+    if (!norm || !norm.hanzi || seen.has(norm.hanzi)) return;
+    if (!HANZI_RE.test(norm.hanzi)) return;
+    const idx = (!norm.pinyin || !norm.meaning_vi) ? getIndexEntrySync(norm.hanzi) : null;
+    const py = norm.pinyin || idx?.py || '';
+    const vi = shortViHw(norm.meaning_vi || idx?.vi || '', 40);
+    if (!py || !vi || vi === 'từ vựng tiếng Trung') return;
+    seen.add(norm.hanzi);
+    out.push({
+      hanzi: norm.hanzi,
+      pinyin: py,
+      meaning_vi: vi,
+      example_cn: norm.example_cn || '',
+      example_vi: norm.example_vi || '',
+    });
+  };
+
+  if (diffInfo.isAlibaba) {
+    for (const w of BUILTIN_HSK_FALLBACK_BANK.alibaba) pushEntry(w);
+  }
+
+  // Primary source: live HSK 3.0 pool from dict_engine.js
+  const livePool = getHsk3LevelPool(diffInfo.poolKey);
+  if (Array.isArray(livePool) && livePool.length > 0) {
+    for (let i = 0; i < livePool.length; i += 1) {
+      pushEntry(livePool[i]);
+    }
+  }
+
+  // Fallback built-in HSK bank when dict_engine is not hydrated
+  if (out.length < 24) {
+    const keysToPull = diffInfo.poolKey === '1-2'
+      ? ['1', '2']
+      : diffInfo.poolKey === '3-4'
+        ? ['3', '4']
+        : diffInfo.poolKey === '5-6'
+          ? ['5', '6']
+          : [diffInfo.poolKey];
+    for (const k of keysToPull) {
+      const bank = BUILTIN_HSK_FALLBACK_BANK[k] || BUILTIN_HSK_FALLBACK_BANK['3'];
+      for (const item of bank) pushEntry(item);
+    }
+    for (const item of DEFAULT_FALLBACK_WORDS) pushEntry(item);
+  }
+
+  return out;
+}
+
+/**
+ * Notebook-Anchored Dynamic Blending:
+ *  - 0 notebook words -> draws 10-12 fresh HSK words from disjoint seed window
+ *  - 1..3 notebook words -> keeps 100% of notebook words + tops up to 10 with HSK words by seed
+ *  - >= 4 notebook words -> keeps anchor notebook subset (first 4..6 at seed=0; seed-rotated 3..5 at seed>0)
+ *    and blends fresh HSK words up to 10-12.
+ */
+function blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng) {
+  const TARGET_TOTAL = 10;
+  const hskCandidates = getHskCandidateWords(diffInfo);
+
+  // Clean & enrich user notebook words
+  const cleanNotebook = [];
+  const seenNb = new Set();
+  for (let i = 0; i < wordList.length; i += 1) {
+    const w = wordList[i];
+    if (!w || !w.hanzi || seenNb.has(w.hanzi)) continue;
+    seenNb.add(w.hanzi);
+    const idx = (!w.pinyin || !w.meaning_vi) ? getIndexEntrySync(w.hanzi) : null;
+    cleanNotebook.push({
+      ...w,
+      pinyin: w.pinyin || idx?.py || '',
+      meaning_vi: shortViHw(w.meaning_vi || idx?.vi || w.pinyin || w.hanzi, 40),
+      _fromNotebook: true,
+    });
+  }
+
+  let anchorWords = [];
+  if (cleanNotebook.length >= 1 && cleanNotebook.length <= 3) {
+    // Keep 100% of 1..3 notebook words as immutable anchor
+    anchorWords = cleanNotebook.slice();
+  } else if (cleanNotebook.length >= 4) {
+    if (resolvedSeed === 0) {
+      // Preserve first 4..6 notebook words deterministically for backward compatibility
+      anchorWords = cleanNotebook.slice(0, Math.min(cleanNotebook.length, 6));
+    } else {
+      const shuffledNb = shuffleArrPrng(cleanNotebook, prng);
+      const keepCount = Math.min(cleanNotebook.length, 4);
+      anchorWords = shuffledNb.slice(0, keepCount);
+    }
+  }
+
+  const usedHanzi = new Set(anchorWords.map((w) => w.hanzi));
+  const hskNeeded = Math.max(0, TARGET_TOTAL - anchorWords.length);
+  const hskSupplements = [];
+
+  if (hskNeeded > 0 && hskCandidates.length > 0) {
+    const n = hskCandidates.length;
+    // Disjoint window offset per consecutive seed guarantees fresh HSK vocabulary on every click
+    const primes = [1, 7, 11, 13, 17, 19, 23, 29, 31];
+    const windowStride = primes[(resolvedSeed + 1) % primes.length];
+    const startOffset = ((resolvedSeed * 13) + Math.floor(prng() * Math.min(7, n))) % n;
+    for (let k = 0; k < n && hskSupplements.length < hskNeeded; k += 1) {
+      const cand = hskCandidates[(startOffset + k * windowStride) % n];
+      if (!cand || usedHanzi.has(cand.hanzi)) continue;
+      usedHanzi.add(cand.hanzi);
+      hskSupplements.push({ ...cand, _fromNotebook: false });
+    }
+    if (hskSupplements.length < hskNeeded) {
+      for (let k = 0; k < n && hskSupplements.length < hskNeeded; k += 1) {
+        const cand = hskCandidates[(startOffset + k) % n];
+        if (!cand || usedHanzi.has(cand.hanzi)) continue;
+        usedHanzi.add(cand.hanzi);
+        hskSupplements.push({ ...cand, _fromNotebook: false });
+      }
+    }
+  }
+
+  const blended = [...anchorWords, ...hskSupplements];
+  const finalWords = blended.length > 0 ? blended : DEFAULT_FALLBACK_WORDS.slice();
+  const nbCount = anchorWords.length;
+  const hskCount = hskSupplements.length;
+  const seedCode = formatSeedCode(resolvedSeed);
+
+  let sourceMixLabel;
+  if (nbCount > 0 && hskCount > 0) {
+    sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (${nbCount} từ sổ tay + ${hskCount} từ ${diffInfo.label})`;
+  } else if (nbCount > 0) {
+    sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (${nbCount} từ sổ tay)`;
+  } else {
+    sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (${finalWords.length} từ ${diffInfo.label})`;
+  }
+
+  return {
+    activeWords: finalWords,
+    anchorWords,
+    hskSupplements,
+    hskCandidates,
+    notebookCount: nbCount,
+    hskCount,
+    seedCode,
+    sourceMixLabel,
+  };
+}
+
+function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0 }) {
+  const resolvedSeed = normalizeHwSeed(seed);
+  const diffInfo = resolveDifficultyToHsk(difficulty);
+  const prng = createMulberry32(hashSeedStr(`hw:${topicObj.id}:${diffInfo.label}:${resolvedSeed}`) || 1337);
+
+  const {
+    activeWords,
+    anchorWords,
+    hskSupplements,
+    hskCandidates,
+    seedCode,
+    sourceMixLabel,
+  } = blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng);
+
+  const distractorPool = [...activeWords, ...hskCandidates.slice(0, 48), ...DEFAULT_FALLBACK_WORDS];
   const backupDistractors = [
     'thời gian rảnh rỗi',
     'đặt lịch hẹn họp',
     'kiểm tra chất lượng',
     'phương thức thanh toán',
     'kinh nghiệm thực tế',
+    'thủ tục thông quan',
+    'lịch trình du lịch',
+    'sức khỏe hằng ngày',
   ];
 
-  // 1. 5 Multiple-Choice Quizzes (meaning, fill-in-blank, measure word, synonym/usage)
+  const pickFourUnique = (answer, candidates, fallbacks) => {
+    const ans = String(answer || '').trim();
+    const list = [ans];
+    const seen = new Set([ans]);
+    for (const c of candidates) {
+      if (list.length >= 4) break;
+      const clean = String(c || '').trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      list.push(clean);
+    }
+    for (const fb of fallbacks) {
+      if (list.length >= 4) break;
+      const clean = String(fb || '').trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      list.push(clean);
+    }
+    return shuffleArrPrng(list, prng);
+  };
+
+  // Word ordering for MC quizzes: prioritize fresh HSK words + rotated anchors on seed > 0
+  const mcWordSource = resolvedSeed === 0
+    ? activeWords
+    : [...shuffleArrPrng(hskSupplements, prng), ...shuffleArrPrng(anchorWords, prng)];
+  const safeMcWords = mcWordSource.length > 0 ? mcWordSource : activeWords;
+
+  // 1. 5 Zero-Spoiler Multiple-Choice Quizzes rotating across 6 types by seed
+  const mcTypeRotation = [
+    ['meaning', 'fill_blank', 'measure_word', 'context_usage', 'vi_to_zh'],
+    ['fill_blank', 'pinyin_tone', 'context_usage', 'meaning', 'measure_word'],
+    ['vi_to_zh', 'meaning', 'measure_word', 'pinyin_tone', 'context_usage'],
+    ['context_usage', 'vi_to_zh', 'fill_blank', 'measure_word', 'meaning'],
+    ['pinyin_tone', 'context_usage', 'vi_to_zh', 'fill_blank', 'measure_word'],
+    ['meaning', 'measure_word', 'pinyin_tone', 'fill_blank', 'vi_to_zh'],
+  ];
+  const activeMcTypes = mcTypeRotation[resolvedSeed % mcTypeRotation.length];
+
   const mcQuizzes = [];
   for (let i = 0; i < 5; i += 1) {
-    const w = activeWords[i % activeWords.length];
-    const correctMeaning = w.meaning_vi || w.pinyin || w.hanzi;
+    const qType = activeMcTypes[i];
+    const w = safeMcWords[(i + resolvedSeed * 2) % safeMcWords.length];
+    const correctMeaning = shortViHw(w.meaning_vi || w.pinyin || w.hanzi, 38);
+    const safeMeaningHint = w.hanzi && correctMeaning.includes(w.hanzi)
+      ? correctMeaning.split(w.hanzi).join('___')
+      : correctMeaning;
+    const pyStr = w.pinyin || '';
 
-    if (i === 1) {
-      // Fill-in-the-blank quiz
-      const distractors = activeWords
-        .filter((x) => x.hanzi !== w.hanzi)
-        .map((x) => x.hanzi)
-        .slice(0, 3);
-      while (distractors.length < 3) {
-        const fb = DEFAULT_FALLBACK_WORDS[distractors.length % DEFAULT_FALLBACK_WORDS.length].hanzi;
-        if (fb !== w.hanzi && !distractors.includes(fb)) distractors.push(fb);
-        else distractors.push(`词${distractors.length + 1}`);
+    if (qType === 'fill_blank') {
+      const fbDists = [];
+      const seenH = new Set([w.hanzi]);
+      const startD = (resolvedSeed * 5 + i * 3) % distractorPool.length;
+      for (let k = 0; k < distractorPool.length && fbDists.length < 3; k += 1) {
+        const cand = distractorPool[(startD + k * 3) % distractorPool.length];
+        if (!cand || !cand.hanzi || seenH.has(cand.hanzi)) continue;
+        seenH.add(cand.hanzi);
+        fbDists.push(cand.hanzi);
       }
-      const opts = distractors.slice();
-      opts.splice(i % 4, 0, w.hanzi);
-      const sentence = w.example_cn && w.example_cn.includes(w.hanzi)
-        ? w.example_cn.replace(w.hanzi, '______')
-        : `今天在工作中，我们经常用到“______”（${correctMeaning}）。`;
+      const frame = HW_FILL_BLANK_FRAMES[(resolvedSeed * 3 + i) % HW_FILL_BLANK_FRAMES.length](w, safeMeaningHint);
+      const useEx = w.example_cn && w.example_cn.includes(w.hanzi) && resolvedSeed === 0;
+      const sentence = useEx ? w.example_cn.split(w.hanzi).join('______') : frame.cn;
       mcQuizzes.push({
-        id: `mc_${i + 1}`,
+        id: `mc_${resolvedSeed}_${i + 1}`,
         type: 'fill_blank',
         target_hanzi: w.hanzi,
-        question_vi: `Chọn từ tiếng Trung thích hợp điền vào chỗ trống (nghĩa: "${correctMeaning}"):`,
+        question_vi: `Chọn từ tiếng Trung thích hợp điền vào chỗ trống (${useEx ? `nghĩa: "${safeMeaningHint}"` : frame.vi}):`,
         sentence_cn: sentence,
-        options: opts,
+        options: pickFourUnique(w.hanzi, fbDists, ['学习', '工作', '朋友', '文化']),
         answer: w.hanzi,
-        explanation_vi: `Từ cần điền là ${w.hanzi}${w.pinyin ? ` (${w.pinyin})` : ''} — nghĩa là "${correctMeaning}".`,
+        explanation_vi: `Từ cần điền là “${w.hanzi}”${pyStr ? ` ${wrapHwPy(pyStr, true)}` : ''} — nghĩa là "${correctMeaning}".`,
+        pinyinRequired: false,
       });
-    } else if (i === 2) {
-      // Measure word quiz
+    } else if (qType === 'measure_word') {
+      const mwItem = HW_MEASURE_WORD_BANK[(resolvedSeed * 5 + i) % HW_MEASURE_WORD_BANK.length];
+      const ansOpt = `${mwItem.ans} ${wrapHwPy(mwItem.ansPy, true)}`;
+      const distOpts = mwItem.dists.map(([mW, mPy]) => `${mW} ${wrapHwPy(mPy, true)}`);
       mcQuizzes.push({
-        id: `mc_${i + 1}`,
+        id: `mc_${resolvedSeed}_${i + 1}`,
         type: 'measure_word',
-        target_hanzi: w.hanzi,
-        question_vi: 'Chọn lượng từ chuẩn nhất để điền vào câu: “我们收到了三___新样品。” (Chúng tôi đã nhận 3 lô/mẫu hàng mới)',
-        sentence_cn: '我们收到了三___新样品。',
-        options: ['批 (pī)', '条 (tiáo)', '张 (zhāng)', '杯 (bēi)'],
-        answer: '批 (pī)',
-        explanation_vi: 'Lượng từ “批 (pī)” dùng cho hàng hóa theo lô/đợt (一批样品, 一批货物), cực kỳ hay gặp khi nhập hàng Alibaba.',
+        target_hanzi: mwItem.ans,
+        question_vi: `Chọn lượng từ chuẩn nhất để điền vào chỗ trống (${mwItem.vi}):`,
+        sentence_cn: mwItem.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['个 {{py:(gè)}}', '条 {{py:(tiáo)}}', '张 {{py:(zhāng)}}', '份 {{py:(fèn)}}']),
+        answer: ansOpt,
+        explanation_vi: mwItem.exp,
+        pinyinRequired: false,
       });
-    } else if (i === 3) {
-      // Synonym / distinction quiz
+    } else if (qType === 'context_usage') {
+      const ctxItem = HW_CONTEXT_USAGE_BANK[(resolvedSeed * 5 + i) % HW_CONTEXT_USAGE_BANK.length];
+      const ansOpt = `${ctxItem.ans} ${wrapHwPy(ctxItem.ansPy, true)}`;
+      const distOpts = ctxItem.dists.map(([cW, cPy]) => `${cW} ${wrapHwPy(cPy, true)}`);
       mcQuizzes.push({
-        id: `mc_${i + 1}`,
+        id: `mc_${resolvedSeed}_${i + 1}`,
         type: 'synonym',
+        target_hanzi: ctxItem.ans,
+        question_vi: ctxItem.q,
+        sentence_cn: ctxItem.sentence,
+        options: pickFourUnique(ansOpt, distOpts, ['报价 {{py:(bàojià)}}', '合作 {{py:(hézuò)}}', '习惯 {{py:(xíguàn)}}', '方便 {{py:(fāngbiàn)}}']),
+        answer: ansOpt,
+        explanation_vi: ctxItem.exp,
+        pinyinRequired: false,
+      });
+    } else if (qType === 'pinyin_tone' && pyStr) {
+      const toneDists = generateToneDistractors(pyStr);
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'pinyin_tone',
         target_hanzi: w.hanzi,
-        question_vi: 'Trong thương mại & đời sống, cặp từ nào diễn đạt đúng “báo giá cho khách hàng”?',
-        sentence_cn: '请尽快给客户___。',
-        options: ['报价 (bàojià)', '肚子 (dùzi)', '轻轨 (qīngguǐ)', '喝茶 (hēchá)'],
-        answer: '报价 (bàojià)',
-        explanation_vi: '“报价 (bàojià)” nghĩa là báo giá; khi hỏi nhà cung cấp trên Alibaba ta hay nói: “请发给我最新的报价单”.',
+        question_vi: `Chọn phiên âm Pinyin và thanh điệu chuẩn của từ “${w.hanzi}” (nghĩa: ${safeMeaningHint}):`,
+        sentence_cn: `${w.hanzi} · Chọn thanh điệu đúng`,
+        options: pickFourUnique(pyStr, toneDists, ['shēngcí', 'cíhuì', 'yǔfǎ', 'biǎodá']),
+        answer: pyStr,
+        explanation_vi: `Phiên âm chuẩn của “${w.hanzi}” là ${wrapHwPy(pyStr)} (${correctMeaning}).`,
+        pinyinRequired: true,
+      });
+    } else if (qType === 'vi_to_zh') {
+      const hDists = [];
+      const seenH = new Set([w.hanzi]);
+      const startD = (resolvedSeed * 7 + i * 5) % distractorPool.length;
+      for (let k = 0; k < distractorPool.length && hDists.length < 3; k += 1) {
+        const cand = distractorPool[(startD + k * 3) % distractorPool.length];
+        if (!cand || !cand.hanzi || seenH.has(cand.hanzi)) continue;
+        seenH.add(cand.hanzi);
+        hDists.push(cand.hanzi);
+      }
+      mcQuizzes.push({
+        id: `mc_${resolvedSeed}_${i + 1}`,
+        type: 'vi_to_zh',
+        target_hanzi: w.hanzi,
+        question_vi: `Từ tiếng Trung nào dưới đây mang nghĩa “${safeMeaningHint}”?`,
+        sentence_cn: safeMeaningHint,
+        options: pickFourUnique(w.hanzi, hDists, ['时间', '朋友', '文化', '工作']),
+        answer: w.hanzi,
+        explanation_vi: `Nghĩa “${correctMeaning}” tương ứng với chữ Hán “${w.hanzi}”${pyStr ? ` ${wrapHwPy(pyStr, true)}` : ''}.`,
+        pinyinRequired: false,
       });
     } else {
-      // Meaning quiz
-      const distractors = [];
-      for (let j = 0; j < meaningsPool.length && distractors.length < 3; j += 1) {
-        const cand = meaningsPool[(i + j + 1) % meaningsPool.length];
-        if (cand && cand !== correctMeaning && !distractors.includes(cand)) {
-          distractors.push(cand);
-        }
+      // Meaning quiz (0-spoiler, no synthetic suffix, Pinyin wrapped in {{py:...}})
+      const mDists = [];
+      const seenM = new Set([correctMeaning.toLowerCase()]);
+      const startD = (resolvedSeed * 7 + i * 4 + 1) % distractorPool.length;
+      for (let k = 0; k < distractorPool.length && mDists.length < 3; k += 1) {
+        const cand = distractorPool[(startD + k * 3) % distractorPool.length];
+        const cm = shortViHw(cand?.meaning_vi || '', 38);
+        if (!cm || cm === 'từ vựng tiếng Trung' || seenM.has(cm.toLowerCase())) continue;
+        if (cm.toLowerCase().includes(correctMeaning.toLowerCase()) || correctMeaning.toLowerCase().includes(cm.toLowerCase())) continue;
+        seenM.add(cm.toLowerCase());
+        mDists.push(cm);
       }
-      for (const fb of backupDistractors) {
-        if (distractors.length >= 3) break;
-        if (fb !== correctMeaning && !distractors.includes(fb)) distractors.push(fb);
-      }
-      const opts = distractors.slice(0, 3);
-      opts.splice(i % 4, 0, correctMeaning);
+      const sentFrame = HW_MEANING_SENTENCE_FRAMES[(resolvedSeed * 3 + i) % HW_MEANING_SENTENCE_FRAMES.length];
       mcQuizzes.push({
-        id: `mc_${i + 1}`,
+        id: `mc_${resolvedSeed}_${i + 1}`,
         type: 'meaning',
         target_hanzi: w.hanzi,
-        question_vi: `Từ “${w.hanzi}”${w.pinyin ? ` (${w.pinyin})` : ''} có nghĩa tiếng Việt là gì?`,
-        sentence_cn: w.example_cn || `请你记住“${w.hanzi}”的用法。`,
-        options: opts,
+        question_vi: `Từ “${w.hanzi}”${pyStr ? ` ${wrapHwPy(pyStr, true)}` : ''} có nghĩa tiếng Việt sát nhất là gì?`,
+        sentence_cn: (w.example_cn && resolvedSeed === 0) ? w.example_cn : sentFrame(w),
+        options: pickFourUnique(correctMeaning, mDists, backupDistractors),
         answer: correctMeaning,
-        explanation_vi: `${w.hanzi}${w.pinyin ? ` (${w.pinyin})` : ''} = ${correctMeaning}.`,
+        explanation_vi: `“${w.hanzi}”${pyStr ? ` ${wrapHwPy(pyStr, true)}` : ''} có nghĩa là: ${correctMeaning}.`,
+        pinyinRequired: false,
       });
     }
   }
 
-  // 2. 4 Vietnamese -> Chinese Essay Translation Tasks using the user's alibaba words
-  const w0 = activeWords[0] || DEFAULT_FALLBACK_WORDS[0];
-  const w1 = activeWords[1 % activeWords.length] || DEFAULT_FALLBACK_WORDS[1];
-  const w2 = activeWords[2 % activeWords.length] || DEFAULT_FALLBACK_WORDS[2];
-  const w3 = activeWords[3 % activeWords.length] || DEFAULT_FALLBACK_WORDS[3];
+  // 2. 4 Vietnamese -> Chinese Essay Translation Tasks (rotating across 16 disjoint frames!)
+  const transWordPicks = [];
+  const usedTransW = new Set();
+  const pushTransWord = (wObj) => {
+    if (!wObj || !wObj.hanzi || usedTransW.has(wObj.hanzi)) return;
+    usedTransW.add(wObj.hanzi);
+    transWordPicks.push(wObj);
+  };
+  if (resolvedSeed === 0) {
+    for (let i = 0; i < activeWords.length && transWordPicks.length < 4; i += 1) pushTransWord(activeWords[i]);
+  } else {
+    // Include anchor notebook words first (max 2) + fresh HSK words so consecutive seeds mix anchor + fresh vocab
+    const rotAnchors = shuffleArrPrng(anchorWords, prng).slice(0, Math.min(2, anchorWords.length));
+    for (const a of rotAnchors) pushTransWord(a);
+    const rotHsk = shuffleArrPrng(hskSupplements, prng);
+    for (const h of rotHsk) {
+      if (transWordPicks.length >= 4) break;
+      pushTransWord(h);
+    }
+    for (const a of activeWords) {
+      if (transWordPicks.length >= 4) break;
+      pushTransWord(a);
+    }
+  }
+  while (transWordPicks.length < 4) {
+    transWordPicks.push(activeWords[transWordPicks.length % activeWords.length]);
+  }
 
-  const viToZhTasks = [
-    {
-      id: 'tr_1',
-      vietnamese_prompt: `Hôm nay tôi đang ôn tập và sử dụng từ "${w0.meaning_vi || w0.hanzi}" trong công việc hằng ngày.`,
-      required_words: [w0.hanzi],
-      hint_pinyin: `Jīntiān wǒ zài gōngzuò zhōng yòngdào le ${w0.pinyin || w0.hanzi}.`,
-      reference_cn: w0.example_cn || `今天我在工作中使用了${w0.hanzi}。`,
-      reference_pinyin: `Jīntiān wǒ zài gōngzuò zhōng shǐyòng le ${w0.pinyin || w0.hanzi}.`,
-      grammar_note_vi: `Cấu trúc "在 + địa điểm/ngữ cảnh + động từ" (trong công việc...), nhớ đặt từ "${w0.hanzi}" đúng vị trí tân ngữ.`,
-    },
-    {
-      id: 'tr_2',
-      vietnamese_prompt: `Xin vui lòng gửi giúp tôi thông tin mới nhất về "${w1.meaning_vi || w1.hanzi}" trước thứ Sáu nhé.`,
-      required_words: [w1.hanzi],
-      hint_pinyin: `Qǐng zài xīngqīwǔ zhīqián fā gěi wǒ zuìxīn de ${w1.pinyin || w1.hanzi} xìnxī.`,
-      reference_cn: `请在星期五之前发给我最新的${w1.hanzi}信息。`,
-      reference_pinyin: `Qǐng zài xīngqīwǔ zhīqián fā gěi wǒ zuìxīn de ${w1.pinyin || w1.hanzi} xìnxī.`,
-      grammar_note_vi: 'Cấu trúc thời gian "在 + mốc thời gian + 之前" (trước...) luôn đứng TRƯỚC động từ chính "发给我".',
-    },
-    {
-      id: 'tr_3',
-      vietnamese_prompt: `Trước khi quyết định, chúng ta nên kiểm tra kỹ "${w2.meaning_vi || w2.hanzi}" và trao đổi lại với nhau.`,
-      required_words: [w2.hanzi],
-      hint_pinyin: `Juédìng zhīqián, wǒmen yīnggāi zǐxì jiǎnchá ${w2.pinyin || w2.hanzi}.`,
-      reference_cn: `决定之前，我们应该仔细检查${w2.hanzi}再沟通。`,
-      reference_pinyin: `Juédìng zhīqián, wǒmen yīnggāi zǐxì jiǎnchá ${w2.pinyin || w2.hanzi} zài gōutōng.`,
-      grammar_note_vi: 'Cấu trúc "先 / 应该... 再..." diễn tả trình tự làm việc A trước rồi mới làm việc B.',
-    },
-    {
-      id: 'tr_4',
-      vietnamese_prompt: `Nhờ tìm hiểu văn hóa Trung Quốc và luyện tập từ "${w3.meaning_vi || w3.hanzi}", tiếng Trung của tôi ngày càng tiến bộ!`,
-      required_words: [w3.hanzi],
-      hint_pinyin: `Tōngguò liǎojiě Zhōngguó wénhuà hé liànxí ${w3.pinyin || w3.hanzi}, wǒ de Zhōngwén yuèláiyuè hǎo le!`,
-      reference_cn: `通过了解中国文化和练习“${w3.hanzi}”，我的中文越来越好了！`,
-      reference_pinyin: `Tōngguò liǎojiě Zhōngguó wénhuà hé liànxí "${w3.pinyin || w3.hanzi}", wǒ de Zhōngwén yuèláiyuè hǎo le!`,
-      grammar_note_vi: 'Mẫu câu "通过... (thông qua...) + 越来越 + Tính từ (ngày càng...)" cực tự nhiên trong bài viết HSK 4–5.',
-    },
-  ];
+  const frameStart = (resolvedSeed * 4) % VI_TO_ZH_FRAMES.length;
+  const viToZhTasks = transWordPicks.slice(0, 4).map((wObj, idx) => {
+    const frameIdx = (frameStart + idx) % VI_TO_ZH_FRAMES.length;
+    const m = shortViHw(wObj.meaning_vi || wObj.hanzi, 36);
+    const py = wObj.pinyin || wObj.hanzi;
+    const built = VI_TO_ZH_FRAMES[frameIdx](wObj, m, py);
+    return {
+      id: `tr_${resolvedSeed}_${idx + 1}`,
+      vietnamese_prompt: built.vietnamese_prompt,
+      required_words: [wObj.hanzi],
+      hint_pinyin: built.hint_pinyin,
+      reference_cn: built.reference_cn,
+      reference_pinyin: built.reference_pinyin,
+      grammar_note_vi: built.grammar_note_vi,
+    };
+  });
 
-  // 3. Curated Cultural Reading — exact 1-to-1 match for all 7 cultural topics
+  // 3. Curated Cultural Reading — exact 1-to-1 primary match at seed=0, rotating readings on seed>0!
   const readingKey = CURATED_OFFLINE_READINGS[topicObj.id]
     ? topicObj.id
     : 'alibaba_hangzhou';
 
-  const baseReading = CURATED_OFFLINE_READINGS[readingKey] || CURATED_OFFLINE_READINGS.unique_china;
-  // Combine passage highlighted words with any user words that appear in the passage
+  let baseReading;
+  if (resolvedSeed === 0) {
+    baseReading = CURATED_OFFLINE_READINGS[readingKey] || CURATED_OFFLINE_READINGS.unique_china;
+  } else if (resolvedSeed === 1) {
+    baseReading = ALT_OFFLINE_READINGS[readingKey] || CURATED_OFFLINE_READINGS[readingKey] || ALL_CULTURAL_READING_POOL[0];
+  } else {
+    const topicPair = [
+      CURATED_OFFLINE_READINGS[readingKey],
+      ALT_OFFLINE_READINGS[readingKey],
+    ].filter(Boolean);
+    const primaryIdx = ALL_CULTURAL_READING_POOL.indexOf(topicPair[0]);
+    const poolIdx = ((primaryIdx >= 0 ? primaryIdx : 0) + resolvedSeed) % ALL_CULTURAL_READING_POOL.length;
+    baseReading = ALL_CULTURAL_READING_POOL[poolIdx] || topicPair[resolvedSeed % topicPair.length];
+  }
+
+  // Rotate option order inside reading MC questions cleanly on seed > 0
+  const rotatedReadingMcs = (baseReading.mc_questions || []).map((q, qIdx) => ({
+    ...q,
+    id: `${q.id || `cr_mc_${qIdx + 1}`}_s${resolvedSeed}`,
+    options: resolvedSeed === 0 ? q.options.slice() : shuffleArrPrng(q.options || [], prng),
+  }));
+
   const userHitsInPassage = activeWords
     .map((w) => w.hanzi)
     .filter((h) => baseReading.passage_cn.includes(h));
-  const highlightedWords = Array.from(new Set([...userHitsInPassage, ...baseReading.highlighted_words]));
+  const highlightedWords = Array.from(new Set([...userHitsInPassage, ...(baseReading.highlighted_words || [])]));
 
   const culturalReading = {
     ...baseReading,
     highlighted_words: highlightedWords,
+    mc_questions: rotatedReadingMcs,
   };
 
-  // 4. Ready-to-play Sentence Ordering Puzzles (natural, grammatically valid Chinese phrase chunks)
-  const wordOrderTemplates = [
-    {
-      word: w0,
-      tokens: ['今天', '我在', '工作中', '使用了', w0.hanzi],
-      target_cn: `今天我在工作中使用了${w0.hanzi}。`,
-      target_py: viToZhTasks[0].reference_pinyin,
-      meaning_vi: viToZhTasks[0].vietnamese_prompt,
-    },
-    {
-      word: w1,
-      tokens: ['请在', '星期五之前', '发给我', '最新的', w1.hanzi, '信息'],
-      target_cn: `请在星期五之前发给我最新的${w1.hanzi}信息。`,
-      target_py: viToZhTasks[1].reference_pinyin,
-      meaning_vi: viToZhTasks[1].vietnamese_prompt,
-    },
-    {
-      word: w2,
-      tokens: ['决定之前，', '我们应该', '仔细检查', w2.hanzi, '再沟通'],
-      target_cn: `决定之前，我们应该仔细检查${w2.hanzi}再沟通。`,
-      target_py: viToZhTasks[2].reference_pinyin,
-      meaning_vi: viToZhTasks[2].vietnamese_prompt,
-    },
-    {
-      word: w3,
-      tokens: ['通过了解', '中国文化和', '练习', w3.hanzi, '我的中文', '越来越好了'],
-      target_cn: `通过了解中国文化和练习${w3.hanzi}，我的中文越来越好了！`,
-      target_py: viToZhTasks[3].reference_pinyin,
-      meaning_vi: viToZhTasks[3].vietnamese_prompt,
-    },
-  ];
+  // 4. Ready-to-play Sentence Ordering Puzzles (rotating across 8 disjoint frames!)
+  const wopStart = (resolvedSeed * 4) % WORD_ORDER_FRAMES.length;
+  const wopWords = resolvedSeed === 0
+    ? transWordPicks.slice(0, 4)
+    : [...shuffleArrPrng(hskSupplements, prng).slice(0, 3), ...anchorWords.slice(0, 1)];
+  while (wopWords.length < 4) {
+    wopWords.push(activeWords[wopWords.length % activeWords.length]);
+  }
 
-  const wordOrderPuzzles = wordOrderTemplates.map((tpl, idx) => {
+  const wordOrderPuzzles = wopWords.slice(0, 4).map((wObj, idx) => {
+    const tplFn = WORD_ORDER_FRAMES[(wopStart + idx) % WORD_ORDER_FRAMES.length];
+    const m = shortViHw(wObj.meaning_vi || wObj.hanzi, 36);
+    const py = wObj.pinyin || wObj.hanzi;
+    const tpl = tplFn(wObj, m, py);
     const tokensAnswer = tpl.tokens.slice();
     return {
-      id: `hw_wop_${idx + 1}`,
-      target_hanzi: tpl.word.hanzi,
+      id: `hw_wop_${resolvedSeed}_${idx + 1}`,
+      target_hanzi: wObj.hanzi,
       target_cn: tpl.target_cn,
       target_py: tpl.target_py,
       meaning_vi: tpl.meaning_vi,
       tokens_answer: tokensAnswer,
       tokens_shuffled: shuffleWordOrderTokens(
         tokensAnswer,
-        `hw_wop:${topicObj.id}:${idx}:${tpl.word.hanzi}`
+        `hw_wop:${topicObj.id}:${resolvedSeed}:${idx}:${wObj.hanzi}`,
       ),
     };
   });
 
   return {
-    id: `hw_offline_${Date.now()}`,
-    title: `Bộ Bài Tập Về Nhà — ${topicObj.label} (${difficulty})`,
+    id: `hw_offline_${resolvedSeed}_${Date.now()}`,
+    title: `Bộ Bài Tập Về Nhà — ${topicObj.label} (${diffInfo.label})`,
     topic_label: topicObj.label,
-    difficulty,
+    difficulty: diffInfo.label,
+    seed: resolvedSeed,
+    seed_code: seedCode,
+    hsk_level_used: diffInfo.label,
+    source_mix_label: sourceMixLabel,
     created_at: new Date().toISOString(),
     target_words: activeWords.slice(0, 12).map((w) => ({
       hanzi: w.hanzi,
@@ -727,6 +1764,7 @@ export function getPrebuiltHomeworkPack({
   words = [],
   topic = 'unique_china',
   difficulty = 'HSK 3-4',
+  seed = 0,
 } = {}) {
   const normalizedWords = (Array.isArray(words) ? words : [])
     .map(normalizeWordInput)
@@ -739,12 +1777,13 @@ export function getPrebuiltHomeworkPack({
     wordList: normalizedWords,
     topicObj,
     difficulty: diffLabel,
+    seed,
   });
 
   return {
     source: 'prebuilt_ready',
     model: 'local-0-token',
-    notice: `Bộ bài tập có sẵn chủ đề "${topicObj.label}" (${diffLabel}) đã sẵn sàng làm ngay 0ms!`,
+    notice: `Bộ bài tập có sẵn ${prebuiltPack.source_mix_label} — chủ đề "${topicObj.label}" đã sẵn sàng làm ngay 0ms!`,
     ...prebuiltPack,
     pack: prebuiltPack,
   };
@@ -831,6 +1870,7 @@ export async function generateHomeworkPack({
   topic = 'unique_china',
   customTopic = '',
   difficulty = 'HSK 3-4',
+  seed = 0,
   settings = {},
 } = {}) {
   const normalizedWords = (Array.isArray(words) ? words : [])
@@ -844,6 +1884,7 @@ export async function generateHomeworkPack({
     wordList: normalizedWords,
     topicObj,
     difficulty: diffLabel,
+    seed,
   });
   if (offlinePack.cultural_reading && !offlinePack.cultural_reading.van_phong_audit) {
     offlinePack.cultural_reading = {
@@ -857,13 +1898,13 @@ export async function generateHomeworkPack({
     return {
       source: 'offline_tier1',
       model: 'local-0-token',
-      notice: 'Đang dùng Bộ Bài Tập Offline 0-Token chuẩn văn hóa (nhập Gemini API Key miễn phí trong ⚙️ Cài đặt để AI sáng tác đề mới vô hạn mỗi ngày).',
+      notice: `${offlinePack.source_mix_label} — Đang dùng Bộ Bài Tập Offline 0-Token chuẩn văn hóa (bấm lại để đổi đề mới ngay, hoặc nhập Gemini API Key miễn phí trong ⚙️ Cài đặt để AI sáng tác thêm).`,
       ...offlinePack,
       pack: offlinePack,
     };
   }
 
-  const vocabLines = (normalizedWords.length > 0 ? normalizedWords : DEFAULT_FALLBACK_WORDS)
+  const vocabLines = (offlinePack.target_words && offlinePack.target_words.length > 0 ? offlinePack.target_words : DEFAULT_FALLBACK_WORDS)
     .map((w, i) => `${i + 1}. ${w.hanzi}${w.pinyin ? ` (${w.pinyin})` : ''} = ${w.meaning_vi || '?'}`)
     .join('\n');
 

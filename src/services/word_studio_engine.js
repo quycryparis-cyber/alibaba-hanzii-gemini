@@ -13,8 +13,62 @@
  *   - Hanzii-style Visual Card (semantic SVG illustration + radical decomposition diagram)
  */
 
-import { getDictionarySamplePool, getSingleCharPinyin, toSimplified, toTraditional } from './dict_engine.js';
+import {
+  getDictionarySamplePool,
+  getSingleCharPinyin,
+  getSingleCharsByFreqBands,
+  getWordRank,
+  hasDictWord,
+  toSimplified,
+  toTraditional,
+} from './dict_engine.js';
 import { cleanDictGlossNatural } from '../core/van_phong_tu_nhien.js';
+
+const SVG_FONT_FAMILY = "Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif";
+const STUDIO_RADICAL_SEMANTICS = Object.freeze({
+  '鱼': 'thủy sản, loài cá', '鸟': 'loài chim, gia cầm', '虫': 'côn trùng, sinh vật nhỏ',
+  '木': 'cây cối, vật liệu gỗ', '水': 'nước, sông hồ, chất lỏng', '火': 'lửa, nhiệt độ, đun nấu',
+  '土': 'đất đai, địa hình', '金': 'kim loại, khí cụ', '心': 'tâm lý, cảm xúc',
+  '手': 'động tác tay, thao tác', '口': 'miệng, phát âm', '言': 'ngôn ngữ, lời nói',
+  '足': 'bàn chân, vận động', '目': 'đôi mắt, quan sát', '月': 'mặt trăng, thời gian',
+  '肉': 'cơ thể, bộ phận sinh học', '日': 'mặt trời, ngày giờ', '草': 'thực vật, cỏ cây',
+  '竹': 'tre nứa, văn cụ', '丝': 'sợi tơ, dệt may', '衣': 'trang phục, vải vóc',
+  '食': 'ẩm thực, ăn uống', '车': 'xe cộ, phương tiện', '马': 'loài ngựa, di chuyển',
+  '门': 'cửa nẻo, lối vào', '雨': 'thời tiết, mưa sương', '石': 'đá tảng, khoáng vật',
+  '山': 'núi non, địa hình cao', '女': 'phụ nữ, gia tộc', '人': 'con người, hành vi',
+  '广': 'mái che, công trình', '病': 'bệnh lý, y tế', '玉': 'ngọc quý, châu báu',
+  '贝': 'tiền bạc, giao dịch', '页': 'phần đầu, trang giấy', '走': 'bước đi, di chuyển',
+  '辶': 'hành trình, đường đi', '禾': 'lúa má, ngũ cốc', '米': 'hạt gạo, lương thực',
+  '犬': 'loài thú, động vật', '牛': 'gia súc lớn, trâu bò', '羊': 'dê cừu, điềm lành',
+  '舟': 'thuyền bè, đường thủy', '刀': 'dao kéo, cắt gọt', '力': 'sức mạnh, nỗ lực',
+  '示': 'lễ nghi, tín ngưỡng', '皿': 'chén bát, đồ đựng', '羽': 'lông cánh, bay lượn',
+  '革': 'da thuộc, đổi mới', '鬼': 'thần bí, linh hồn', '骨': 'xương cốt, thể chất',
+  '角': 'sừng thú, góc cạnh',
+});
+const STUDIO_RADICAL_ALIAS = Object.freeze({
+  '魚': '鱼', '鳥': '鸟', '氵': '水', '灬': '火', '钅': '金', '忄': '心', '扌': '手',
+  '讠': '言', '艹': '草', '艸': '草', '糸': '丝', '纟': '丝', '衤': '衣', '饣': '食',
+  '車': '车', '馬': '马', '門': '门', '亻': '人', '疒': '病', '王': '玉', '貝': '贝',
+  '頁': '页', '辵': '辶', '犭': '犬', '刂': '刀', '礻': '示', '⺼': '肉',
+});
+const STUDIO_FALLBACK_CHARS = Object.freeze(
+  Array.from('山水木火土金日月星风云雨石田禾米竹草花茶书车马门船桥灯雪衣食手口目心足耳'),
+);
+const STUDIO_POS_ROLE_MAP = Object.freeze({
+  noun: 'Làm chủ ngữ hoặc tân ngữ chỉ sự vật, khái niệm trong câu',
+  verb: 'Làm vị ngữ chỉ hành động hoặc quá trình, có thể mang tân ngữ',
+  adj: 'Làm vị ngữ hoặc định ngữ miêu tả tính chất, trạng thái',
+  adv: 'Đứng trước động từ hoặc tính từ để bổ sung mức độ, sắc thái',
+  mw: 'Đứng giữa số từ hoặc đại từ chỉ thị và danh từ để đếm đơn vị',
+  idiom: 'Cụm cố định bốn chữ đóng vai trò một khối ngữ nghĩa trọn vẹn',
+  general: 'Từ vựng tiếng Trung thông dụng dùng linh hoạt theo ngữ cảnh câu',
+});
+
+function wrapPyToken(py, withParens = false) {
+  const s = String(py || '').trim();
+  if (!s) return '';
+  return withParens ? `{{py:(${s})}}` : `{{py:${s}}}`;
+}
 
 const HANZI_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const PUNCT_STRIP_RE = /[，。！？、；：""''「」『』《》〈〉（）()【】\[\]—…·,\.!?;:'"\s]/g;
@@ -886,11 +940,12 @@ function buildMcQuizzesForWord(wordObj, examples, pool) {
     id: `wq_${hashString(w).toString(36)}_1`,
     type: 'meaning',
     target_hanzi: w,
-    question_vi: `Từ “${w}”${py ? ` (${py})` : ''} có nghĩa tiếng Việt là gì?`,
-    sentence_cn: exWithWord?.cn || `请你记住“${w}”的用法。`,
+    question_vi: `Từ “${w}”${py ? ` ${wrapPyToken(py, true)}` : ''} có nghĩa tiếng Việt là gì?`,
+    sentence_cn: exWithWord?.cn || `我们在例句里常常见到“${w}”。`,
     options: q1Options,
     answer: coreVi,
-    explanation_vi: `“${w}”${py ? ` (${py})` : ''}${hv ? ` [Hán Việt: ${hv}]` : ''} có nghĩa là: ${coreVi}.`,
+    explanation_vi: `“${w}”${py ? ` ${wrapPyToken(py, true)}` : ''}${hv ? ` [Hán Việt: ${hv}]` : ''} có nghĩa là: ${coreVi}.`,
+    pinyinRequired: false,
   };
 
   // --- Q2: Pinyin & Tone ---
@@ -908,17 +963,21 @@ function buildMcQuizzesForWord(wordObj, examples, pool) {
     options: q2Options,
     answer: py,
     explanation_vi: hasPolyphone
-      ? `Với nghĩa “${shortVi}”, “${w}” đọc là ${py} (từ đa âm — các cách đọc khác: ${wordObj.pys.join(', ')}).`
-      : `Phiên âm Pinyin chuẩn của “${w}” là ${py}.`,
+      ? `Với nghĩa “${shortVi}”, “${w}” đọc là ${wrapPyToken(py)} (từ đa âm — các cách đọc khác: ${wordObj.pys.map((p) => wrapPyToken(p)).join(', ')}).`
+      : `Phiên âm Pinyin chuẩn của “${w}” là ${wrapPyToken(py)}.`,
+    pinyinRequired: true,
   };
 
   // --- Q3: Fill-in-the-blank ---
   const fillExample = examples.find((ex) => ex.cn.includes(w)) || {
-    cn: `我们今天学习了“${w}”的用法。`,
-    py: `Wǒmen jīntiān xuéxí le "${py}" de yòngfǎ.`,
-    vi: `Hôm nay chúng ta đã học cách dùng của từ “${shortVi}”.`,
+    cn: `我们在今天的对话中用到了“${w}”。`,
+    py: `Wǒmen zài jīntiān de duìhuà zhōng yòngdào le "${py}".`,
+    vi: `Trong cuộc hội thoại hôm nay chúng ta đã dùng tới “${shortVi}”.`,
   };
-  const blankSentence = fillExample.cn.replace(w, '______');
+  const blankSentence = fillExample.cn.split(w).join('______');
+  const safeFillVi = w && fillExample.vi.includes(w)
+    ? fillExample.vi.split(w).join('___')
+    : fillExample.vi;
 
   const q3Distractors = [];
   const q3Seen = new Set([w]);
@@ -944,28 +1003,30 @@ function buildMcQuizzesForWord(wordObj, examples, pool) {
     id: `wq_${hashString(w).toString(36)}_3`,
     type: 'fill_blank',
     target_hanzi: w,
-    question_vi: `Chọn từ tiếng Trung thích hợp điền vào chỗ trống (nghĩa: “${fillExample.vi}”):`,
+    question_vi: `Chọn từ tiếng Trung thích hợp điền vào chỗ trống (nghĩa: “${safeFillVi}”):`,
     sentence_cn: blankSentence,
     options: q3Options,
     answer: w,
-    explanation_vi: `Đáp án đúng là “${w}” (${py}). Câu hoàn chỉnh: ${fillExample.cn}`,
+    explanation_vi: `Đáp án đúng là “${w}” ${wrapPyToken(py, true)}. Câu hoàn chỉnh: ${fillExample.cn}`,
+    pinyinRequired: false,
   };
 
-  // --- Q4: Measure word OR Hán Việt OR Compound/Synonym ---
+  // --- Q4: Measure word OR Hán Việt OR 0-Spoiler Compound/Synonym/Radical/POS (keeps type 'measure_or_compound') ---
   const firstMw = getFirstMeasureWord(wordObj);
   let q4;
 
-  if (firstMw) {
+  if (firstMw && firstMw.w !== w) {
     const mwSet = new Set(
       wordObj.mw.map((m) => String(m?.w || m?.mw || '').trim()).filter(Boolean)
     );
-    const correctOpt = `${firstMw.w}${firstMw.py ? ` (${firstMw.py})` : ''}`;
+    const mwPy = firstMw.py || 'gè';
+    const correctOpt = `${firstMw.w} ${wrapPyToken(mwPy, true)}`;
     const mwDistractors = [];
     const shuffledMw = deterministicShuffle(COMMON_MEASURE_WORDS, `mw:${w}`);
     for (const m of shuffledMw) {
       if (mwDistractors.length >= 3) break;
-      if (mwSet.has(m.w)) continue;
-      mwDistractors.push(`${m.w} (${m.py})`);
+      if (mwSet.has(m.w) || m.w === w) continue;
+      mwDistractors.push(`${m.w} ${wrapPyToken(m.py, true)}`);
     }
     const q4Options = deterministicShuffle([correctOpt, ...mwDistractors.slice(0, 3)], `q4:${w}`);
     q4 = {
@@ -976,7 +1037,8 @@ function buildMcQuizzesForWord(wordObj, examples, pool) {
       sentence_cn: `一___${w}`,
       options: q4Options,
       answer: correctOpt,
-      explanation_vi: `Lượng từ chuẩn dùng với “${w}” là “${firstMw.w}” (${firstMw.py}) — ví dụ: ${firstMw.phrase_cn}${firstMw.phrase_py ? ` (${firstMw.phrase_py})` : ''}.`,
+      explanation_vi: `Lượng từ chuẩn dùng với “${w}” là “${firstMw.w}” ${wrapPyToken(mwPy, true)} — ví dụ: ${firstMw.phrase_cn}${firstMw.phrase_py ? ` ${wrapPyToken(firstMw.phrase_py, true)}` : ''}.`,
+      pinyinRequired: false,
     };
   } else if (hv) {
     const hvWordsCount = hv.split(/\s+/).filter(Boolean).length;
@@ -1012,37 +1074,153 @@ function buildMcQuizzesForWord(wordObj, examples, pool) {
       id: `wq_${hashString(w).toString(36)}_4`,
       type: 'measure_or_compound',
       target_hanzi: w,
-      question_vi: `Âm Hán Việt chuẩn của từ “${w}” (${py}) là gì?`,
-      sentence_cn: `${w} (${py})`,
+      question_vi: `Âm Hán Việt chuẩn của từ “${w}” ${wrapPyToken(py, true)} là gì?`,
+      sentence_cn: `${w} ${wrapPyToken(py, true)}`,
       options: q4Options,
       answer: hv,
-      explanation_vi: `“${w}” (${py}) có âm Hán Việt là ${hv}, giúp liên tưởng nhanh nghĩa “${shortVi}”.`,
+      explanation_vi: `“${w}” ${wrapPyToken(py, true)} có âm Hán Việt là ${hv}, giúp liên tưởng nhanh nghĩa “${shortVi}”.`,
+      pinyinRequired: false,
     };
   } else {
-    const rel =
-      (wordObj.cmp || []).find((c) => c && c.w && c.w !== w) ||
-      (wordObj.syn || []).find((s) => s && s.w && s.w !== w) ||
-      { w: `${w}的用法`, py: `${py} de yòngfǎ`, vi: `cách dùng của ${shortVi}` };
-    const correctRel = `${rel.w}${rel.vi ? ` (${shortMeaningVi(rel.vi)})` : ''}`;
-    const relDistractors = [];
-    const relSeen = new Set([rel.w, w]);
-    for (const cand of orderedPool) {
-      if (relDistractors.length >= 3) break;
-      if (!cand || !cand.w || relSeen.has(cand.w) || cand.w.includes(w)) continue;
-      relSeen.add(cand.w);
-      relDistractors.push(`${cand.w} (${shortMeaningVi(cand.vi)})`);
+    // 0-Spoiler Fallback Ladder: real syn -> 1-char cmp completion -> semantic radical -> POS role
+    const shortViLow = shortVi.toLowerCase();
+    const wLen = Array.from(w).length;
+    const validSyn = (wordObj.syn || []).find(
+      (s) => s && s.w && HANZI_CHAR_RE.test(s.w) && s.w !== w && !s.w.includes(w) && !w.includes(s.w)
+    );
+    const validCmp = (wordObj.cmp || []).find((c) => {
+      if (!c || !c.w || c.w === w) return false;
+      const chars = Array.from(c.w);
+      return chars.length === wLen + 1 && chars.every((ch) => HANZI_CHAR_RE.test(ch)) && (c.w.startsWith(w) || c.w.endsWith(w));
+    });
+    const rawRad = String(wordObj.rad || wordObj.char_breakdown?.[0]?.rad || '').trim();
+    const canonRad = STUDIO_RADICAL_ALIAS[rawRad] || rawRad;
+    const radGroup = STUDIO_RADICAL_SEMANTICS[canonRad] || '';
+    const canUseRad = Boolean(
+      canonRad &&
+      radGroup &&
+      canonRad !== w &&
+      !canonRad.includes(w) &&
+      !(shortViLow.length >= 2 && (radGroup.toLowerCase().includes(shortViLow) || shortViLow.includes(radGroup.toLowerCase())))
+    );
+
+    if (validSyn) {
+      const synDistractors = [];
+      const synSeen = new Set([validSyn.w, w]);
+      for (const cand of orderedPool) {
+        if (synDistractors.length >= 3) break;
+        if (!cand || !cand.w || synSeen.has(cand.w) || cand.w.includes(w) || !HANZI_CHAR_RE.test(cand.w)) continue;
+        synSeen.add(cand.w);
+        synDistractors.push(cand.w);
+      }
+      for (const fb of ['时间', '朋友', '文化', '环境']) {
+        if (synDistractors.length >= 3) break;
+        if (!synSeen.has(fb)) {
+          synSeen.add(fb);
+          synDistractors.push(fb);
+        }
+      }
+      const q4Options = deterministicShuffle([validSyn.w, ...synDistractors.slice(0, 3)], `q4:${w}`);
+      q4 = {
+        id: `wq_${hashString(w).toString(36)}_4`,
+        type: 'measure_or_compound',
+        target_hanzi: w,
+        question_vi: `Chọn từ đồng nghĩa hoặc cận nghĩa gần nhất với “${w}” ${wrapPyToken(py, true)}:`,
+        sentence_cn: `${w} ≈ ?`,
+        options: q4Options,
+        answer: validSyn.w,
+        explanation_vi: `“${validSyn.w}”${validSyn.py ? ` ${wrapPyToken(validSyn.py, true)}` : ''} là từ cận nghĩa với “${w}” (${shortVi}).`,
+        pinyinRequired: false,
+      };
+    } else if (validCmp) {
+      const isPrefix = validCmp.w.startsWith(w);
+      const cChars = Array.from(validCmp.w);
+      const missingChar = isPrefix ? cChars[cChars.length - 1] : cChars[0];
+      const bands = getSingleCharsByFreqBands();
+      const rank = getWordRank(missingChar);
+      const primaryBand = rank <= 2500 ? (bands?.band0 || []) : rank <= 8000 ? (bands?.band1 || []) : (bands?.band2 || []);
+      const charPools = [primaryBand, bands?.band0 || [], bands?.band1 || [], bands?.band2 || [], STUDIO_FALLBACK_CHARS];
+      const existingCmps = new Set((wordObj.cmp || []).map((c) => c?.w).filter(Boolean));
+      const charDists = [];
+      const seenChars = new Set([missingChar, w]);
+      const baseHash = hashString(`cmp:${w}`);
+      for (let p = 0; p < charPools.length && charDists.length < 3; p += 1) {
+        const arr = charPools[p];
+        if (!arr.length) continue;
+        const start = baseHash % arr.length;
+        const maxTry = Math.min(arr.length, 24);
+        for (let k = 0; k < maxTry && charDists.length < 3; k += 1) {
+          const ch = arr[(start + k * 7) % arr.length];
+          if (!ch || seenChars.has(ch) || Array.from(ch).length !== 1 || !HANZI_CHAR_RE.test(ch)) continue;
+          const testWord = isPrefix ? `${w}${ch}` : `${ch}${w}`;
+          if (existingCmps.has(testWord) || hasDictWord(testWord)) continue;
+          seenChars.add(ch);
+          charDists.push(ch);
+        }
+      }
+      for (const fb of STUDIO_FALLBACK_CHARS) {
+        if (charDists.length >= 3) break;
+        if (!seenChars.has(fb)) {
+          seenChars.add(fb);
+          charDists.push(fb);
+        }
+      }
+      const q4Options = deterministicShuffle([missingChar, ...charDists.slice(0, 3)], `q4:${w}`);
+      q4 = {
+        id: `wq_${hashString(w).toString(36)}_4`,
+        type: 'measure_or_compound',
+        target_hanzi: w,
+        question_vi: `Điền 1 chữ Hán thích hợp ghép cùng “${w}” ${wrapPyToken(py, true)} thành từ ghép có nghĩa (${isPrefix ? `${w} + __` : `__ + ${w}`}):`,
+        sentence_cn: isPrefix ? `${w}__` : `__${w}`,
+        options: q4Options,
+        answer: missingChar,
+        explanation_vi: `Ghép “${missingChar}” tạo thành từ ghép có thật “${validCmp.w}”${validCmp.py ? ` ${wrapPyToken(validCmp.py, true)}` : ''}${validCmp.vi ? ` (${shortMeaningVi(validCmp.vi)})` : ''}.`,
+        pinyinRequired: false,
+      };
+    } else if (canUseRad) {
+      const ansRad = `Bộ ${canonRad} — ${radGroup}`;
+      const radDists = deterministicShuffle(
+        Object.keys(STUDIO_RADICAL_SEMANTICS).filter((r) => {
+          if (r === canonRad || r === w || r.includes(w)) return false;
+          const g = STUDIO_RADICAL_SEMANTICS[r].toLowerCase();
+          return !(shortViLow.length >= 2 && (g.includes(shortViLow) || shortViLow.includes(g)));
+        }),
+        `rad:${w}`
+      )
+        .slice(0, 3)
+        .map((r) => `Bộ ${r} — ${STUDIO_RADICAL_SEMANTICS[r]}`);
+      const q4Options = deterministicShuffle([ansRad, ...radDists], `q4:${w}`);
+      q4 = {
+        id: `wq_${hashString(w).toString(36)}_4`,
+        type: 'measure_or_compound',
+        target_hanzi: w,
+        question_vi: `Chữ “${w}” ${wrapPyToken(py, true)} mang bộ thủ ngữ nghĩa nào (gợi ý nhóm nghĩa cốt lõi)?`,
+        sentence_cn: `${w} · Bộ thủ ngữ nghĩa`,
+        options: q4Options,
+        answer: ansRad,
+        explanation_vi: `Chữ “${w}” thuộc bộ ${canonRad} (${radGroup}), gợi mở trực tiếp tới nghĩa “${shortVi}”.`,
+        pinyinRequired: false,
+      };
+    } else {
+      const posInfo = detectPrimaryPos(wordObj);
+      const ansRole = STUDIO_POS_ROLE_MAP[posInfo.key] || STUDIO_POS_ROLE_MAP.general;
+      const roleDists = deterministicShuffle(
+        Object.values(STUDIO_POS_ROLE_MAP).filter((d) => d !== ansRole),
+        `pos:${w}`
+      ).slice(0, 3);
+      const q4Options = deterministicShuffle([ansRole, ...roleDists], `q4:${w}`);
+      q4 = {
+        id: `wq_${hashString(w).toString(36)}_4`,
+        type: 'measure_or_compound',
+        target_hanzi: w,
+        question_vi: `Trong câu tiếng Trung, từ “${w}” ${wrapPyToken(py, true)} đảm nhiệm vai trò ngữ pháp nào sau đây?`,
+        sentence_cn: `${w} · Vai trò ngữ pháp`,
+        options: q4Options,
+        answer: ansRole,
+        explanation_vi: `Từ “${w}” ${wrapPyToken(py, true)} thuộc nhóm ${posInfo.label}: ${ansRole.toLowerCase()}.`,
+        pinyinRequired: false,
+      };
     }
-    const q4Options = deterministicShuffle([correctRel, ...relDistractors.slice(0, 3)], `q4:${w}`);
-    q4 = {
-      id: `wq_${hashString(w).toString(36)}_4`,
-      type: 'measure_or_compound',
-      target_hanzi: w,
-      question_vi: `Chọn cụm từ mở rộng / liên quan trực tiếp đến từ “${w}”:`,
-      sentence_cn: `${w} → ?`,
-      options: q4Options,
-      answer: correctRel,
-      explanation_vi: `“${rel.w}”${rel.py ? ` (${rel.py})` : ''} liên hệ trực tiếp với từ gốc “${w}” (${shortVi}).`,
-    };
   }
 
   return [q1, q2, q3, q4];
@@ -1558,10 +1736,10 @@ function classifyVisualCategory(wordObj, breakdown) {
     return {
       key: 'commerce_alibaba',
       category_vi: 'Thương mại & Logistics Alibaba',
-      bg1: '#1e293b',
-      bg2: '#7c2d12',
-      accent: '#fb923c',
-      accentSoft: '#fed7aa',
+      bg1: '#080D18',
+      bg2: '#115E59',
+      accent: '#F59E0B',
+      accentSoft: '#FCD34D',
     };
   }
 
@@ -1572,10 +1750,10 @@ function classifyVisualCategory(wordObj, breakdown) {
     return {
       key: 'sewing_textile',
       category_vi: 'May mặc & Thủ công',
-      bg1: '#1e1b4b',
-      bg2: '#4c1d95',
-      accent: '#f472b6',
-      accentSoft: '#fbcfe8',
+      bg1: '#080D18',
+      bg2: '#134E4A',
+      accent: '#14B8A6',
+      accentSoft: '#99F6E4',
     };
   }
 
@@ -1586,10 +1764,10 @@ function classifyVisualCategory(wordObj, breakdown) {
     return {
       key: 'body_health',
       category_vi: 'Cơ thể & Sức khỏe',
-      bg1: '#0f2933',
-      bg2: '#134e4a',
-      accent: '#2dd4bf',
-      accentSoft: '#99f6e4',
+      bg1: '#080D18',
+      bg2: '#0F766E',
+      accent: '#14B8A6',
+      accentSoft: '#99F6E4',
     };
   }
 
@@ -1600,10 +1778,10 @@ function classifyVisualCategory(wordObj, breakdown) {
     return {
       key: 'food_tea',
       category_vi: 'Ẩm thực & Trà đạo',
-      bg1: '#29150e',
-      bg2: '#78350f',
-      accent: '#fbbf24',
-      accentSoft: '#fde68a',
+      bg1: '#0F172A',
+      bg2: '#78350F',
+      accent: '#F59E0B',
+      accentSoft: '#FDE68A',
     };
   }
 
@@ -1614,10 +1792,10 @@ function classifyVisualCategory(wordObj, breakdown) {
     return {
       key: 'study_culture',
       category_vi: 'Học thuật & Văn hóa',
-      bg1: '#0f2419',
-      bg2: '#14532d',
-      accent: '#4ade80',
-      accentSoft: '#bbf7d0',
+      bg1: '#080D18',
+      bg2: '#0D9488',
+      accent: '#F59E0B',
+      accentSoft: '#FCD34D',
     };
   }
 
@@ -1628,20 +1806,20 @@ function classifyVisualCategory(wordObj, breakdown) {
     return {
       key: 'nature_travel',
       category_vi: 'Thiên nhiên & Thời gian',
-      bg1: '#0c1e35',
-      bg2: '#1e3a5f',
-      accent: '#38bdf8',
-      accentSoft: '#bae6fd',
+      bg1: '#080D18',
+      bg2: '#115E59',
+      accent: '#14B8A6',
+      accentSoft: '#CCFBF1',
     };
   }
 
   return {
     key: 'universal_calligraphy',
     category_vi: 'Thư pháp & Ngữ nghĩa',
-    bg1: '#18181b',
-    bg2: '#312e81',
-    accent: '#a78bfa',
-    accentSoft: '#ddd6fe',
+    bg1: '#080D18',
+    bg2: '#0F766E',
+    accent: '#0D9488',
+    accentSoft: '#FCD34D',
   };
 }
 
@@ -1712,14 +1890,14 @@ function renderCategorySceneSvg(catKey, accent, accentSoft) {
       `</g>`,
     ].join('');
   }
-  // universal_calligraphy: Tianzige calligraphy square + traditional red seal stamp
+  // universal_calligraphy: Tianzige calligraphy square + HanCidian Amber Gold seal stamp
   return [
     `<g opacity="0.95" transform="translate(466, 52)">`,
     `<rect x="10" y="10" width="108" height="108" rx="14" fill="${accent}" fill-opacity="0.14" stroke="${accent}" stroke-width="2"/>`,
     `<line x1="64" y1="10" x2="64" y2="118" stroke="${accentSoft}" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.6"/>`,
     `<line x1="10" y1="64" x2="118" y2="64" stroke="${accentSoft}" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.6"/>`,
-    `<rect x="86" y="82" width="24" height="24" rx="4" fill="#dc2626" opacity="0.9"/>`,
-    `<text x="98" y="99" text-anchor="middle" fill="#fff" font-size="13" font-family="serif" font-weight="700">汉</text>`,
+    `<rect x="86" y="82" width="24" height="24" rx="4" fill="#F59E0B" opacity="0.95"/>`,
+    `<text x="98" y="99" text-anchor="middle" fill="#080D18" font-size="13" font-family="${SVG_FONT_FAMILY}" font-weight="700">汉</text>`,
     `</g>`,
   ].join('');
 }
@@ -1728,15 +1906,15 @@ function renderBlindCategorySceneSvg(catKey, accent, accentSoft) {
   if (catKey !== 'universal_calligraphy') {
     return renderCategorySceneSvg(catKey, accent, accentSoft);
   }
-  // Calligraphy grid with a purely geometric red seal (ZERO Hanzi characters, prevents leaking '汉')
+  // Calligraphy grid with a purely geometric Amber Gold seal (ZERO Hanzi characters, prevents leaking '汉')
   return [
     `<g opacity="0.95" transform="translate(466, 52)">`,
     `<rect x="10" y="10" width="108" height="108" rx="14" fill="${accent}" fill-opacity="0.14" stroke="${accent}" stroke-width="2"/>`,
     `<line x1="64" y1="10" x2="64" y2="118" stroke="${accentSoft}" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.6"/>`,
     `<line x1="10" y1="64" x2="118" y2="64" stroke="${accentSoft}" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.6"/>`,
     `<circle cx="64" cy="64" r="22" fill="none" stroke="${accentSoft}" stroke-width="2" stroke-dasharray="4 3" opacity="0.75"/>`,
-    `<rect x="86" y="82" width="24" height="24" rx="4" fill="#dc2626" opacity="0.9"/>`,
-    `<polygon points="98,87 104,94 98,101 92,94" fill="#ffffff" opacity="0.92"/>`,
+    `<rect x="86" y="82" width="24" height="24" rx="4" fill="#F59E0B" opacity="0.95"/>`,
+    `<polygon points="98,87 104,94 98,101 92,94" fill="#080D18" opacity="0.92"/>`,
     `</g>`,
   ].join('');
 }
@@ -1835,10 +2013,10 @@ export function buildBlindVisualClueSvg(wordObj, breakdown) {
     const midX = tx + Math.round(tileSize / 2);
     const midY = ty + Math.round(tileSize / 2);
     tilesSvg.push(
-      `<rect x="${tx}" y="${ty}" width="${tileSize}" height="${tileSize}" rx="10" fill="#0f172a" fill-opacity="0.55" stroke="${cat.accent}" stroke-width="1.8"/>`,
+      `<rect x="${tx}" y="${ty}" width="${tileSize}" height="${tileSize}" rx="10" fill="#080D18" fill-opacity="0.65" stroke="${cat.accent}" stroke-width="1.8"/>`,
       `<line x1="${midX}" y1="${ty}" x2="${midX}" y2="${ty + tileSize}" stroke="${cat.accentSoft}" stroke-opacity="0.35" stroke-dasharray="3 3"/>`,
       `<line x1="${tx}" y1="${midY}" x2="${tx + tileSize}" y2="${midY}" stroke="${cat.accentSoft}" stroke-opacity="0.35" stroke-dasharray="3 3"/>`,
-      `<text x="${midX}" y="${midY + 9}" text-anchor="middle" fill="#ffffff" font-size="${tileCount <= 4 ? 26 : 22}" font-family="system-ui,-apple-system,sans-serif" font-weight="800">?</text>`,
+      `<text x="${midX}" y="${midY + 9}" text-anchor="middle" fill="#ffffff" font-size="${tileCount <= 4 ? 26 : 22}" font-family="${SVG_FONT_FAMILY}" font-weight="700">?</text>`,
     );
   }
   const lenBadgeX = 28 + tileCount * (tileSize + tileGap) + 6;
@@ -1856,19 +2034,19 @@ export function buildBlindVisualClueSvg(wordObj, breakdown) {
     `<circle cx="540" cy="40" r="110" fill="${cat.accent}" fill-opacity="0.08"/>`,
     `<circle cx="80" cy="220" r="90" fill="${cat.accentSoft}" fill-opacity="0.06"/>`,
     // Top pills
-    `<rect x="24" y="20" width="144" height="26" rx="13" fill="#ffffff" fill-opacity="0.16"/>`,
-    `<text x="96" y="37" text-anchor="middle" fill="#ffffff" font-size="12" font-family="system-ui,-apple-system,sans-serif" font-weight="700">Nhìn Hình Đoán Từ</text>`,
+    `<rect x="24" y="20" width="144" height="26" rx="13" fill="#0D9488" fill-opacity="0.32" stroke="#14B8A6" stroke-opacity="0.5"/>`,
+    `<text x="96" y="37" text-anchor="middle" fill="#ffffff" font-size="12" font-family="${SVG_FONT_FAMILY}" font-weight="700">Nhìn Hình Đoán Từ</text>`,
     `<rect x="178" y="20" width="${catBadgeW}" height="26" rx="13" fill="${cat.accent}" fill-opacity="0.24" stroke="${cat.accent}" stroke-opacity="0.5"/>`,
-    `<text x="${catBadgeCenterX}" y="37" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="system-ui,-apple-system,sans-serif" font-weight="600">${escapeXml(safeCategory)}</text>`,
+    `<text x="${catBadgeCenterX}" y="37" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="${SVG_FONT_FAMILY}" font-weight="600">${escapeXml(safeCategory)}</text>`,
     // Mystery tiles + length badge
     tilesSvg.join(''),
-    `<rect x="${Math.min(lenBadgeX, 326)}" y="77" width="90" height="26" rx="13" fill="#ffffff" fill-opacity="0.14"/>`,
-    `<text x="${Math.min(lenBadgeX, 326) + 45}" y="94" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="system-ui,-apple-system,sans-serif" font-weight="700">${escapeXml(lenLabel)}</text>`,
+    `<rect x="${Math.min(lenBadgeX, 326)}" y="77" width="90" height="26" rx="13" fill="#F59E0B" fill-opacity="0.2" stroke="#F59E0B" stroke-opacity="0.45"/>`,
+    `<text x="${Math.min(lenBadgeX, 326) + 45}" y="94" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="${SVG_FONT_FAMILY}" font-weight="700">${escapeXml(lenLabel)}</text>`,
     // Radical clue line
-    `<text x="28" y="146" fill="${cat.accentSoft}" font-size="14" font-family="system-ui,-apple-system,sans-serif" font-weight="600">${escapeXml(radicalClueLine)}</text>`,
+    `<text x="28" y="146" fill="${cat.accentSoft}" font-size="14" font-family="${SVG_FONT_FAMILY}" font-weight="600">${escapeXml(radicalClueLine)}</text>`,
     // Meaning hint box
-    `<rect x="28" y="164" width="388" height="48" rx="12" fill="#000000" fill-opacity="0.30" stroke="#ffffff" stroke-opacity="0.16"/>`,
-    `<text x="42" y="193" fill="#f8fafc" font-size="15" font-family="system-ui,-apple-system,sans-serif" font-weight="600">${escapeXml(safeViClue)}</text>`,
+    `<rect x="28" y="164" width="388" height="48" rx="12" fill="#080D18" fill-opacity="0.45" stroke="#14B8A6" stroke-opacity="0.32"/>`,
+    `<text x="42" y="193" fill="#f8fafc" font-size="15" font-family="${SVG_FONT_FAMILY}" font-weight="600">${escapeXml(safeViClue)}</text>`,
     // Semantic vector scene (zero Hanzi)
     renderBlindCategorySceneSvg(cat.key, cat.accent, cat.accentSoft),
     `</svg>`,
@@ -1929,15 +2107,15 @@ export function buildVisualCard(wordObj, breakdown, existingBlindSvg = '') {
     `<circle cx="540" cy="40" r="110" fill="${cat.accent}" fill-opacity="0.08"/>`,
     `<circle cx="80" cy="220" r="90" fill="${cat.accentSoft}" fill-opacity="0.06"/>`,
     // Top badges
-    `<rect x="24" y="20" width="136" height="26" rx="13" fill="#ffffff" fill-opacity="0.14"/>`,
-    `<text x="92" y="37" text-anchor="middle" fill="#ffffff" font-size="12" font-family="system-ui, -apple-system, sans-serif" font-weight="700">Alibaba Hanzii</text>`,
+    `<rect x="24" y="20" width="136" height="26" rx="13" fill="#0D9488" fill-opacity="0.32" stroke="#F59E0B" stroke-opacity="0.65"/>`,
+    `<text x="92" y="37" text-anchor="middle" fill="#FCD34D" font-size="12" font-family="${SVG_FONT_FAMILY}" font-weight="700">HanCidian 汉典</text>`,
     `<rect x="170" y="20" width="${catBadgeW}" height="26" rx="13" fill="${cat.accent}" fill-opacity="0.24" stroke="${cat.accent}" stroke-opacity="0.5"/>`,
-    `<text x="${catBadgeCenterX}" y="37" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="system-ui, -apple-system, sans-serif" font-weight="600">${escapeXml(cat.category_vi)}</text>`,
+    `<text x="${catBadgeCenterX}" y="37" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="${SVG_FONT_FAMILY}" font-weight="600">${escapeXml(cat.category_vi)}</text>`,
     // Hero Hanzi + Pinyin + Hán Việt + Vietnamese gloss
-    `<text x="28" y="114" fill="#ffffff" font-size="${heroFontSize}" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-weight="700">${escapeXml(w)}</text>`,
-    `<text x="28" y="148" fill="${cat.accentSoft}" font-size="20" font-family="system-ui, -apple-system, sans-serif" font-weight="600">${escapeXml(py)}${hv ? `  ·  ${escapeXml(hv)}` : ''}</text>`,
-    `<rect x="28" y="166" width="388" height="48" rx="12" fill="#000000" fill-opacity="0.28" stroke="#ffffff" stroke-opacity="0.14"/>`,
-    `<text x="42" y="195" fill="#f8fafc" font-size="15" font-family="system-ui, -apple-system, sans-serif" font-weight="500">${escapeXml(shortVi)}</text>`,
+    `<text x="28" y="114" fill="#ffffff" font-size="${heroFontSize}" font-family="${SVG_FONT_FAMILY}" font-weight="700">${escapeXml(w)}</text>`,
+    `<text x="28" y="148" fill="${cat.accentSoft}" font-size="20" font-family="${SVG_FONT_FAMILY}" font-weight="600">${escapeXml(py)}${hv ? `  ·  ${escapeXml(hv)}` : ''}</text>`,
+    `<rect x="28" y="166" width="388" height="48" rx="12" fill="#080D18" fill-opacity="0.45" stroke="#14B8A6" stroke-opacity="0.3"/>`,
+    `<text x="42" y="195" fill="#f8fafc" font-size="15" font-family="${SVG_FONT_FAMILY}" font-weight="500">${escapeXml(shortVi)}</text>`,
     // Semantic vector scene on the right
     renderCategorySceneSvg(cat.key, cat.accent, cat.accentSoft),
     `</svg>`,
@@ -1970,35 +2148,35 @@ export function buildVisualCard(wordObj, breakdown, existingBlindSvg = '') {
 
     return [
       `<g>`,
-      `<rect x="${x}" y="${y}" width="${cardW}" height="${h}" rx="14" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>`,
+      `<rect x="${x}" y="${y}" width="${cardW}" height="${h}" rx="14" fill="#0F172A" stroke="#23324D" stroke-width="1.5"/>`,
       // Mini Tianzige box
-      `<rect x="${cx - 28}" y="${y + 12}" width="56" height="56" rx="10" fill="#0f172a" stroke="${cat.accent}" stroke-opacity="0.7" stroke-width="1.5"/>`,
-      `<line x1="${cx}" y1="${y + 12}" x2="${cx}" y2="${y + 68}" stroke="#334155" stroke-width="1" stroke-dasharray="3 3"/>`,
-      `<line x1="${cx - 28}" y1="${y + 40}" x2="${cx + 28}" y2="${y + 40}" stroke="#334155" stroke-width="1" stroke-dasharray="3 3"/>`,
-      `<text x="${cx}" y="${y + 52}" text-anchor="middle" fill="#ffffff" font-size="34" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-weight="700">${escapeXml(c.ch)}</text>`,
+      `<rect x="${cx - 28}" y="${y + 12}" width="56" height="56" rx="10" fill="#080D18" stroke="#14B8A6" stroke-opacity="0.75" stroke-width="1.5"/>`,
+      `<line x1="${cx}" y1="${y + 12}" x2="${cx}" y2="${y + 68}" stroke="#23324D" stroke-width="1" stroke-dasharray="3 3"/>`,
+      `<line x1="${cx - 28}" y1="${y + 40}" x2="${cx + 28}" y2="${y + 40}" stroke="#23324D" stroke-width="1" stroke-dasharray="3 3"/>`,
+      `<text x="${cx}" y="${y + 52}" text-anchor="middle" fill="#ffffff" font-size="34" font-family="${SVG_FONT_FAMILY}" font-weight="700">${escapeXml(c.ch)}</text>`,
       // Radical badge
-      `<text x="${cx}" y="${y + 92}" text-anchor="middle" fill="${cat.accentSoft}" font-size="13" font-family="system-ui, -apple-system, sans-serif" font-weight="700">${escapeXml(truncateText(radLabel, 18))}</text>`,
+      `<text x="${cx}" y="${y + 92}" text-anchor="middle" fill="#FCD34D" font-size="13" font-family="${SVG_FONT_FAMILY}" font-weight="700">${escapeXml(truncateText(radLabel, 18))}</text>`,
       // IDS decomposition
-      `<text x="${cx}" y="${y + 114}" text-anchor="middle" fill="#cbd5e1" font-size="12" font-family="'Noto Sans SC',system-ui,sans-serif">${escapeXml(truncateText(c.decomp || idsLabel, 18))}</text>`,
+      `<text x="${cx}" y="${y + 114}" text-anchor="middle" fill="#cbd5e1" font-size="12" font-family="${SVG_FONT_FAMILY}" font-weight="600">${escapeXml(truncateText(c.decomp || idsLabel, 18))}</text>`,
       // Hán Việt + gloss
-      `<text x="${cx}" y="${y + 140}" text-anchor="middle" fill="#94a3b8" font-size="11.5" font-family="system-ui, -apple-system, sans-serif">${escapeXml(glossLine)}</text>`,
+      `<text x="${cx}" y="${y + 140}" text-anchor="middle" fill="#94a3b8" font-size="11.5" font-family="${SVG_FONT_FAMILY}" font-weight="500">${escapeXml(glossLine)}</text>`,
       `</g>`,
     ].join('');
   }).join('');
 
   const decompSvg = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="100%" role="img" aria-label="${escapeXml(`Chiết tự bộ thủ cho ${w}`)}">`,
-    `<rect x="0" y="0" width="640" height="240" rx="18" fill="#0f172a"/>`,
-    `<text x="24" y="34" fill="#f8fafc" font-size="16" font-family="'Noto Sans SC',system-ui,sans-serif" font-weight="700">Chiết tự &amp; Bộ thủ: ${escapeXml(w)}${extraCount > 0 ? ` (+${extraCount} chữ)` : ''}</text>`,
-    `<rect x="492" y="14" width="124" height="26" rx="13" fill="${cat.accent}" fill-opacity="0.2" stroke="${cat.accent}" stroke-opacity="0.5"/>`,
-    `<text x="554" y="31" text-anchor="middle" fill="${cat.accentSoft}" font-size="11.5" font-family="system-ui, -apple-system, sans-serif" font-weight="700">Alibaba Hanzii</text>`,
-    charCardsSvg || `<text x="320" y="135" text-anchor="middle" fill="#cbd5e1" font-size="16" font-family="system-ui,sans-serif">${escapeXml(w)} (${escapeXml(py)})</text>`,
+    `<rect x="0" y="0" width="640" height="240" rx="18" fill="#080D18"/>`,
+    `<text x="24" y="34" fill="#f8fafc" font-size="16" font-family="${SVG_FONT_FAMILY}" font-weight="700">Chiết tự &amp; Bộ thủ: ${escapeXml(w)}${extraCount > 0 ? ` (+${extraCount} chữ)` : ''}</text>`,
+    `<rect x="492" y="14" width="124" height="26" rx="13" fill="#0D9488" fill-opacity="0.28" stroke="#F59E0B" stroke-opacity="0.6"/>`,
+    `<text x="554" y="31" text-anchor="middle" fill="#FCD34D" font-size="11.5" font-family="${SVG_FONT_FAMILY}" font-weight="700">HanCidian 汉典</text>`,
+    charCardsSvg || `<text x="320" y="135" text-anchor="middle" fill="#cbd5e1" font-size="16" font-family="${SVG_FONT_FAMILY}" font-weight="600">${escapeXml(w)} (${escapeXml(py)})</text>`,
     `</svg>`,
   ].join('');
 
   return {
     category_vi: cat.category_vi,
-    badge_text: 'Alibaba Hanzii',
+    badge_text: 'HanCidian 汉典',
     illustration_svg: illustrationSvg,
     decomp_svg: decompSvg,
     blind_clue_svg: existingBlindSvg || buildBlindVisualClueSvg(norm, effBreakdown),
@@ -2049,6 +2227,8 @@ export function buildWordPracticePack(wordObj, options = {}) {
 
 export {
   buildWordPracticePackV3,
+  generateWordPracticePackV3,
+  assertZeroSpoilerQuiz,
   generateRandomExerciseVariant,
   buildRelatedWordsPack,
   buildRandomCatalogDrill,

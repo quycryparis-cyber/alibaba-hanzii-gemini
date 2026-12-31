@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Hanzii Alibaba -> Gemini Sync (1-Cham)",
-  "version": "3.0.0",
-  "description": "Dong bo 1 cham so tay tu vung 'alibaba' tu hanzii.net len kho du lieu chung Alibaba Hanzii x Gemini (0 luu mat khau).",
+  "name": "HanCidian Sync — Đồng bộ Sổ tay alibaba",
+  "version": "4.0.0",
+  "description": "Đồng bộ 1 chạm sổ tay từ vựng 'alibaba' từ hanzii.net lên HanCidian 汉典 & Gemini Doc (0 lưu mật khẩu).",
   "permissions": [
     "activeTab",
     "storage",
@@ -10,12 +10,13 @@
   ],
   "host_permissions": [
     "https://hanzii.net/*",
+    "https://quycryparis-cyber.github.io/*",
     "https://script.google.com/*",
     "https://script.googleusercontent.com/*"
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Đồng bộ sổ tay alibaba từ Hanzii"
+    "default_title": "HanCidian Sync — Đồng bộ sổ tay alibaba từ Hanzii"
   },
   "content_scripts": [
     {

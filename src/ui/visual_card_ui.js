@@ -1,6 +1,6 @@
 /**
  * Tier 1 (0-Token) — 3-Mode Visual Card & Blind Quiz Image UI Component
- * Pure ES Module · 0 external dependencies · NEVER imports `src/app.js`.
+ * Pure ES Module · 0 external dependencies · decoupled via hostAdapter (no app bootstrap dependency).
  *
  * Modes:
  *   1. `📷 Ảnh thật (Web)` — Renders 0ms SVG placeholder immediately, then upgrades
@@ -57,8 +57,11 @@ function buildFallbackSvg(label = 'Minh họa') {
     .replace(/>/g, '&gt;');
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="100%" role="img" aria-label="${safeLabel}">` +
-    `<rect x="0" y="0" width="640" height="240" rx="18" fill="#1e293b"/>` +
-    `<text x="320" y="128" text-anchor="middle" fill="#cbd5e1" font-size="22" font-family="system-ui,sans-serif" font-weight="600">${safeLabel}</text>` +
+    `<rect x="0" y="0" width="640" height="240" rx="18" fill="#0F172A"/>` +
+    `<rect x="8" y="8" width="624" height="224" rx="14" fill="none" stroke="#0D9488" stroke-opacity="0.45" stroke-width="1.5"/>` +
+    `<rect x="20" y="18" width="132" height="26" rx="13" fill="#0D9488" fill-opacity="0.2" stroke="#F59E0B" stroke-opacity="0.65" stroke-width="1"/>` +
+    `<text x="86" y="35" text-anchor="middle" fill="#F59E0B" font-size="12" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="700">HanCidian 汉典</text>` +
+    `<text x="320" y="132" text-anchor="middle" fill="#F1F5F9" font-size="22" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="700">${safeLabel}</text>` +
     `</svg>`
   );
 }
@@ -66,10 +69,13 @@ function buildFallbackSvg(label = 'Minh họa') {
 function buildBlindPlaceholderSvg() {
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 220" width="100%" role="img" aria-label="Hình ảnh câu hỏi đoán từ">` +
-    `<rect x="0" y="0" width="640" height="220" rx="16" fill="#0f172a"/>` +
-    `<circle cx="320" cy="100" r="46" fill="#38bdf8" fill-opacity="0.18" stroke="#38bdf8" stroke-width="2"/>` +
-    `<text x="320" y="116" text-anchor="middle" fill="#e0f2fe" font-size="44" font-family="system-ui,sans-serif" font-weight="700">？</text>` +
-    `<text x="320" y="176" text-anchor="middle" fill="#94a3b8" font-size="14" font-family="system-ui,sans-serif">Quan sát gợi ý và chọn từ đúng</text>` +
+    `<rect x="0" y="0" width="640" height="220" rx="16" fill="#0F172A"/>` +
+    `<rect x="8" y="8" width="624" height="204" rx="12" fill="none" stroke="#0D9488" stroke-opacity="0.45" stroke-width="1.5"/>` +
+    `<rect x="20" y="16" width="132" height="24" rx="12" fill="#0D9488" fill-opacity="0.2" stroke="#F59E0B" stroke-opacity="0.65" stroke-width="1"/>` +
+    `<text x="86" y="32" text-anchor="middle" fill="#F59E0B" font-size="12" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="700">HanCidian 汉典</text>` +
+    `<circle cx="320" cy="100" r="46" fill="#0D9488" fill-opacity="0.2" stroke="#0D9488" stroke-width="2"/>` +
+    `<text x="320" y="116" text-anchor="middle" fill="#F59E0B" font-size="44" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="700">？</text>` +
+    `<text x="320" y="176" text-anchor="middle" fill="#CBD5E1" font-size="14" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="400">Quan sát gợi ý và chọn từ đúng</text>` +
     `</svg>`
   );
 }
@@ -147,6 +153,8 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     const catBadge = createEl(doc, 'span', 'sec-count', String(vc.category_vi));
     toggleHead.appendChild(catBadge);
   }
+  const brandBadge = createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', 'HanCidian 汉典');
+  toggleHead.appendChild(brandBadge);
 
   const controlsWrap = createEl(doc, 'div', 'visual-toggle-pills v3-visual-pills');
   controlsWrap.setAttribute('role', 'group');

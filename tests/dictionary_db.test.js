@@ -43,7 +43,7 @@ test('meta.json exists and satisfies >= 40,000 real Chinese-Vietnamese entries',
   assert.ok(fs.existsSync(metaPath), 'data/dict/meta.json must exist');
   const meta = readJson(metaPath);
 
-  assert.equal(meta.version, '3.0.0');
+  assert.equal(meta.version, '4.0.0');
   assert.equal(meta.shard_count, 32);
   assert.ok(meta.total_entries >= 40000, `Expected >= 40000 entries, got ${meta.total_entries}`);
   assert.ok(meta.vi_coverage_entries >= 40000, `Expected >= 40000 VI entries, got ${meta.vi_coverage_entries}`);
@@ -202,6 +202,9 @@ test('data/dict total size is < 45 MB (and < 100 MB) and every single file is <=
   assert.equal(meta.search_index_ext_entries, 24000);
   assert.equal(meta.search_index_total_entries, 72000);
   assert.ok(meta.s2t_map_bytes > 0 && meta.s2t_map_bytes <= 130_000);
+  assert.equal(meta.hsk3_total_entries, 10969);
+  assert.ok(meta.hsk3_levels_bytes > 0 && meta.hsk3_levels_bytes <= 450_000);
+  assert.equal(meta.study_topics_count, 1600);
 });
 
 test('search_index_ext.json has exact 24,000 4-col tuples and disjoint 72,000 union with search_index.json', () => {
@@ -347,4 +350,182 @@ test('s2t_map.json has 4 complete S2T/T2S tables (<= 130 KB) and preserves brand
   for (const [src, exp] of t2sExpected) {
     assert.equal(fmmConvert(src, s2t.t2s_chars, s2t.t2s_phrases), exp, `T2S failed for ${src}`);
   }
+});
+
+test('hsk3_levels.json has all 10,969 official HSK 3.0 entries (<= 450 KB) synced with search_index & curated_rich', () => {
+  const hsk3Path = path.join(DICT_DIR, 'hsk3_levels.json');
+  assert.ok(fs.existsSync(hsk3Path), 'data/dict/hsk3_levels.json must exist');
+  const stat = fs.statSync(hsk3Path);
+  assert.ok(stat.size > 50_000 && stat.size <= 450_000, `hsk3_levels.json must be <= 450 KB, got ${stat.size} B`);
+
+  const hsk3 = readJson(hsk3Path);
+  assert.equal(hsk3.version, '4.0.0');
+  assert.equal(hsk3.total, 10969);
+
+  const expectedCounts = { '1': 506, '2': 750, '3': 953, '4': 972, '5': 1059, '6': 1123, '7-9': 5606 };
+  assert.deepEqual(hsk3.counts, expectedCounts);
+
+  const sidx = readJson(path.join(DICT_DIR, 'search_index.json'));
+  assert.equal(sidx.length, 48000);
+  const sidxStat = fs.statSync(path.join(DICT_DIR, 'search_index.json'));
+  assert.ok(sidxStat.size <= 5_000_000, `search_index.json must stay <= 5 MB, got ${sidxStat.size} B`);
+  const sidxMap = new Map(sidx.map((r) => [r[0], r]));
+
+  const seenWords = new Set();
+  const levelToLabel = {
+    '1': 'HSK 1',
+    '2': 'HSK 2',
+    '3': 'HSK 3',
+    '4': 'HSK 4',
+    '5': 'HSK 5',
+    '6': 'HSK 6',
+    '7-9': 'HSK 7-9',
+  };
+
+  for (const [lv, expCount] of Object.entries(expectedCounts)) {
+    const rows = hsk3.levels[lv];
+    assert.ok(Array.isArray(rows), `Missing hsk3.levels["${lv}"]`);
+    assert.equal(rows.length, expCount, `Level ${lv} expected ${expCount}, got ${rows.length}`);
+
+    let prevRank = -1;
+    for (const row of rows) {
+      assert.ok(Array.isArray(row) && row.length >= 2, `Invalid row in level ${lv}`);
+      const [w, rank, pos] = row;
+      assert.equal(typeof w, 'string');
+      assert.ok(w.length > 0);
+      assert.equal(typeof rank, 'number');
+      assert.ok(rank >= prevRank, `Level ${lv} not sorted ascending by rank at ${w}: ${rank} < ${prevRank}`);
+      prevRank = rank;
+      if (row.length >= 3) {
+        assert.ok(typeof pos === 'string' && pos.length > 0, `Level ${lv} word ${w} has empty pos`);
+      }
+      assert.equal(seenWords.has(w), false, `Duplicate HSK 3.0 word ${w}`);
+      seenWords.add(w);
+
+      // Must exist in search_index.json with exact synced HSK 3.0 label
+      const idxRow = sidxMap.get(w);
+      assert.ok(idxRow, `HSK 3.0 word ${w} missing from search_index.json`);
+      assert.equal(idxRow[5], levelToLabel[lv], `search_index label mismatch for ${w}`);
+    }
+  }
+  assert.equal(seenWords.size, 10969);
+
+  // Verify curated_rich.json keeps 30 entries and synced official HSK 3.0 tags
+  const curated = readJson(path.join(DICT_DIR, 'curated_rich.json'));
+  assert.equal(Object.keys(curated).length, 30);
+  const expectedCuratedHsk = {
+    '时间': 'HSK 1',
+    '重要': 'HSK 1',
+    '方便': 'HSK 2',
+    '影响': 'HSK 2',
+    '习惯': 'HSK 2',
+    '经验': 'HSK 3',
+    '发展': 'HSK 3',
+    '经济': 'HSK 3',
+    '肚子': 'HSK 4',
+    '采购': 'HSK 5',
+    '物流': 'HSK 7-9',
+    '样品': 'HSK 7-9',
+    '阿里巴巴': 'Thương mại',
+    '供应商': '',
+  };
+  for (const [w, expLabel] of Object.entries(expectedCuratedHsk)) {
+    assert.equal(curated[w].hsk, expLabel, `curated_rich["${w}"].hsk expected "${expLabel}", got "${curated[w].hsk}"`);
+  }
+});
+
+test('data/study/topics_1600.json has exact 1,600 unique topics (400/band), <= 1.2 MB, Jaccard <= 0.45 & >= 98% HSK 3.0 coverage', () => {
+  const topicsPath = path.join(ROOT, 'data', 'study', 'topics_1600.json');
+  assert.ok(fs.existsSync(topicsPath), 'data/study/topics_1600.json must exist');
+  const stat = fs.statSync(topicsPath);
+  assert.ok(stat.size > 100_000 && stat.size <= 1_200_000, `topics_1600.json must be <= 1.2 MB, got ${stat.size} B`);
+
+  const data = readJson(topicsPath);
+  assert.equal(data.version, '4.0.0');
+  assert.equal(data.total, 1600);
+  assert.deepEqual(data.bands, { 'hsk1-2': 400, 'hsk3-4': 400, 'hsk5-6': 400, 'hsk7-9': 400 });
+  assert.ok(Array.isArray(data.categories) && data.categories.length === 68, `Expected 68 categories, got ${data.categories?.length}`);
+  assert.ok(Array.isArray(data.topics) && data.topics.length === 1600);
+
+  const hsk3 = readJson(path.join(DICT_DIR, 'hsk3_levels.json'));
+  const bandPools = {
+    'hsk1-2': new Set([...hsk3.levels['1'].map((r) => r[0]), ...hsk3.levels['2'].map((r) => r[0])]),
+    'hsk3-4': new Set([...hsk3.levels['3'].map((r) => r[0]), ...hsk3.levels['4'].map((r) => r[0])]),
+    'hsk5-6': new Set([...hsk3.levels['5'].map((r) => r[0]), ...hsk3.levels['6'].map((r) => r[0])]),
+    'hsk7-9': new Set(hsk3.levels['7-9'].map((r) => r[0])),
+  };
+
+  const normVi = (s) =>
+    String(s || '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+  const viTokens = (s) => new Set(normVi(s).match(/[a-z0-9]+/g) || []);
+  const jaccard = (a, b) => {
+    let inter = 0;
+    for (const x of a) if (b.has(x)) inter += 1;
+    const union = a.size + b.size - inter;
+    return union === 0 ? 0 : inter / union;
+  };
+  const mechRe = /(?:chủ đề|tình huống|phần|bài|mục|đề|topic|unit|lesson)\s*\d+|#\d+|\b\d+$/i;
+
+  const bandCounts = { 'hsk1-2': 0, 'hsk3-4': 0, 'hsk5-6': 0, 'hsk7-9': 0 };
+  const seenTv = new Set();
+  const seenTc = new Set();
+  const coveredWords = new Set();
+  const byCat = new Map();
+
+  for (const t of data.topics) {
+    assert.ok(t.id && t.b && t.c && t.tv && t.tc && t.d && t.g && t.q, `Topic ${t.id} missing required fields`);
+    assert.ok(Object.prototype.hasOwnProperty.call(bandCounts, t.b), `Unknown band ${t.b}`);
+    bandCounts[t.b] += 1;
+
+    const tvKey = normVi(t.tv).trim();
+    assert.equal(seenTv.has(tvKey), false, `Duplicate title_vi: ${t.tv}`);
+    seenTv.add(tvKey);
+    assert.equal(seenTc.has(t.tc.trim()), false, `Duplicate title_cn: ${t.tc}`);
+    seenTc.add(t.tc.trim());
+
+    assert.equal(mechRe.test(t.tv), false, `Mechanical numeric title_vi: ${t.tv}`);
+    assert.equal(mechRe.test(t.tc), false, `Mechanical numeric title_cn: ${t.tc}`);
+
+    assert.ok(Array.isArray(t.w) && t.w.length >= 6, `Topic ${t.id} has < 6 words (${t.w?.length})`);
+    assert.equal(new Set(t.w).size, t.w.length, `Topic ${t.id} has duplicate words`);
+    const pool = bandPools[t.b];
+    for (const w of t.w) {
+      assert.ok(pool.has(w), `Topic ${t.id} word "${w}" not in band ${t.b}`);
+      coveredWords.add(w);
+    }
+
+    if (!byCat.has(t.c)) byCat.set(t.c, []);
+    byCat.get(t.c).push(t);
+  }
+
+  assert.deepEqual(bandCounts, { 'hsk1-2': 400, 'hsk3-4': 400, 'hsk5-6': 400, 'hsk7-9': 400 });
+
+  // Verify intra-category title Jaccard <= 0.45 and word-set Jaccard <= 0.45
+  for (const [cat, items] of byCat.entries()) {
+    const tSets = items.map((it) => viTokens(it.tv));
+    const wSets = items.map((it) => new Set(it.w));
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const tj = jaccard(tSets[i], tSets[j]);
+        assert.ok(
+          tj <= 0.45,
+          `Title Jaccard ${tj.toFixed(3)} > 0.45 in "${cat}": "${items[i].tv}" vs "${items[j].tv}"`
+        );
+        const wj = jaccard(wSets[i], wSets[j]);
+        assert.ok(
+          wj <= 0.45,
+          `Word-set Jaccard ${wj.toFixed(3)} > 0.45 in "${cat}": ${items[i].id} vs ${items[j].id}`
+        );
+      }
+    }
+  }
+
+  const coveragePct = (coveredWords.size / 10969) * 100;
+  assert.ok(coveragePct >= 98, `Expected >= 98% HSK 3.0 coverage, got ${coveragePct.toFixed(2)}%`);
 });

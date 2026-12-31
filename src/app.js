@@ -78,9 +78,14 @@ import {
   gradeWordOrderAttempt,
 } from './services/word_studio_engine.js';
 import {
+  appendStructuredText,
   applyDisplayPrefsToDocument,
+  bindClickToPeek,
   formatHanziHtml,
   getDisplayPrefs,
+  setHideExercisePinyin,
+  subscribeDisplayPrefs,
+  toggleHideExercisePinyin,
 } from './services/display_prefs.js';
 import {
   buildWordPracticePackV3,
@@ -97,6 +102,12 @@ import {
   renderWordPracticeV3Pane,
 } from './ui/word_practice_v3_ui.js';
 import {
+  renderHskExamStudio,
+} from './ui/hsk_exam_studio_ui.js';
+import {
+  renderStudyTopics1600,
+} from './ui/study_topics_1600_ui.js';
+import {
   attachVanPhongAuditBadge,
   renderVanPhongWidget,
 } from './ui/vanphong_badge_ui.js';
@@ -106,6 +117,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const PAGE_SIZE = 24;
+let homeworkSeed = 0;
 
 const state = {
   settings: loadSettings(),
@@ -149,6 +161,8 @@ const state = {
   lastTransText: '',
 
   // Homework Studio state
+  activeHwSubpane: 'hsk600',
+  activeStudySubpane: 'topics1600',
   activeHwTopicId: 'unique_china',
   homeworkPack: null,
   hwMcScore: { correct: 0, total: 0, answered: new Set() },
@@ -163,15 +177,77 @@ const state = {
   pendingCsvEntries: [],
   pendingCsvSource: 'hanzii_csv_upload',
 
-  // v3.0.0 UI Controllers & Adapter
+  // v4.0.0 UI Controllers & Adapter
   uiHostAdapter: null,
   displayToolbarCtrl: null,
   visualCardCtrl: null,
   wordPracticeV3Ctrl: null,
   randomCatalogCtrl: null,
+  hskExamStudioCtrl: null,
+  studyTopics1600Ctrl: null,
+  unsubExercisePinyinPrefs: null,
 };
 
 const HANZI_ANY_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+const STRUCTURED_PY_SPLIT_RE = /(\{\{py:[^}]+\}\})/g;
+const STRUCTURED_PY_SINGLE_RE = /^\{\{py:[^}]+\}\}$/;
+
+function appendAppStructuredText(
+  containerEl,
+  rawText,
+  { protectPinyin = false, enableScriptSwitch = false } = {}
+) {
+  if (!containerEl) return containerEl;
+  const text = String(rawText ?? '');
+  if (!text) return containerEl;
+
+  if (!enableScriptSwitch) {
+    appendStructuredText(document, containerEl, text, { protectPinyin });
+    return containerEl;
+  }
+
+  if (!text.includes('{{py:')) {
+    if (HANZI_ANY_RE.test(text)) {
+      const sp = document.createElement('span');
+      setCnElement(sp, text);
+      containerEl.appendChild(sp);
+    } else {
+      appendStructuredText(document, containerEl, text, { protectPinyin });
+    }
+    return containerEl;
+  }
+
+  const parts = text.split(STRUCTURED_PY_SPLIT_RE);
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (!part) continue;
+    if (STRUCTURED_PY_SINGLE_RE.test(part)) {
+      appendStructuredText(document, containerEl, part, { protectPinyin });
+    } else if (HANZI_ANY_RE.test(part)) {
+      const sp = document.createElement('span');
+      setCnElement(sp, part);
+      containerEl.appendChild(sp);
+    } else {
+      appendStructuredText(document, containerEl, part, { protectPinyin });
+    }
+  }
+  return containerEl;
+}
+
+function syncExercisePinyinScopes(prefs) {
+  const active = prefs || getDisplayPrefs();
+  const hideEx = Boolean(active.hideExercisePinyin);
+  ['hwWorkspace', 'detailInlinePracticeBanner', 'exerciseWorkspace'].forEach((id) => {
+    const el = $(id);
+    if (el) el.classList.toggle('exercise-hide-pinyin', hideEx);
+  });
+  const btn = $('btnHwTogglePinyin');
+  if (btn) {
+    btn.classList.toggle('active', hideEx);
+    btn.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
+    btn.textContent = hideEx ? '👁 Hiện Pinyin bài tập' : '👁 Ẩn Pinyin bài tập';
+  }
+}
 
 function renderCnHtml(
   simpText,
@@ -249,6 +325,12 @@ function createUiHostAdapter() {
     },
     showToast(msg) {
       showToast(msg);
+    },
+    getDisplayPrefs() {
+      return getDisplayPrefs();
+    },
+    setHideExercisePinyin(val) {
+      return setHideExercisePinyin(val);
     },
     openPronounceModal(wordObj) {
       openPronounceModal(wordObj);
@@ -355,7 +437,7 @@ function applyProfileAndTheme() {
   const theme = p.theme === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.theme = theme;
   const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) metaTheme.content = theme === 'light' ? '#FFFFFF' : '#0F1115';
+  if (metaTheme) metaTheme.content = theme === 'light' ? '#FFFFFF' : '#0D9488';
 
   if ($('topAvatar')) $('topAvatar').textContent = p.avatar || '🥑';
   if ($('homeAvatar')) $('homeAvatar').textContent = p.avatar || '🥑';
@@ -450,8 +532,11 @@ function updateDictStatusPill() {
   const label = total >= 1000
     ? `${formatNumberVi(total)} từ Trung–Việt`
     : 'Từ điển Trung–Việt & Sổ alibaba';
+  const compactCount = total >= 1000
+    ? `${formatNumberVi(total)} từ`
+    : '72.000 từ';
   if ($('dictStatusPill')) $('dictStatusPill').textContent = label;
-  if ($('topDictCount')) $('topDictCount').textContent = label;
+  if ($('topDictCount')) $('topDictCount').textContent = compactCount;
 }
 
 function refreshHeaderAndStats() {
@@ -509,7 +594,7 @@ function renderHomeWordShowcase() {
     const top = document.createElement('div');
     top.innerHTML = `
       <div class="swc-top">
-        <div class="swc-hanzi" title="Tra từ điển Hanzii">${renderCnHtml(item.w, { tradText: item.tr || '' })}</div>
+        <div class="swc-hanzi" title="Tra từ điển HanCidian">${renderCnHtml(item.w, { tradText: item.tr || '' })}</div>
         ${item.hsk ? `<span class="ac-hsk">${escapeHtml(item.hsk)}</span>` : ''}
       </div>
       <div class="swc-py">${item.py ? `<span class="vp-pinyin">${escapeHtml(item.py)}</span>` : ''}${item.hv ? ` · ${escapeHtml(item.hv)}` : ''}</div>
@@ -575,7 +660,7 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
     const header = document.createElement('div');
     header.className = 'wo-prompt-row';
     header.innerHTML = `
-      <div class="wo-meaning vp-no-hide">Bài ${idx + 1}: ${escapeHtml(puzzle.meaning_vi || 'Sắp xếp thành câu tiếng Trung hoàn chỉnh')}</div>
+      <div class="wo-meaning">Bài ${idx + 1}: ${escapeHtml(puzzle.meaning_vi || 'Sắp xếp thành câu tiếng Trung hoàn chỉnh')}</div>
       ${puzzle.target_hanzi ? `<span class="pill pill-coral">Từ khóa: ${renderCnHtml(puzzle.target_hanzi)}</span>` : ''}
     `;
 
@@ -586,7 +671,7 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
     bank.className = 'wo-bank';
 
     const feedback = document.createElement('div');
-    feedback.className = 'wo-feedback vp-no-hide hidden';
+    feedback.className = 'wo-feedback hidden';
 
     const renderChips = () => {
       tray.innerHTML = '';
@@ -700,6 +785,37 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
     card.appendChild(feedback);
     containerEl.appendChild(card);
   });
+}
+
+function switchHomeworkSubpane(paneKey = 'hsk600') {
+  const valid = paneKey === 'dynamic' || paneKey === 'catalog720k' ? paneKey : 'hsk600';
+  state.activeHwSubpane = valid;
+  document.querySelectorAll('#hwStudioSubnav .hc-subnav-btn').forEach((btn) => {
+    const isAct = btn.dataset.hwPane === valid;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+  });
+  $('hwPaneHsk600')?.classList.toggle('hidden', valid !== 'hsk600');
+  $('hwPaneDynamic')?.classList.toggle('hidden', valid !== 'dynamic');
+  $('hwPaneCatalog720k')?.classList.toggle('hidden', valid !== 'catalog720k');
+  if (valid === 'dynamic' && !state.homeworkPack) {
+    loadPrebuiltHomeworkInstant(state.activeHwTopicId || 'unique_china');
+  }
+}
+
+function switchStudySubpane(paneKey = 'topics1600') {
+  const valid = paneKey === 'skills4' ? 'skills4' : 'topics1600';
+  state.activeStudySubpane = valid;
+  document.querySelectorAll('#studyStudioSubnav .hc-subnav-btn').forEach((btn) => {
+    const isAct = btn.dataset.studyPane === valid;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+  });
+  $('studyPaneTopics1600')?.classList.toggle('hidden', valid !== 'topics1600');
+  $('studyPaneSkills4')?.classList.toggle('hidden', valid !== 'skills4');
+  if (valid === 'skills4' && $('skill-writing')?.classList.contains('active')) {
+    mountCurrentWritingChar();
+  }
 }
 
 function switchTab(tabName) {
@@ -1013,8 +1129,11 @@ function renderWordDetail(w) {
     lvlLine.classList.add('hidden');
   }
 
-  // 4. Collapsible POS Definition Blocks (guaranteed bilingual examples via pack.examples)
+  // 4. Collapsible POS Definition Blocks (guaranteed >= 4 open examples via pack.examples)
   renderPosDefinitions(w, pack);
+
+  // 4B. Inline Cách dùng & Ngữ pháp cốt lõi Card on Tab 1 Từ vựng
+  renderDetailInlineGrammar(w, pack);
 
   // 5. Lượng từ (Measure Words interactive selector)
   renderMeasureWordsSection(w);
@@ -1083,17 +1202,53 @@ function renderPosDefinitions(w, pack = null) {
         ? [{ pos: 'Nghĩa tiếng Việt', items: [{ vi: w.vi, cn_gloss: '', examples: [] }] }]
         : [{ pos: 'Nghĩa cốt lõi', items: [{ vi: pack?.vi || 'Bấm nút ✨ AI ở trên để Gemini phân tích chuyên sâu thêm cho từ này.', cn_gloss: '', examples: [] }] }]);
 
-  // Guarantee EVERY word shows real bilingual examples on the first item if missing
-  const hasAnyExample = basePosDefs.some((g) =>
-    (g.items || []).some((it) => Array.isArray(it.examples) && it.examples.length > 0)
-  );
-  if ((!hasAnyExample || (basePosDefs[0]?.items?.[0]?.examples?.length || 0) === 0) && pack?.examples?.length > 0) {
-    if (!basePosDefs[0].items || basePosDefs[0].items.length === 0) {
-      basePosDefs[0].items = [{ vi: pack.vi || w.vi || w.w, cn_gloss: '', examples: pack.examples.slice() }];
-    } else {
-      basePosDefs[0].items[0].examples = pack.examples.slice();
-    }
+  if (!basePosDefs[0].items || basePosDefs[0].items.length === 0) {
+    basePosDefs[0].items = [{ vi: pack?.vi || w.vi || w.w, cn_gloss: '', examples: [] }];
   }
+
+  // Merge original examples + pack.examples (deduplicated) so EVERY word opens with 4..10 bilingual examples
+  const normalizeExKey = (ex) => toSimplified(String(ex?.cn || '')).replace(/\s+/g, '');
+  const primaryItem = basePosDefs[0].items[0];
+  const mergedPrimaryExamples = [];
+  const seenPrimary = new Set();
+  const pushUniqueEx = (ex) => {
+    if (!ex || !ex.cn) return;
+    const key = normalizeExKey(ex);
+    if (!key || seenPrimary.has(key)) return;
+    seenPrimary.add(key);
+    mergedPrimaryExamples.push(ex);
+  };
+
+  (primaryItem.examples || []).forEach(pushUniqueEx);
+
+  // Avoid duplicating sentences that already belong to other sense items unless needed to reach >= 4
+  const otherItemKeys = new Set();
+  basePosDefs.forEach((g, gi) => {
+    (g.items || []).forEach((it, ii) => {
+      if (gi === 0 && ii === 0) return;
+      (it.examples || []).forEach((ex) => {
+        const k = normalizeExKey(ex);
+        if (k) otherItemKeys.add(k);
+      });
+    });
+  });
+
+  const packExamples = Array.isArray(pack?.examples) ? pack.examples : [];
+  packExamples.forEach((ex) => {
+    if (mergedPrimaryExamples.length >= 10) return;
+    const k = normalizeExKey(ex);
+    if (!k || seenPrimary.has(k) || otherItemKeys.has(k)) return;
+    pushUniqueEx(ex);
+  });
+
+  if (mergedPrimaryExamples.length < 4) {
+    packExamples.forEach((ex) => {
+      if (mergedPrimaryExamples.length >= 10) return;
+      pushUniqueEx(ex);
+    });
+  }
+
+  primaryItem.examples = mergedPrimaryExamples.slice(0, 10);
 
   basePosDefs.forEach((group) => {
     const items = Array.isArray(group.items) ? group.items : [];
@@ -1135,11 +1290,11 @@ function renderPosDefinitions(w, pack = null) {
       const exList = Array.isArray(item.examples) ? item.examples : [];
       if (exList.length > 0) {
         const exWrap = document.createElement('div');
-        exWrap.className = 'ex-list';
+        exWrap.className = 'ex-list hc-inline-examples-wrap';
 
         const makeExRow = (ex) => {
           const row = document.createElement('div');
-          row.className = 'ex-row';
+          row.className = 'ex-row hc-inline-ex-row';
           const cnLine = document.createElement('div');
           cnLine.className = 'ex-cn-line';
           const spk = document.createElement('button');
@@ -1169,24 +1324,26 @@ function renderPosDefinitions(w, pack = null) {
           return row;
         };
 
-        exWrap.appendChild(makeExRow(exList[0]));
+        const initialOpenCount = Math.min(4, exList.length);
+        exList.slice(0, initialOpenCount).forEach((ex) => exWrap.appendChild(makeExRow(ex)));
 
-        if (exList.length > 1) {
+        if (exList.length > initialOpenCount) {
+          const extraCount = exList.length - initialOpenCount;
           const extraWrap = document.createElement('div');
           extraWrap.className = 'ex-extra hidden';
           extraWrap.style.display = 'flex';
           extraWrap.style.flexDirection = 'column';
-          extraWrap.style.gap = '10px';
-          exList.slice(1).forEach((ex) => extraWrap.appendChild(makeExRow(ex)));
+          extraWrap.style.gap = '8px';
+          exList.slice(initialOpenCount).forEach((ex) => extraWrap.appendChild(makeExRow(ex)));
           exWrap.appendChild(extraWrap);
 
           const moreBtn = document.createElement('button');
           moreBtn.type = 'button';
           moreBtn.className = 'more-ex-btn';
-          moreBtn.textContent = `Xem thêm (${exList.length - 1}) ⌄`;
+          moreBtn.textContent = `Xem thêm ${extraCount} ví dụ ⌄`;
           moreBtn.addEventListener('click', () => {
             const hidden = extraWrap.classList.toggle('hidden');
-            moreBtn.textContent = hidden ? `Xem thêm (${exList.length - 1}) ⌄` : 'Thu gọn ⌃';
+            moreBtn.textContent = hidden ? `Xem thêm ${extraCount} ví dụ ⌄` : 'Thu gọn ⌃';
           });
           exWrap.appendChild(moreBtn);
         }
@@ -1201,6 +1358,187 @@ function renderPosDefinitions(w, pack = null) {
     block.appendChild(body);
     wrap.appendChild(block);
   });
+}
+
+function renderDetailInlineGrammar(w, pack = null) {
+  const sec = $('detailInlineGrammar');
+  if (!sec) return;
+
+  const effectivePack = pack || buildWordPracticePackV3(w, { seed: 0, scriptMode: getDisplayPrefs().scriptMode });
+  const guide = effectivePack?.grammar_guide || {};
+  const posList = Array.isArray(guide.pos_list) && guide.pos_list.length > 0
+    ? guide.pos_list
+    : [(w.pos_defs?.[0]?.pos || 'Từ vựng')];
+  const hskLabel = w.hsk || effectivePack?.hsk || '';
+  const patterns = (Array.isArray(guide.patterns) ? guide.patterns : []).slice(0, 2);
+  const usageNotes = Array.isArray(effectivePack?.usage_notes) && effectivePack.usage_notes.length > 0
+    ? effectivePack.usage_notes
+    : (Array.isArray(guide.usage_notes) ? guide.usage_notes : []);
+  const commonMistakes = Array.isArray(effectivePack?.common_mistakes_vi) && effectivePack.common_mistakes_vi.length > 0
+    ? effectivePack.common_mistakes_vi
+    : (Array.isArray(guide.common_mistakes_vi) ? guide.common_mistakes_vi : []);
+
+  const mws = Array.isArray(w.mw) ? w.mw.slice(0, 3) : [];
+  const cmps = Array.isArray(w.cmp) ? w.cmp.slice(0, 4) : [];
+
+  sec.classList.remove('hidden');
+  sec.innerHTML = '';
+
+  // 1. Header with HSK 3.0 badge, POS badges, and quick jump to Ngữ pháp sub-tab
+  const head = document.createElement('div');
+  head.className = 'hc-inline-grammar-head';
+
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 'hc-inline-grammar-title';
+  titleWrap.innerHTML = `
+    <span>📐 Cách dùng &amp; Ngữ pháp cốt lõi</span>
+    ${hskLabel ? `<span class="hc-ex-badge hc-ex-badge-gold">${escapeHtml(hskLabel)}</span>` : ''}
+    ${posList.slice(0, 3).map((p) => `<span class="hc-ex-badge">${escapeHtml(p)}</span>`).join('')}
+  `;
+
+  const jumpBtn = document.createElement('button');
+  jumpBtn.type = 'button';
+  jumpBtn.className = 'btn btn-surface-sm';
+  jumpBtn.textContent = 'Mở tab Ngữ pháp →';
+  jumpBtn.addEventListener('click', () => switchDetailSubtab('grammar'));
+
+  head.appendChild(titleWrap);
+  head.appendChild(jumpBtn);
+  sec.appendChild(head);
+
+  // 2. Measure words & common collocations inline strip
+  if (mws.length > 0 || cmps.length > 0) {
+    const metaStrip = document.createElement('div');
+    metaStrip.className = 'hc-seed-meta-bar';
+    metaStrip.style.marginTop = '0';
+    metaStrip.style.marginBottom = '10px';
+
+    if (mws.length > 0) {
+      const mwHtml = mws.map((m) => {
+        const mwChar = m.mw || m.char || m.w || '';
+        const mwPy = m.py ? ` <span class="vp-pinyin">(${escapeHtml(m.py)})</span>` : '';
+        return `${renderCnHtml(mwChar)}${mwPy}`;
+      }).join(' · ');
+      const mwSpan = document.createElement('span');
+      mwSpan.className = 'hc-ex-badge';
+      mwSpan.innerHTML = `Lượng từ: ${mwHtml}`;
+      metaStrip.appendChild(mwSpan);
+    }
+
+    if (cmps.length > 0) {
+      const cmpHtml = cmps.map((c) => renderCnHtml(c.w, { tradText: c.tr || '' })).join(' · ');
+      const cmpSpan = document.createElement('span');
+      cmpSpan.className = 'hc-ex-badge';
+      cmpSpan.innerHTML = `Cụm đi kèm: ${cmpHtml}`;
+      metaStrip.appendChild(cmpSpan);
+    }
+    sec.appendChild(metaStrip);
+  }
+
+  // 3. Two Core Grammar Formulas Grid
+  if (patterns.length > 0) {
+    const grid = document.createElement('div');
+    grid.className = 'hc-usage-grid';
+
+    patterns.forEach((pat, idx) => {
+      const tile = document.createElement('div');
+      tile.className = 'hc-usage-tile';
+
+      const formula = document.createElement('div');
+      formula.className = 'hc-usage-formula';
+      formula.textContent = `Công thức ${idx + 1}: ${pat.formula || ''}`;
+      tile.appendChild(formula);
+
+      if (pat.note_vi) {
+        const desc = document.createElement('div');
+        desc.className = 'hc-usage-desc';
+        appendAppStructuredText(desc, pat.note_vi, { enableScriptSwitch: true });
+        tile.appendChild(desc);
+      }
+
+      if (pat.example_cn) {
+        const sample = document.createElement('div');
+        sample.className = 'hc-usage-sample';
+
+        const cnRow = document.createElement('div');
+        cnRow.className = 'ex-cn-line';
+        const spk = document.createElement('button');
+        spk.type = 'button';
+        spk.className = 'ex-spk-btn';
+        spk.textContent = '🔊';
+        spk.title = 'Nghe câu mẫu công thức';
+        spk.addEventListener('click', () => speakChinese(pat.example_cn, 0.9));
+        const cnText = document.createElement('span');
+        setCnElement(cnText, pat.example_cn, '', { highlight: w.w });
+        cnRow.appendChild(spk);
+        cnRow.appendChild(cnText);
+        sample.appendChild(cnRow);
+
+        if (pat.example_py) {
+          const pyEl = document.createElement('div');
+          pyEl.className = 'vp-pinyin';
+          pyEl.textContent = pat.example_py;
+          sample.appendChild(pyEl);
+        }
+        if (pat.example_vi) {
+          const viEl = document.createElement('div');
+          viEl.className = 'vp-vi';
+          viEl.textContent = pat.example_vi;
+          sample.appendChild(viEl);
+        }
+
+        tile.appendChild(sample);
+      }
+
+      grid.appendChild(tile);
+    });
+
+    sec.appendChild(grid);
+  }
+
+  // 4. Usage notes
+  if (usageNotes.length > 0) {
+    const notesBlock = document.createElement('div');
+    notesBlock.className = 'hc-usage-desc';
+    notesBlock.style.marginBottom = commonMistakes.length > 0 ? '8px' : '0';
+
+    const label = document.createElement('strong');
+    label.textContent = '💡 Lưu ý cách dùng:';
+    notesBlock.appendChild(label);
+
+    const ul = document.createElement('ul');
+    ul.className = 'grammar-tips-list';
+    ul.style.marginTop = '4px';
+    ul.style.marginBottom = '0';
+    usageNotes.slice(0, 3).forEach((note) => {
+      const li = document.createElement('li');
+      appendAppStructuredText(li, note, { enableScriptSwitch: true });
+      ul.appendChild(li);
+    });
+    notesBlock.appendChild(ul);
+    sec.appendChild(notesBlock);
+  }
+
+  // 5. Common mistakes for Vietnamese learners
+  if (commonMistakes.length > 0) {
+    const mistakeBox = document.createElement('div');
+    mistakeBox.className = 'hc-usage-note';
+
+    const label = document.createElement('strong');
+    label.textContent = '⚠️ Lỗi người Việt hay nhầm: ';
+    mistakeBox.appendChild(label);
+
+    const list = document.createElement('ul');
+    list.style.margin = '4px 0 0 18px';
+    list.style.padding = '0';
+    commonMistakes.slice(0, 2).forEach((m) => {
+      const li = document.createElement('li');
+      appendAppStructuredText(li, m, { enableScriptSwitch: true });
+      list.appendChild(li);
+    });
+    mistakeBox.appendChild(list);
+    sec.appendChild(mistakeBox);
+  }
 }
 
 function renderMeasureWordsSection(w) {
@@ -1407,6 +1745,10 @@ function renderDetailInlinePracticeBanner(w, pack) {
   const sec = $('detailInlinePracticeBanner');
   if (!sec) return;
   const q0 = pack?.mc_quizzes?.[0] || null;
+  sec.classList.add('v3-practice-scope');
+  sec.setAttribute('data-exercise-scope', '1');
+  sec.classList.toggle('exercise-hide-pinyin', Boolean(getDisplayPrefs().hideExercisePinyin));
+  bindClickToPeek(sec);
 
   sec.innerHTML = `
     <div class="dip-head">
@@ -1426,30 +1768,50 @@ function renderDetailInlinePracticeBanner(w, pack) {
 
   if (!q0) return;
 
+  const isToneQ = Boolean(q0.pinyinRequired || q0.type === 'pinyin_tone' || q0.type === 'tone_pinyin');
+  const isScriptQ = q0.type === 'simp_trad' || q0.type === 'script_trad_simp';
+
   const warm = document.createElement('div');
   warm.className = 'dip-warmup-box';
-  warm.innerHTML = `
-    <div class="dip-warmup-tag">⚡ Khởi động nhanh 1 câu tại chỗ</div>
-    <div class="quiz-q vp-no-hide">${escapeHtml(q0.question_vi || '')}</div>
-    ${q0.sentence_cn ? `<div class="quiz-sent vp-no-hide">${renderCnHtml(q0.sentence_cn, { highlight: q0.type === 'fill_blank' ? '' : w.w })}</div>` : ''}
-  `;
+
+  const tagEl = document.createElement('div');
+  tagEl.className = 'dip-warmup-tag';
+  tagEl.textContent = '⚡ Khởi động nhanh 1 câu tại chỗ';
+  warm.appendChild(tagEl);
+
+  const qEl = document.createElement('div');
+  qEl.className = 'quiz-q';
+  appendAppStructuredText(qEl, q0.question_vi || '', { enableScriptSwitch: !isScriptQ });
+  warm.appendChild(qEl);
+
+  if (q0.sentence_cn) {
+    const sentEl = document.createElement('div');
+    sentEl.className = 'quiz-sent';
+    if (q0.sentence_cn.includes('{{py:')) {
+      appendAppStructuredText(sentEl, q0.sentence_cn, { enableScriptSwitch: !isScriptQ });
+    } else if (!isScriptQ && HANZI_ANY_RE.test(q0.sentence_cn)) {
+      setCnElement(sentEl, q0.sentence_cn, '', { highlight: q0.type === 'fill_blank' ? '' : w.w });
+    } else {
+      appendAppStructuredText(sentEl, q0.sentence_cn);
+    }
+    warm.appendChild(sentEl);
+  }
 
   const optsWrap = document.createElement('div');
   optsWrap.className = 'quiz-opts';
   const expEl = document.createElement('div');
-  expEl.className = 'quiz-exp vp-no-hide hidden';
+  expEl.className = 'quiz-exp hidden';
   let answered = false;
 
   (q0.options || []).forEach((optText) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'quiz-opt vp-no-hide';
+    b.className = 'quiz-opt';
     b.dataset.val = String(optText);
-    if (q0.type !== 'simp_trad' && HANZI_ANY_RE.test(String(optText))) {
-      setCnElement(b, String(optText));
-    } else {
-      b.textContent = optText;
-    }
+    appendAppStructuredText(b, String(optText), {
+      protectPinyin: isToneQ,
+      enableScriptSwitch: !isScriptQ,
+    });
     b.addEventListener('click', () => {
       if (answered) return;
       answered = true;
@@ -1463,7 +1825,12 @@ function renderDetailInlinePracticeBanner(w, pack) {
         });
       }
       optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => { ob.disabled = true; });
-      expEl.textContent = (ok ? '🎉 Chính xác! ' : `Đáp án đúng: ${q0.answer}. `) + (q0.explanation_vi || '');
+      expEl.textContent = '';
+      appendAppStructuredText(
+        expEl,
+        (ok ? '🎉 Chính xác! ' : `Đáp án đúng: ${q0.answer}. `) + (q0.explanation_vi || ''),
+        { enableScriptSwitch: !isScriptQ }
+      );
       expEl.classList.remove('hidden');
       recordTodayActivity('word_practice', false);
       if (isWordInAlibaba(w.w)) {
@@ -1731,13 +2098,13 @@ function renderDetailExamplesTab(w, pack = null) {
         <button type="button" class="btn btn-surface-sm ex-toggle-drill">✍️ Tự luyện dịch câu này</button>
       </div>
       <div class="ex-drill-box hidden">
-        <div class="muted-sm vp-no-hide" style="margin-top:0;">Dịch lại sang tiếng Trung (có dùng từ <strong>${renderCnHtml(w.w, { tradText: w.tr || '' })}</strong>): "${escapeHtml(ex.vi || '')}"</div>
+        <div class="muted-sm" style="margin-top:0;">Dịch lại sang tiếng Trung (có dùng từ <strong>${renderCnHtml(w.w, { tradText: w.tr || '' })}</strong>): "${escapeHtml(ex.vi || '')}"</div>
         <textarea rows="2" class="ex-drill-input" placeholder="Gõ hoặc nói lại câu tiếng Trung của bạn (Giản thể hay Phồn thể đều được chấm)..."></textarea>
         <div class="btn-row">
           <button type="button" class="btn btn-indigo-sm ex-drill-grade">✨ Chấm câu dịch</button>
           <button type="button" class="btn btn-surface-sm ex-drill-speak">🔊 Nghe câu gốc</button>
         </div>
-        <div class="grade-result vp-no-hide hidden ex-drill-res"></div>
+        <div class="grade-result hidden ex-drill-res"></div>
       </div>
     `;
 
@@ -2271,8 +2638,22 @@ function renderActiveHomeworkPack(pack, { badgeText = '', noticeText = '' } = {}
   if ($('hwStatusBadge') && badgeText) {
     $('hwStatusBadge').textContent = badgeText;
   }
+  const metaEl = $('hwDynamicMeta');
+  if (metaEl) {
+    metaEl.textContent =
+      pack.source_mix_label ||
+      `Đề ${pack.seed_code || '#0000'} · ${pack.hsk_level_used || pack.difficulty || 'HSK 3-4'}`;
+  }
 
-  $('hwWorkspace')?.classList.remove('hidden');
+  const ws = $('hwWorkspace');
+  if (ws) {
+    ws.classList.remove('hidden');
+    ws.classList.add('v3-practice-scope');
+    ws.setAttribute('data-exercise-scope', '1');
+    bindClickToPeek(ws);
+  }
+  syncExercisePinyinScopes();
+
   renderHomeworkMcSection(pack.mc_quizzes || []);
   renderHomeworkTransSection(pack.vi_to_zh_tasks || []);
   renderWordOrderPuzzleList($('hwWordOrderList'), pack.word_order_puzzles || [], {
@@ -2294,6 +2675,7 @@ function loadPrebuiltHomeworkInstant(topicId = 'unique_china') {
     words,
     topic: safeTopic,
     difficulty,
+    seed: 0,
   });
 
   if ($('hwTopicSelect')) $('hwTopicSelect').value = safeTopic;
@@ -2305,11 +2687,14 @@ function loadPrebuiltHomeworkInstant(topicId = 'unique_china') {
 }
 
 async function handleGenerateHomework() {
-  const btn = $('btnBuildHomework');
-  btn.disabled = true;
-  btn.textContent = 'Đang soạn trọn bộ bài tập...';
+  const btn = $('btnGenerateHomework') || $('btnBuildHomework');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Đang soạn bộ đề mới...';
+  }
 
   try {
+    homeworkSeed += 1;
     const src = $('hwSourceSelect')?.value || 'alibaba';
     const topic = $('hwTopicSelect')?.value || CULTURAL_TOPICS[0]?.id || 'unique_china';
     const customTopic = $('hwCustomTopic')?.value?.trim() || '';
@@ -2321,19 +2706,28 @@ async function handleGenerateHomework() {
       topic,
       customTopic,
       difficulty,
+      seed: homeworkSeed,
       settings: state.settings,
     });
 
+    const pack = res.pack || res;
     syncHwTopicShelfActive(topic);
-    renderActiveHomeworkPack(res.pack || res, {
-      badgeText: res.source === 'gemini_live' ? `Gemini (${res.model})` : 'Bộ bài tập Offline 0-Token',
-      noticeText: res.notice || 'Đã tạo xong bộ bài tập đủ dạng!',
+    renderActiveHomeworkPack(pack, {
+      badgeText: res.source === 'gemini_live'
+        ? `Gemini (${res.model}) · ${pack.seed_code || `#${String(homeworkSeed).padStart(4, '0')}`}`
+        : `Đề động 0-Token · ${pack.hsk_level_used || difficulty}`,
+      noticeText: res.notice || `Đã tạo xong ${pack.source_mix_label || 'bộ bài tập mới'}!`,
     });
+
+    $('hwWorkspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    showToast(`Đã tạo bộ bài tập mới: ${pack.source_mix_label || pack.title || difficulty}`);
   } catch (err) {
     showToast('Lỗi tạo bài tập: ' + (err?.message || String(err)));
   } finally {
-    btn.disabled = false;
-    btn.textContent = '✨ Tạo Bộ Bài Tập Về Nhà Đủ Dạng';
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '✨ Tạo Bộ Bài Tập Về Nhà Đủ Dạng';
+    }
   }
 }
 
@@ -2344,29 +2738,36 @@ function renderHomeworkMcSection(quizzes) {
   $('hwMcScore').textContent = `0 / ${quizzes.length} đúng`;
 
   quizzes.forEach((q, idx) => {
+    const isToneQ = Boolean(q.pinyinRequired || q.type === 'pinyin_tone' || q.type === 'tone_pinyin');
     const card = document.createElement('div');
     card.className = 'quiz-card';
-    card.innerHTML = `<div class="quiz-q vp-no-hide">Câu ${idx + 1}: ${escapeHtml(q.question_vi || '')}</div>`;
+
+    const qEl = document.createElement('div');
+    qEl.className = 'quiz-q';
+    appendAppStructuredText(qEl, `Câu ${idx + 1}: ${q.question_vi || ''}`, { enableScriptSwitch: true });
+    card.appendChild(qEl);
+
     if (q.sentence_cn) {
       const sent = document.createElement('div');
-      sent.className = 'quiz-sent vp-no-hide';
-      if (HANZI_ANY_RE.test(q.sentence_cn)) setCnElement(sent, q.sentence_cn);
-      else sent.textContent = q.sentence_cn;
+      sent.className = 'quiz-sent';
+      appendAppStructuredText(sent, q.sentence_cn, { enableScriptSwitch: true });
       card.appendChild(sent);
     }
 
     const optsWrap = document.createElement('div');
     optsWrap.className = 'quiz-opts';
     const expEl = document.createElement('div');
-    expEl.className = 'quiz-exp vp-no-hide hidden';
+    expEl.className = 'quiz-exp hidden';
 
     (q.options || []).forEach((optText) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'quiz-opt vp-no-hide';
+      b.className = 'quiz-opt';
       b.dataset.val = String(optText);
-      if (HANZI_ANY_RE.test(String(optText))) setCnElement(b, String(optText));
-      else b.textContent = optText;
+      appendAppStructuredText(b, String(optText), {
+        protectPinyin: isToneQ,
+        enableScriptSwitch: true,
+      });
       b.addEventListener('click', () => {
         if (state.hwMcScore.answered.has(idx)) return;
         state.hwMcScore.answered.add(idx);
@@ -2383,7 +2784,12 @@ function renderHomeworkMcSection(quizzes) {
           if (q.target_hanzi) applyWordReview(q.target_hanzi, 0);
         }
         optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => { ob.disabled = true; });
-        expEl.textContent = (ok ? 'Chính xác! ' : `Đáp án đúng: ${q.answer}. `) + (q.explanation_vi || '');
+        expEl.textContent = '';
+        appendAppStructuredText(
+          expEl,
+          (ok ? 'Chính xác! ' : `Đáp án đúng: ${q.answer}. `) + (q.explanation_vi || ''),
+          { enableScriptSwitch: true }
+        );
         expEl.classList.remove('hidden');
         $('hwMcScore').textContent = `${state.hwMcScore.correct} / ${state.hwMcScore.total} đúng`;
 
@@ -2409,8 +2815,8 @@ function renderHomeworkTransSection(tasks) {
     card.className = 'trans-task-card';
 
     const prompt = document.createElement('div');
-    prompt.className = 'trans-task-prompt vp-no-hide';
-    prompt.textContent = `Câu ${idx + 1}: "${task.vietnamese_prompt || ''}"`;
+    prompt.className = 'trans-task-prompt';
+    appendAppStructuredText(prompt, `Câu ${idx + 1}: "${task.vietnamese_prompt || ''}"`);
     card.appendChild(prompt);
 
     if (Array.isArray(task.required_words) && task.required_words.length > 0) {
@@ -2431,7 +2837,7 @@ function renderHomeworkTransSection(tasks) {
     if (task.hint_pinyin) {
       const hint = document.createElement('div');
       hint.className = 'muted-sm';
-      hint.innerHTML = `Gợi ý Pinyin: <span class="vp-pinyin">${escapeHtml(task.hint_pinyin)}</span>`;
+      hint.innerHTML = `Gợi ý Pinyin: <span class="vp-pinyin" title="Chạm để hé xem Pinyin">${escapeHtml(task.hint_pinyin)}</span>`;
       card.appendChild(hint);
     }
 
@@ -2478,15 +2884,29 @@ function renderHomeworkTransSection(tasks) {
     refBtn.textContent = 'Xem câu mẫu';
 
     const resultBox = document.createElement('div');
-    resultBox.className = 'grade-result vp-no-hide hidden';
+    resultBox.className = 'grade-result hidden';
 
     refBtn.addEventListener('click', () => {
       resultBox.classList.remove('hidden');
-      resultBox.innerHTML = `
-        <div><strong>Câu tham khảo:</strong> ${renderCnHtml(task.reference_cn || '')}</div>
-        ${task.reference_pinyin ? `<div class="ex-py vp-pinyin" style="padding-left:0;">${escapeHtml(task.reference_pinyin)}</div>` : ''}
-        ${task.grammar_note_vi ? `<div class="muted-sm">${escapeHtml(task.grammar_note_vi)}</div>` : ''}
-      `;
+      resultBox.innerHTML = '';
+
+      const refLine = document.createElement('div');
+      refLine.innerHTML = `<strong>Câu tham khảo:</strong> ${renderCnHtml(task.reference_cn || '')}`;
+      resultBox.appendChild(refLine);
+
+      if (task.reference_pinyin) {
+        const pyDiv = document.createElement('div');
+        pyDiv.className = 'ex-py vp-pinyin';
+        pyDiv.style.paddingLeft = '0';
+        pyDiv.textContent = task.reference_pinyin;
+        resultBox.appendChild(pyDiv);
+      }
+      if (task.grammar_note_vi) {
+        const noteDiv = document.createElement('div');
+        noteDiv.className = 'muted-sm';
+        appendAppStructuredText(noteDiv, task.grammar_note_vi, { enableScriptSwitch: true });
+        resultBox.appendChild(noteDiv);
+      }
     });
 
     gradeBtn.addEventListener('click', async () => {
@@ -2515,9 +2935,11 @@ function renderHomeworkTransSection(tasks) {
             <button type="button" class="ex-spk-btn" title="Nghe câu chuẩn">🔊</button>
           </div>
           ${res.natural_pinyin ? `<div class="ex-py vp-pinyin" style="padding-left:0;margin-bottom:4px;">${escapeHtml(res.natural_pinyin)}</div>` : ''}
-          <div style="margin-bottom:4px;"><strong>Nhận xét ngữ pháp:</strong> ${escapeHtml(res.grammar_feedback_vi || '')}</div>
+          <div class="hw-grade-fb" style="margin-bottom:4px;"><strong>Nhận xét ngữ pháp:</strong> </div>
           <div style="color:var(--indigo-text);font-weight:600;">${escapeHtml(res.encouragement_vi || '')}</div>
         `;
+        const fbNode = resultBox.querySelector('.hw-grade-fb');
+        if (fbNode) appendAppStructuredText(fbNode, res.grammar_feedback_vi || '', { enableScriptSwitch: true });
         resultBox.querySelector('.ex-spk-btn')?.addEventListener('click', () => speakChinese(res.natural_cn, 0.9));
         recordTodayActivity('homework_translation', false);
       } catch (err) {
@@ -2560,7 +2982,7 @@ function buildInteractivePassageFragment(passageCn, highlightedWords) {
       btn.type = 'button';
       btn.className = 'passage-hl-btn';
       setCnElement(btn, part);
-      btn.title = `Bấm để tra từ điển Hanzii: ${part}`;
+      btn.title = `Bấm để tra từ điển HanCidian: ${part}`;
       btn.addEventListener('click', () => openWordDetail(part, { returnTab: 'homework' }));
       frag.appendChild(btn);
     } else if (HANZI_ANY_RE.test(part)) {
@@ -2627,17 +3049,22 @@ function renderHomeworkCultureSection(reading) {
   mcs.forEach((q, idx) => {
     const card = document.createElement('div');
     card.className = 'quiz-card';
-    card.innerHTML = `<div class="quiz-q vp-no-hide">Đọc hiểu ${idx + 1}: ${escapeHtml(q.question_vi || '')}</div>`;
+    const qEl = document.createElement('div');
+    qEl.className = 'quiz-q';
+    appendAppStructuredText(qEl, `Đọc hiểu ${idx + 1}: ${q.question_vi || ''}`, { enableScriptSwitch: true });
+    card.appendChild(qEl);
+
     const optsWrap = document.createElement('div');
     optsWrap.className = 'quiz-opts';
     const expEl = document.createElement('div');
-    expEl.className = 'quiz-exp vp-no-hide hidden';
+    expEl.className = 'quiz-exp hidden';
 
     (q.options || []).forEach((optText) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'quiz-opt vp-no-hide';
-      b.textContent = optText;
+      b.className = 'quiz-opt';
+      b.dataset.val = String(optText);
+      appendAppStructuredText(b, String(optText), { enableScriptSwitch: true });
       b.addEventListener('click', () => {
         if (state.hwCultureScore.answered.has(idx)) return;
         state.hwCultureScore.answered.add(idx);
@@ -2648,11 +3075,16 @@ function renderHomeworkCultureSection(reading) {
         } else {
           b.classList.add('wrong');
           optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => {
-            if (ob.textContent.trim() === String(q.answer).trim()) ob.classList.add('correct');
+            if (String(ob.dataset.val || ob.textContent).trim() === String(q.answer).trim()) ob.classList.add('correct');
           });
         }
         optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => { ob.disabled = true; });
-        expEl.textContent = (ok ? 'Chính xác! ' : `Đáp án đúng: ${q.answer}. `) + (q.explanation_vi || '');
+        expEl.textContent = '';
+        appendAppStructuredText(
+          expEl,
+          (ok ? 'Chính xác! ' : `Đáp án đúng: ${q.answer}. `) + (q.explanation_vi || ''),
+          { enableScriptSwitch: true }
+        );
         expEl.classList.remove('hidden');
 
         if (state.hwCultureScore.answered.size === state.hwCultureScore.total) {
@@ -2912,7 +3344,7 @@ function renderVocabList() {
 
     const thumb = document.createElement('div');
     thumb.className = 'hz-thumb';
-    thumb.title = 'Xem chi tiết từ điển Hanzii';
+    thumb.title = 'Xem chi tiết từ điển HanCidian';
     thumb.addEventListener('click', () => openWordDetail(w.hanzi, { returnTab: 'notebook' }));
     const thumbChar = document.createElement('div');
     thumbChar.className = 'hz-thumb-char';
@@ -2935,7 +3367,7 @@ function renderVocabList() {
     const wordEl = document.createElement('div');
     wordEl.className = 'hz-word';
     setCnElement(wordEl, w.hanzi, w.traditional || '');
-    wordEl.title = 'Bấm để tra chi tiết Hanzii';
+    wordEl.title = 'Bấm để tra chi tiết HanCidian';
     wordEl.addEventListener('click', () => openWordDetail(w.hanzi, { returnTab: 'notebook' }));
 
     const spkBtn = document.createElement('button');
@@ -3017,6 +3449,7 @@ function renderVocabList() {
       state.writingCharIdx = 0;
       $('exerciseWorkspace').classList.remove('hidden');
       switchTab('study');
+      switchStudySubpane('skills4');
       switchSkill('writing');
       renderWritingChars();
       mountCurrentWritingChar();
@@ -3051,34 +3484,36 @@ function renderQuiz() {
   }
 
   quizzes.forEach((q, idx) => {
+    const isToneQ = Boolean(q.pinyinRequired || q.type === 'pinyin_tone' || q.type === 'tone_pinyin');
     const card = document.createElement('div');
     card.className = 'quiz-card';
 
     const qTitle = document.createElement('div');
-    qTitle.className = 'quiz-q vp-no-hide';
-    qTitle.textContent = `Câu ${idx + 1}: ${q.question_vi || q.target_hanzi}`;
+    qTitle.className = 'quiz-q';
+    appendAppStructuredText(qTitle, `Câu ${idx + 1}: ${q.question_vi || q.target_hanzi}`, { enableScriptSwitch: true });
     card.appendChild(qTitle);
 
     if (q.sentence_cn) {
       const sent = document.createElement('div');
-      sent.className = 'quiz-sent vp-no-hide';
-      if (HANZI_ANY_RE.test(q.sentence_cn)) setCnElement(sent, q.sentence_cn);
-      else sent.textContent = q.sentence_cn;
+      sent.className = 'quiz-sent';
+      appendAppStructuredText(sent, q.sentence_cn, { enableScriptSwitch: true });
       card.appendChild(sent);
     }
 
     const optsWrap = document.createElement('div');
     optsWrap.className = 'quiz-opts';
     const expEl = document.createElement('div');
-    expEl.className = 'quiz-exp vp-no-hide hidden';
+    expEl.className = 'quiz-exp hidden';
 
     (q.options || []).forEach((optText) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'quiz-opt vp-no-hide';
+      btn.className = 'quiz-opt';
       btn.dataset.val = String(optText);
-      if (HANZI_ANY_RE.test(String(optText))) setCnElement(btn, String(optText));
-      else btn.textContent = optText;
+      appendAppStructuredText(btn, String(optText), {
+        protectPinyin: isToneQ,
+        enableScriptSwitch: true,
+      });
       btn.addEventListener('click', () => {
         if (state.quizScore.answered.has(idx)) return;
         state.quizScore.answered.add(idx);
@@ -3095,7 +3530,12 @@ function renderQuiz() {
           applyWordReview(q.target_hanzi, 0);
         }
         optsWrap.querySelectorAll('.quiz-opt').forEach((b) => { b.disabled = true; });
-        expEl.textContent = (isCorrect ? 'Chính xác! ' : `Đáp án đúng: ${q.answer}. `) + (q.explanation_vi || '');
+        expEl.textContent = '';
+        appendAppStructuredText(
+          expEl,
+          (isCorrect ? 'Chính xác! ' : `Đáp án đúng: ${q.answer}. `) + (q.explanation_vi || ''),
+          { enableScriptSwitch: true }
+        );
         expEl.classList.remove('hidden');
         $('quizScoreBadge').textContent = `${state.quizScore.correct} / ${state.quizScore.total} đúng`;
 
@@ -3542,13 +3982,17 @@ function bindEvents() {
   });
   $('btnQuickAlibaba')?.addEventListener('click', () => switchTab('notebook'));
 
-  // Home Feature Highlight Banner + Restore Streak + Tiện ích (6 utility cards)
+  // Home Feature Highlight Banner + Restore Streak + Tiện ích (7 utility cards)
+  $('btnBannerHsk600')?.addEventListener('click', () => {
+    switchTab('homework');
+    switchHomeworkSubpane('hsk600');
+  });
   $('btnBannerWordPractice')?.addEventListener('click', () => {
     openWordDetail(state.currentWord?.w || '肚子', { returnTab: 'dict', initialSubtab: 'practice' });
   });
   $('btnBannerCulture')?.addEventListener('click', () => {
     switchTab('homework');
-    if (!state.homeworkPack) loadPrebuiltHomeworkInstant('unique_china');
+    switchHomeworkSubpane('catalog720k');
   });
 
   $('btnHomeRestoreStreak')?.addEventListener('click', () => {
@@ -3561,11 +4005,20 @@ function bindEvents() {
     }
   });
 
+  $('utilHsk600')?.addEventListener('click', () => {
+    switchTab('homework');
+    switchHomeworkSubpane('hsk600');
+  });
+  $('utilStudyTopics1600')?.addEventListener('click', () => {
+    switchTab('study');
+    switchStudySubpane('topics1600');
+  });
   $('utilWordPractice')?.addEventListener('click', () => {
     openWordDetail(state.currentWord?.w || '肚子', { returnTab: 'dict', initialSubtab: 'practice' });
   });
   $('utilCultureTopics')?.addEventListener('click', () => {
     switchTab('homework');
+    switchHomeworkSubpane('dynamic');
     if (!state.homeworkPack) loadPrebuiltHomeworkInstant('unique_china');
   });
   $('utilRadicals')?.addEventListener('click', () => {
@@ -3585,6 +4038,7 @@ function bindEvents() {
   // Home Reminder Banner + Popular Word Chips + AI Lesson Cards + ICS
   $('btnReminderGoHomework')?.addEventListener('click', () => {
     switchTab('homework');
+    switchHomeworkSubpane('dynamic');
     if (!state.homeworkPack) loadPrebuiltHomeworkInstant('unique_china');
   });
   $('btnReminderDismiss')?.addEventListener('click', () => {
@@ -3597,9 +4051,13 @@ function bindEvents() {
 
   $('cardAiHomework')?.addEventListener('click', () => {
     switchTab('homework');
+    switchHomeworkSubpane('dynamic');
     if (!state.homeworkPack) loadPrebuiltHomeworkInstant('unique_china');
   });
-  $('cardAiAlibaba')?.addEventListener('click', () => switchTab('study'));
+  $('cardAiAlibaba')?.addEventListener('click', () => {
+    switchTab('study');
+    switchStudySubpane('skills4');
+  });
 
   $('btnQuickIcs')?.addEventListener('click', downloadReminderIcsFile);
   $('btnStudyDownloadIcs')?.addEventListener('click', downloadReminderIcsFile);
@@ -3652,6 +4110,7 @@ function bindEvents() {
     if (!state.currentWord) return;
     const w = state.currentWord.w;
     switchTab('homework');
+    switchHomeworkSubpane('dynamic');
     if ($('hwTopicSelect')) $('hwTopicSelect').value = 'custom';
     $('hwCustomTopicWrap')?.classList.remove('hidden');
     if ($('hwCustomTopic')) $('hwCustomTopic').value = `Văn hóa & đời sống Trung Quốc xoay quanh từ "${w}"`;
@@ -3784,7 +4243,11 @@ function bindEvents() {
     });
   });
 
-  // TAB 3: AI Homework Studio
+  // TAB 3: Subnav Switcher (600 Đề HSK | Bài Tập Động | 720k 0-AI) + Dynamic Homework Studio
+  document.querySelectorAll('#hwStudioSubnav .hc-subnav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchHomeworkSubpane(btn.dataset.hwPane));
+  });
+
   $('hwTopicSelect')?.addEventListener('change', () => {
     const val = $('hwTopicSelect').value;
     const isCustom = val === 'custom';
@@ -3795,7 +4258,23 @@ function bindEvents() {
       syncHwTopicShelfActive('custom');
     }
   });
+  $('hwDifficultySelect')?.addEventListener('change', () => {
+    const val = $('hwTopicSelect')?.value || state.activeHwTopicId || 'unique_china';
+    if (val !== 'custom') {
+      loadPrebuiltHomeworkInstant(val);
+    }
+  });
+  $('btnGenerateHomework')?.addEventListener('click', handleGenerateHomework);
   $('btnBuildHomework')?.addEventListener('click', handleGenerateHomework);
+  $('btnHwTogglePinyin')?.addEventListener('click', () => {
+    const next = toggleHideExercisePinyin();
+    syncExercisePinyinScopes(next);
+    showToast(
+      next.hideExercisePinyin
+        ? 'Đã ẩn Pinyin trong bài tập — chạm trực tiếp vào chữ mờ để hé xem!'
+        : 'Đã hiện lại Pinyin trong bài tập.'
+    );
+  });
   $('btnHwMarkDone')?.addEventListener('click', () => recordTodayActivity('homework_complete', true));
   $('btnCultureSpeak')?.addEventListener('click', () => {
     const passage = state.homeworkPack?.cultural_reading?.passage_cn;
@@ -3841,6 +4320,25 @@ function bindEvents() {
       btn.textContent = 'Gemini nhận xét bài viết';
     }
   });
+
+  // TAB 4: Subnav Switcher (1.600 Chủ đề HSK 3.0 | 4 Kỹ năng Sổ alibaba) & Quick Study Tools
+  document.querySelectorAll('#studyStudioSubnav .hc-subnav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchStudySubpane(btn.dataset.studyPane));
+  });
+  $('btnStudyQuickWrite')?.addEventListener('click', () => {
+    openModal('handwritingModal');
+    loadHandwritingModalText($('hwModalInput')?.value || '肚子');
+  });
+  $('btnStudyQuickRadicals')?.addEventListener('click', () => {
+    openModal('radicalsModal');
+    renderRadicalsGrid();
+  });
+  $('btnStudyQuickCulture7')?.addEventListener('click', () => {
+    switchTab('homework');
+    switchHomeworkSubpane('dynamic');
+    if (!state.homeworkPack) loadPrebuiltHomeworkInstant('unique_china');
+  });
+  $('btnStudyJumpSkills4')?.addEventListener('click', () => switchStudySubpane('skills4'));
 
   // TAB 4: 4-Skill Study controls (preserved v1.1.0)
   document.querySelectorAll('.skill-tab').forEach((btn) => {
@@ -3952,6 +4450,7 @@ function bindEvents() {
         return;
       }
       switchTab('study');
+      switchStudySubpane('skills4');
       if (!state.exercises) {
         await handleGenerateExercises(sk);
       } else {
@@ -3963,6 +4462,7 @@ function bindEvents() {
 
   $('btnPromoStartGemini')?.addEventListener('click', () => {
     switchTab('study');
+    switchStudySubpane('skills4');
     handleGenerateExercises('vocab');
   });
 
@@ -4226,6 +4726,39 @@ function bindEvents() {
   $('btnTopSync')?.addEventListener('click', doTwoWaySync);
 }
 
+function showSoftUpdateBanner() {
+  if ($('hcSoftUpdateBanner')) return;
+  const banner = document.createElement('div');
+  banner.id = 'hcSoftUpdateBanner';
+  banner.className = 'hc-soft-update-banner';
+  banner.setAttribute('role', 'status');
+  banner.setAttribute('aria-live', 'polite');
+
+  const msg = document.createElement('span');
+  msg.textContent = '✨ Đã có phiên bản HanCidian mới — Bấm để tải lại';
+
+  const reloadBtn = document.createElement('button');
+  reloadBtn.type = 'button';
+  reloadBtn.className = 'btn btn-coral-sm';
+  reloadBtn.textContent = 'Tải lại ngay';
+  reloadBtn.addEventListener('click', () => {
+    window.location.reload();
+  });
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.className = 'btn btn-surface-sm';
+  dismissBtn.textContent = 'Để sau';
+  dismissBtn.addEventListener('click', () => {
+    banner.remove();
+  });
+
+  banner.appendChild(msg);
+  banner.appendChild(reloadBtn);
+  banner.appendChild(dismissBtn);
+  document.body.appendChild(banner);
+}
+
 /* ==========================================================================
    INITIALIZATION
    ========================================================================== */
@@ -4234,6 +4767,13 @@ async function init() {
   applyDisplayPrefsToDocument();
   state.uiHostAdapter = createUiHostAdapter();
   state.displayToolbarCtrl = mountDisplayToolbar($('globalDisplayToolbar'), state.uiHostAdapter);
+
+  if (typeof state.unsubExercisePinyinPrefs === 'function') {
+    state.unsubExercisePinyinPrefs();
+  }
+  state.unsubExercisePinyinPrefs = subscribeDisplayPrefs((prefs) => {
+    syncExercisePinyinScopes(prefs);
+  });
 
   syncLangToggleUI();
   hydrateHomeworkTopics();
@@ -4245,11 +4785,46 @@ async function init() {
   renderVocabList();
   loadVersionBadge();
 
-  // Auto-hydrate Tab 3 immediately (0ms pre-built cultural homework + 720,000 Random Catalog Studio)
+  // Bind click-to-peek & sync hide-exercise-pinyin on native exercise workspaces
+  ['hwWorkspace', 'detailInlinePracticeBanner', 'exerciseWorkspace'].forEach((id) => {
+    const el = $(id);
+    if (el) bindClickToPeek(el);
+  });
+  syncExercisePinyinScopes();
+
+  // Auto-hydrate Tab 3 immediately (600 HSK 3.0 Exams + Dynamic Homework + 720,000 Random Catalog Studio)
   loadPrebuiltHomeworkInstant('unique_china');
-  if ($('hwRandomCatalogMount')) {
-    state.randomCatalogCtrl = renderRandomCatalogStudio($('hwRandomCatalogMount'), state.uiHostAdapter);
+
+  const hskExamMount = $('hskExamStudioMount');
+  if (hskExamMount) {
+    try {
+      state.hskExamStudioCtrl = renderHskExamStudio(hskExamMount, state.uiHostAdapter);
+    } catch (err) {
+      console.warn('[HanCidian] Defensive mount guard — HSK 600 Exam Studio:', err);
+    }
   }
+
+  const catalogMount = $('v3CatalogPracticeMount') || $('hwRandomCatalogMount');
+  if (catalogMount) {
+    try {
+      state.randomCatalogCtrl = renderRandomCatalogStudio(catalogMount, state.uiHostAdapter);
+    } catch (err) {
+      console.warn('[HanCidian] Defensive mount guard — 720k Random Catalog Studio:', err);
+    }
+  }
+
+  // Mount Tab 4 1,600 HSK 3.0 Study Topics Studio with Defensive Mount Guard
+  const topicsMount = $('studyTopics1600Mount');
+  if (topicsMount) {
+    try {
+      state.studyTopics1600Ctrl = renderStudyTopics1600(topicsMount, state.uiHostAdapter);
+    } catch (err) {
+      console.warn('[HanCidian] Defensive mount guard — Study Topics 1600 Studio:', err);
+    }
+  }
+
+  switchHomeworkSubpane(state.activeHwSubpane);
+  switchStudySubpane(state.activeStudySubpane);
 
   // Sync any static [data-cn-simp] nodes to persisted script mode
   syncAllScriptNodes(document.body);
@@ -4276,8 +4851,14 @@ async function init() {
     }
   }
 
-  // Register Service Worker
+  // Register Service Worker with Soft-Update Banner (never forced location.reload() mid-exam)
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController) {
+        showSoftUpdateBanner();
+      }
+    });
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 

@@ -393,6 +393,234 @@ function cleanBaseUrl(baseUrl) {
   return String(baseUrl || './data/dict').replace(/\/+$/, '');
 }
 
+const ALL_HSK3_LEVEL_KEYS = Object.freeze(['1', '2', '3', '4', '5', '6', '7-9']);
+const HSK3_LEVEL_TO_LABEL = Object.freeze({
+  '1': 'HSK 1',
+  '2': 'HSK 2',
+  '3': 'HSK 3',
+  '4': 'HSK 4',
+  '5': 'HSK 5',
+  '6': 'HSK 6',
+  '7-9': 'HSK 7-9',
+});
+const HSK_BONUS_MAP = Object.freeze({
+  '1': 720,
+  '2': 580,
+  '3': 440,
+  '4': 300,
+  '5': 180,
+  '6': 90,
+  '7-9': 20,
+});
+
+const VI_SURNAME_KEEP_RE = /^họ\s+(?:tên|hàng|tộc|và\s+tên|kép)(?:\s|$)/i;
+const VI_SURNAME_BRACKET_RE = /(^|[;,/|；，])\s*họ\s*\[[^\]]*\](?=\s*(?:[;,/|；，]|$))/gi;
+const VI_LT_CL_CLAUSE_RE = /(?:LT|CL|Lượng\s+từ)\s*:[^;；]*/gi;
+
+function parseHskLevelKey(hsk) {
+  const raw = String(hsk || '').trim().toUpperCase();
+  if (!raw) return '';
+  const m = raw.match(/^(?:HSK\s*)?(7\s*[-–—]\s*9|[1-9])$/);
+  if (!m) return '';
+  const token = m[1].replace(/\s+/g, '').replace(/[–—]/g, '-');
+  if (token === '7' || token === '8' || token === '9' || token === '7-9') return '7-9';
+  return token;
+}
+
+function getHskBonus(hsk) {
+  const key = parseHskLevelKey(hsk);
+  return key ? (HSK_BONUS_MAP[key] || 0) : 0;
+}
+
+function isHsk1to3Key(hskKey) {
+  return hskKey === '1' || hskKey === '2' || hskKey === '3';
+}
+
+function computeRankBonus(rank) {
+  const n = Number(rank);
+  const safeRank = Number.isFinite(n) && n > 0 ? n : 999999;
+  return Math.round(350 / (1 + Math.log10(Math.max(1, safeRank))));
+}
+
+function isSingleCharPlainLatin(qNorm, hasViDiacritics) {
+  return !hasViDiacritics && qNorm.length === 1 && /^[a-z]$/.test(qNorm);
+}
+
+/**
+ * Cleans Vietnamese dictionary gloss for accurate search matching:
+ * - Strips bracketed metadata `(...)`, `（...）`, `[...]`, `【...】` (and truncated unclosed tails)
+ * - Strips measure-word metadata `LT:...`, `CL:...`, `Lượng từ:...`
+ * - Strips surname metadata `họ [...]` and leading `họ ` prefix (preserving real words like `họ tên`, `họ hàng`)
+ * - Splits meanings by `;`, `/`, `|`, `,` into structured primary/secondary/full + normalized forms.
+ */
+export function cleanViForSearch(rawVi) {
+  const raw = String(rawVi || '').trim();
+  if (!raw) {
+    return {
+      primary: '',
+      secondary: '',
+      full: '',
+      primaryNorm: '',
+      secondaryNorm: '',
+      fullNorm: '',
+      segmentsNorm: [],
+    };
+  }
+
+  // Fast path: plain single-segment Vietnamese string with no metadata markers or delimiters
+  if (
+    raw.indexOf('(') === -1 &&
+    raw.indexOf('[') === -1 &&
+    raw.indexOf('（') === -1 &&
+    raw.indexOf('【') === -1 &&
+    raw.indexOf(':') === -1 &&
+    raw.indexOf(';') === -1 &&
+    raw.indexOf(',') === -1 &&
+    raw.indexOf('/') === -1 &&
+    raw.indexOf('|') === -1 &&
+    raw.indexOf('；') === -1 &&
+    raw.indexOf('，') === -1 &&
+    !/^họ\s+/i.test(raw)
+  ) {
+    const cleanText = raw.replace(/\s+/g, ' ');
+    const norm = normalizeVi(cleanText);
+    if (!norm) {
+      return {
+        primary: '',
+        secondary: '',
+        full: '',
+        primaryNorm: '',
+        secondaryNorm: '',
+        fullNorm: '',
+        segmentsNorm: [],
+      };
+    }
+    return {
+      primary: cleanText,
+      secondary: '',
+      full: cleanText,
+      primaryNorm: norm,
+      secondaryNorm: '',
+      fullNorm: norm,
+      segmentsNorm: [norm],
+    };
+  }
+
+  let s = raw;
+  const hasBracket =
+    s.indexOf('(') !== -1 ||
+    s.indexOf('[') !== -1 ||
+    s.indexOf('（') !== -1 ||
+    s.indexOf('【') !== -1;
+  const hadBracketSurname = hasBracket && s.indexOf('[') !== -1 && /họ\s*\[/i.test(s);
+
+  // 1. Strip surname-with-bracket metadata (e.g. "họ [Ye3]") before removing brackets
+  if (hadBracketSurname) {
+    s = s.replace(VI_SURNAME_BRACKET_RE, '$1');
+  }
+
+  // 2. Strip bracketed metadata (...), （...）, [...], 【...】 + truncated unclosed tails
+  if (hasBracket) {
+    let prev;
+    let guard = 0;
+    do {
+      prev = s;
+      s = s
+        .replace(/\([^()]*\)/g, ' ')
+        .replace(/（[^（）]*）/g, ' ')
+        .replace(/\[[^\[\]]*\]/g, ' ')
+        .replace(/【[^【】]*】/g, ' ');
+      guard += 1;
+    } while (s !== prev && guard < 4);
+    s = s.replace(/[\(（\[【][^\)）\]】]*$/g, ' ');
+  }
+
+  // 3. Strip measure-word clauses LT:..., CL:..., Lượng từ:...
+  if (s.indexOf(':') !== -1) {
+    s = s.replace(VI_LT_CL_CLAUSE_RE, '');
+  }
+
+  // 4. Split on ; / | , (and fullwidth ； ，)
+  const rawParts = s.split(/[;,/|；，]/);
+  const cleanParts = [];
+  const segmentsNorm = [];
+  const seenNorm = new Set();
+
+  for (let i = 0; i < rawParts.length; i += 1) {
+    let seg = rawParts[i].replace(/\s+/g, ' ').trim();
+    if (!seg) continue;
+
+    const c0 = seg.charCodeAt(0);
+    if (c0 === 104 || c0 === 72) {
+      // Drop duplicate bare "họ" on surname entries that carried "họ [Pinyin]"
+      if (hadBracketSurname && /^họ$/i.test(seg)) continue;
+
+      // Strip leading surname prefix "họ " unless it's a real Vietnamese compound ("họ tên", "họ hàng", ...)
+      if (/^họ\s+/i.test(seg) && !VI_SURNAME_KEEP_RE.test(seg)) {
+        seg = seg.replace(/^họ\s+/i, '').trim();
+        if (!seg) continue;
+      }
+    }
+
+    const norm = normalizeVi(seg);
+    if (!norm || seenNorm.has(norm)) continue;
+    seenNorm.add(norm);
+    cleanParts.push(seg);
+    segmentsNorm.push(norm);
+  }
+
+  if (cleanParts.length === 0) {
+    return {
+      primary: '',
+      secondary: '',
+      full: '',
+      primaryNorm: '',
+      secondaryNorm: '',
+      fullNorm: '',
+      segmentsNorm: [],
+    };
+  }
+
+  const primary = cleanParts[0];
+  const secondary = cleanParts.length > 1 ? cleanParts.slice(1).join('; ') : '';
+  const full = cleanParts.join('; ');
+  const primaryNorm = segmentsNorm[0];
+  const secondaryNorm = segmentsNorm.length > 1 ? segmentsNorm.slice(1).join(' ') : '';
+  const fullNorm = segmentsNorm.join(' ');
+
+  return {
+    primary,
+    secondary,
+    full,
+    primaryNorm,
+    secondaryNorm,
+    fullNorm,
+    segmentsNorm,
+  };
+}
+
+function resolveTopics1600Url(baseUrl) {
+  if (!baseUrl) {
+    const dictBase = String(state.baseUrl || './data/dict').replace(/\/+$/, '');
+    if (dictBase.endsWith('/data/dict')) {
+      return `${dictBase.slice(0, -'/data/dict'.length)}/data/study/topics_1600.json`;
+    }
+    if (dictBase === 'data/dict') {
+      return 'data/study/topics_1600.json';
+    }
+    return './data/study/topics_1600.json';
+  }
+  const clean = String(baseUrl).trim().replace(/\/+$/, '');
+  if (!clean || clean === '.') return './data/study/topics_1600.json';
+  if (/\.json$/i.test(clean)) return clean;
+  if (clean.endsWith('/data/study') || clean === 'data/study') return `${clean}/topics_1600.json`;
+  if (clean.endsWith('/data/dict')) {
+    return `${clean.slice(0, -'/data/dict'.length)}/data/study/topics_1600.json`;
+  }
+  if (clean === 'data/dict') return 'data/study/topics_1600.json';
+  return `${clean}/data/study/topics_1600.json`;
+}
+
 // Built-in minimal fallback data so the app never looks empty if offline before first load
 const BUILTIN_FALLBACK_RADICALS = [
   { r: '人', py: 'rén', hv: 'NHÂN', vi: 'người', strokes: 2 },
@@ -476,6 +704,15 @@ const state = {
   cachedNotebookRecords: null,
   samplePoolCacheKey: '',
   samplePoolByLimit: new Map(),
+  // v4.0 HSK 3.0 levels, frequency bands & 1,600 study topics
+  hsk3Loaded: false,
+  hsk3LevelsRaw: null,
+  hsk3MetaByWord: new Map(),
+  hsk3PoolCache: new Map(),
+  singleCharsByFreqBands: null,
+  studyTopics1600: null,
+  studyTopicsPromise: null,
+  studyTopicsSearchIndex: null,
 };
 
 function computeMaxPhraseLen(phraseObj, minCap = 4) {
@@ -518,6 +755,8 @@ function invalidateDerivedCaches() {
   state.samplePoolCacheKey = '';
   state.samplePoolByLimit.clear();
   state.charToWordsIndex = null;
+  state.hsk3PoolCache.clear();
+  state.singleCharsByFreqBands = null;
 }
 
 function cancelIdleExtLoad() {
@@ -696,6 +935,8 @@ function buildSearchRecordFromTuple(tuple) {
   const vi = String(tuple[4] || '');
   const hsk = String(tuple[5] || '');
   const rank = Number.isFinite(Number(tuple[6])) && Number(tuple[6]) > 0 ? Number(tuple[6]) : 999999;
+  const viClean = cleanViForSearch(vi);
+  const hskLevel = parseHskLevelKey(hsk);
 
   return {
     w,
@@ -705,9 +946,16 @@ function buildSearchRecordFromTuple(tuple) {
     hv,
     hvNorm: normalizeVi(hv),
     vi,
-    viNorm: normalizeVi(vi),
+    viNorm: viClean.fullNorm,
+    viPrimary: viClean.primary,
+    viPrimaryNorm: viClean.primaryNorm,
+    viSecondaryNorm: viClean.secondaryNorm,
+    viSegmentsNorm: viClean.segmentsNorm,
     hsk,
+    hskLevel,
+    hskBonus: hskLevel ? (HSK_BONUS_MAP[hskLevel] || 0) : 0,
     rank,
+    rankBonus: computeRankBonus(rank),
     isCurated: false,
   };
 }
@@ -722,6 +970,7 @@ function buildSearchRecordFromExtTuple(tuple, extIdx) {
   const hv = String(tuple[2] || '');
   const vi = String(tuple[3] || '');
   const rank = 50000 + extIdx;
+  const viClean = cleanViForSearch(vi);
 
   return {
     w,
@@ -731,9 +980,16 @@ function buildSearchRecordFromExtTuple(tuple, extIdx) {
     hv,
     hvNorm: normalizeVi(hv),
     vi,
-    viNorm: normalizeVi(vi),
+    viNorm: viClean.fullNorm,
+    viPrimary: viClean.primary,
+    viPrimaryNorm: viClean.primaryNorm,
+    viSecondaryNorm: viClean.secondaryNorm,
+    viSegmentsNorm: viClean.segmentsNorm,
     hsk: '',
+    hskLevel: '',
+    hskBonus: 0,
     rank,
+    rankBonus: computeRankBonus(rank),
     isCurated: false,
   };
 }
@@ -750,6 +1006,8 @@ function buildSearchRecordFromCurated(key, entry) {
   );
   const hsk = String(entry?.hsk || '');
   const rank = Number.isFinite(Number(entry?.rank)) && Number(entry?.rank) > 0 ? Number(entry.rank) : 500;
+  const viClean = cleanViForSearch(vi);
+  const hskLevel = parseHskLevelKey(hsk);
 
   return {
     w,
@@ -759,9 +1017,16 @@ function buildSearchRecordFromCurated(key, entry) {
     hv,
     hvNorm: normalizeVi(hv),
     vi,
-    viNorm: normalizeVi(vi),
+    viNorm: viClean.fullNorm,
+    viPrimary: viClean.primary,
+    viPrimaryNorm: viClean.primaryNorm,
+    viSecondaryNorm: viClean.secondaryNorm,
+    viSegmentsNorm: viClean.segmentsNorm,
     hsk,
+    hskLevel,
+    hskBonus: hskLevel ? (HSK_BONUS_MAP[hskLevel] || 0) : 0,
     rank,
+    rankBonus: computeRankBonus(rank),
     isCurated: true,
   };
 }
@@ -883,8 +1148,45 @@ export async function ensureFullIndexLoaded(baseUrl = state.baseUrl) {
 }
 
 /**
+ * Hydrates official HSK 3.0 levels payload (`data/dict/hsk3_levels.json`) into memory
+ * and builds an O(1) word metadata lookup map (`pos`, `mw`, `rank`, `hsk`).
+ */
+export function hydrateHsk3Levels(payload) {
+  if (!payload || typeof payload !== 'object' || !payload.levels || typeof payload.levels !== 'object') {
+    return false;
+  }
+  const metaByWord = new Map();
+  for (let li = 0; li < ALL_HSK3_LEVEL_KEYS.length; li += 1) {
+    const lvKey = ALL_HSK3_LEVEL_KEYS[li];
+    const rows = payload.levels[lvKey];
+    if (!Array.isArray(rows)) continue;
+    const hskLabel = HSK3_LEVEL_TO_LABEL[lvKey];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!Array.isArray(row) || !row[0]) continue;
+      const w = String(row[0]);
+      const rank = Number.isFinite(Number(row[1])) && Number(row[1]) > 0 ? Number(row[1]) : 999999;
+      const pos = String(row[2] || '');
+      const mw = String(row[3] || '');
+      metaByWord.set(w, {
+        level: lvKey,
+        hsk: hskLabel,
+        rank,
+        pos,
+        mw,
+      });
+    }
+  }
+  state.hsk3LevelsRaw = payload;
+  state.hsk3MetaByWord = metaByWord;
+  state.hsk3Loaded = metaByWord.size > 0;
+  state.hsk3PoolCache.clear();
+  return state.hsk3Loaded;
+}
+
+/**
  * Lazily fetches & caches meta.json, search_index.json, curated_rich.json, radicals.json, s2t_map.json,
- * and schedules Idle-Eager background loading of search_index_ext.json (total 72,000 words).
+ * hsk3_levels.json (fail-soft), and schedules Idle-Eager background loading of search_index_ext.json (total 72,000 words).
  * Gracefully handles offline/missing files without throwing.
  */
 export async function initDictionary(baseUrl = './data/dict') {
@@ -906,12 +1208,13 @@ export async function initDictionary(baseUrl = './data/dict') {
   state.baseUrl = cleanBase;
   state.extPromise = null;
   state.initPromise = (async () => {
-    const [metaRes, indexRes, curatedRes, radRes, s2tRes] = await Promise.allSettled([
+    const [metaRes, indexRes, curatedRes, radRes, s2tRes, hsk3Res] = await Promise.allSettled([
       safeFetchJson(`${cleanBase}/meta.json`),
       safeFetchJson(`${cleanBase}/search_index.json`),
       safeFetchJson(`${cleanBase}/curated_rich.json`),
       safeFetchJson(`${cleanBase}/radicals.json`),
       safeFetchJson(`${cleanBase}/s2t_map.json`),
+      safeFetchJson(`${cleanBase}/hsk3_levels.json`),
     ]);
 
     const meta = metaRes.status === 'fulfilled' ? metaRes.value : null;
@@ -919,6 +1222,7 @@ export async function initDictionary(baseUrl = './data/dict') {
     const curated = curatedRes.status === 'fulfilled' ? curatedRes.value : null;
     const radicals = radRes.status === 'fulfilled' ? radRes.value : null;
     const s2tMap = s2tRes.status === 'fulfilled' ? s2tRes.value : null;
+    const hsk3Levels = hsk3Res.status === 'fulfilled' ? hsk3Res.value : null;
 
     if (meta && typeof meta === 'object') state.meta = meta;
     if (radicals && typeof radicals === 'object') rebuildRadicalMaps(radicals);
@@ -929,11 +1233,14 @@ export async function initDictionary(baseUrl = './data/dict') {
         curated && typeof curated === 'object' ? curated : state.curatedRich
       );
     }
+    if (hsk3Levels && typeof hsk3Levels === 'object') {
+      hydrateHsk3Levels(hsk3Levels);
+    }
 
     state.initialized = true;
     state.initPromise = null;
 
-    const ok = Boolean(meta || searchIndex || curated || radicals || s2tMap);
+    const ok = Boolean(meta || searchIndex || curated || radicals || s2tMap || hsk3Levels);
     if (ok && !state.extLoaded) {
       scheduleIdleExtLoad(cleanBase);
     }
@@ -960,6 +1267,8 @@ export function _hydrateDictionaryData({
   radicals,
   shards,
   s2tMap,
+  hsk3Levels,
+  studyTopics1600,
 } = {}) {
   cancelIdleExtLoad();
   if (meta !== undefined) state.meta = meta;
@@ -976,6 +1285,12 @@ export function _hydrateDictionaryData({
       mergeExtSearchRecords(searchIndexExt);
       state.extLoaded = searchIndexExt.length > 0;
     }
+  }
+  if (hsk3Levels !== undefined) {
+    hydrateHsk3Levels(hsk3Levels);
+  }
+  if (studyTopics1600 !== undefined) {
+    hydrateStudyTopics1600(studyTopics1600);
   }
   if (shards && typeof shards === 'object') {
     state.shardCache.clear();
@@ -1018,6 +1333,14 @@ export function _resetDictionaryForTests() {
   state.cachedNotebookRecords = null;
   state.samplePoolCacheKey = '';
   state.samplePoolByLimit.clear();
+  state.hsk3Loaded = false;
+  state.hsk3LevelsRaw = null;
+  state.hsk3MetaByWord.clear();
+  state.hsk3PoolCache.clear();
+  state.singleCharsByFreqBands = null;
+  state.studyTopics1600 = null;
+  state.studyTopicsPromise = null;
+  state.studyTopicsSearchIndex = null;
   memoryStorage.clear();
 }
 
@@ -1033,6 +1356,7 @@ export function getDictMeta() {
       indexed_entries: state.searchRecords.length,
       ext_loaded: state.extLoaded,
       s2t_loaded: state.s2tLoaded,
+      hsk3_loaded: state.hsk3Loaded,
       curated_entries: state.curatedRecords.length,
       radicals_count: state.radicalsList.length,
       notebook_entries: localVocabCount,
@@ -1049,23 +1373,463 @@ export function getDictMeta() {
     indexed_entries: state.searchRecords.length,
     ext_loaded: state.extLoaded,
     s2t_loaded: state.s2tLoaded,
+    hsk3_loaded: state.hsk3Loaded,
     curated_entries: state.curatedRecords.length,
     radicals_count: state.radicalsList.length,
     notebook_entries: localVocabCount,
   };
 }
 
-function isViSegmentExact(viRaw, qNorm) {
-  if (!viRaw) return false;
-  const parts = viRaw.split(/[;,/()；，]/);
-  for (let i = 0; i < parts.length; i += 1) {
-    if (normalizeVi(parts[i]) === qNorm) return true;
+function resolveHsk3LevelRequest(level) {
+  if (level === null || level === undefined) return { cacheKey: '', keys: [] };
+  const raw = String(level)
+    .trim()
+    .toLowerCase()
+    .replace(/^hsk\s*/, '')
+    .replace(/[–—]/g, '-')
+    .replace(/\s+/g, '');
+  if (!raw) return { cacheKey: '', keys: [] };
+  if (raw === 'all' || raw === '1-9') {
+    return { cacheKey: 'all', keys: ALL_HSK3_LEVEL_KEYS };
+  }
+  if (raw === '1-2') return { cacheKey: '1-2', keys: ['1', '2'] };
+  if (raw === '3-4') return { cacheKey: '3-4', keys: ['3', '4'] };
+  if (raw === '5-6') return { cacheKey: '5-6', keys: ['5', '6'] };
+  if (raw === '7-9' || raw === '7' || raw === '8' || raw === '9') {
+    return { cacheKey: '7-9', keys: ['7-9'] };
+  }
+  if (/^[1-6]$/.test(raw)) {
+    return { cacheKey: raw, keys: [raw] };
+  }
+  return { cacheKey: '', keys: [] };
+}
+
+function buildSingleHsk3LevelPool(lvKey) {
+  const cached = state.hsk3PoolCache.get(lvKey);
+  if (cached) return cached;
+
+  const hskLabel = HSK3_LEVEL_TO_LABEL[lvKey] || '';
+  const out = [];
+
+  if (state.hsk3Loaded && state.hsk3LevelsRaw?.levels && Array.isArray(state.hsk3LevelsRaw.levels[lvKey])) {
+    const rows = state.hsk3LevelsRaw.levels[lvKey];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!Array.isArray(row) || !row[0]) continue;
+      const w = String(row[0]);
+      const idxRec = state.exactRecordMap.get(w) || null;
+      const curated = state.curatedRich[w] || null;
+      const rank = Number.isFinite(Number(row[1])) && Number(row[1]) > 0
+        ? Number(row[1])
+        : (idxRec?.rank || curated?.rank || 999999);
+      out.push({
+        w,
+        tr: toTraditional(w, curated?.tr || ''),
+        py: idxRec?.py || curated?.py || '',
+        hv: idxRec?.hv || curated?.hv || '',
+        vi: idxRec?.vi || curated?.vi || '',
+        hsk: hskLabel,
+        pos: String(row[2] || ''),
+        freq: rank,
+        rank,
+        mw: String(row[3] || ''),
+      });
+    }
+  } else {
+    // Graceful fallback from loaded searchRecords + curatedRecords when hsk3_levels.json is not yet loaded
+    const seen = new Set();
+    const fallbackRecs = [];
+    for (let i = 0; i < state.searchRecords.length; i += 1) {
+      const rec = state.searchRecords[i];
+      if (rec.hskLevel === lvKey && !seen.has(rec.w)) {
+        seen.add(rec.w);
+        fallbackRecs.push(rec);
+      }
+    }
+    for (let i = 0; i < state.curatedRecords.length; i += 1) {
+      const rec = state.curatedRecords[i];
+      if (rec.hskLevel === lvKey && !seen.has(rec.w)) {
+        seen.add(rec.w);
+        fallbackRecs.push(rec);
+      }
+    }
+    fallbackRecs.sort((a, b) => (a.rank || 999999) - (b.rank || 999999));
+    for (let i = 0; i < fallbackRecs.length; i += 1) {
+      const rec = fallbackRecs[i];
+      const curated = state.curatedRich[rec.w] || null;
+      const rank = rec.rank || 999999;
+      out.push({
+        w: rec.w,
+        tr: toTraditional(rec.w, curated?.tr || ''),
+        py: rec.py || '',
+        hv: rec.hv || '',
+        vi: rec.vi || '',
+        hsk: hskLabel,
+        pos: '',
+        freq: rank,
+        rank,
+        mw: '',
+      });
+    }
+  }
+
+  state.hsk3PoolCache.set(lvKey, out);
+  return out;
+}
+
+/**
+ * Returns O(1)-cached official HSK 3.0 word pool for level `1..6`, `'1'..'6'`, `'7-9'`,
+ * `'HSK 1'..'HSK 6'`, `'HSK 7-9'`, `'1-2'`, `'3-4'`, `'5-6'`, or `'all'`.
+ * Combines `hsk3_levels.json` with `state.exactRecordMap` (falls back to `searchRecords` if unloaded).
+ */
+export function getHsk3LevelPool(level) {
+  const { cacheKey, keys } = resolveHsk3LevelRequest(level);
+  if (!cacheKey || keys.length === 0) return [];
+  const cached = state.hsk3PoolCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (keys.length === 1) {
+    return buildSingleHsk3LevelPool(keys[0]);
+  }
+
+  const combined = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const part = buildSingleHsk3LevelPool(keys[i]);
+    for (let j = 0; j < part.length; j += 1) {
+      combined.push(part[j]);
+    }
+  }
+  state.hsk3PoolCache.set(cacheKey, combined);
+  return combined;
+}
+
+export const getHskWordsByLevel = getHsk3LevelPool;
+
+/**
+ * Synchronous O(1) dictionary index lookup (with Traditional -> Simplified fallback).
+ * Returns `{ w, tr, py, hv, vi, hsk, rank, pos, mw } | null`.
+ */
+export function getIndexEntrySync(hanzi) {
+  const raw = String(hanzi || '').trim();
+  if (!raw) return null;
+
+  let key = raw;
+  let rec = state.exactRecordMap.get(key) || null;
+  if (!rec && HANZI_CHAR_RE.test(raw)) {
+    const simp = toSimplified(raw);
+    if (simp !== raw) {
+      rec = state.exactRecordMap.get(simp) || null;
+      if (rec) key = simp;
+    }
+  }
+
+  if (rec) {
+    const hskMeta = state.hsk3MetaByWord.get(rec.w) || null;
+    const curated = state.curatedRich[rec.w] || null;
+    return {
+      w: rec.w,
+      tr: toTraditional(rec.w, curated?.tr || ''),
+      py: rec.py || curated?.py || '',
+      hv: rec.hv || curated?.hv || '',
+      vi: rec.vi || curated?.vi || '',
+      hsk: rec.hsk || hskMeta?.hsk || curated?.hsk || '',
+      rank: rec.rank < 999999 ? rec.rank : (hskMeta?.rank || curated?.rank || 999999),
+      pos: hskMeta?.pos || '',
+      mw: hskMeta?.mw || '',
+    };
+  }
+
+  // Fallback to curatedRich if searchIndex was not loaded
+  let curated = Object.prototype.hasOwnProperty.call(state.curatedRich, raw) ? state.curatedRich[raw] : null;
+  if (!curated && HANZI_CHAR_RE.test(raw)) {
+    const simp = toSimplified(raw);
+    if (simp !== raw && Object.prototype.hasOwnProperty.call(state.curatedRich, simp)) {
+      curated = state.curatedRich[simp];
+      key = simp;
+    }
+  }
+  if (!curated) return null;
+
+  const hskMeta = state.hsk3MetaByWord.get(key) || null;
+  return {
+    w: key,
+    tr: toTraditional(key, curated.tr || ''),
+    py: String(curated.py || (Array.isArray(curated.pys) ? curated.pys[0] : '') || ''),
+    hv: String(curated.hv || ''),
+    vi: String(curated.vi || curated.pos_defs?.[0]?.items?.[0]?.vi || ''),
+    hsk: String(curated.hsk || hskMeta?.hsk || ''),
+    rank: Number.isFinite(Number(curated.rank)) && Number(curated.rank) > 0
+      ? Number(curated.rank)
+      : (hskMeta?.rank || 999999),
+    pos: hskMeta?.pos || '',
+    mw: hskMeta?.mw || '',
+  };
+}
+
+/**
+ * O(1) dictionary membership check across primary + extended index (and curated entries).
+ */
+export function hasDictWord(hanzi) {
+  const raw = String(hanzi || '').trim();
+  if (!raw) return false;
+  if (state.exactRecordMap.has(raw) || Object.prototype.hasOwnProperty.call(state.curatedRich, raw)) {
+    return true;
+  }
+  if (HANZI_CHAR_RE.test(raw)) {
+    const simp = toSimplified(raw);
+    if (simp !== raw) {
+      return state.exactRecordMap.has(simp) || Object.prototype.hasOwnProperty.call(state.curatedRich, simp);
+    }
+  }
+  return false;
+}
+
+/**
+ * O(1) frequency rank lookup (`state.exactRecordMap.get(hanzi)?.rank ?? 999999`).
+ */
+export function getWordRank(hanzi) {
+  const raw = String(hanzi || '').trim();
+  if (!raw) return 999999;
+  let rec = state.exactRecordMap.get(raw) || null;
+  if (!rec && HANZI_CHAR_RE.test(raw)) {
+    const simp = toSimplified(raw);
+    if (simp !== raw) {
+      rec = state.exactRecordMap.get(simp) || null;
+    }
+  }
+  if (rec && Number.isFinite(rec.rank) && rec.rank > 0) {
+    return rec.rank;
+  }
+  const hskMeta = state.hsk3MetaByWord.get(raw);
+  if (hskMeta && Number.isFinite(hskMeta.rank) && hskMeta.rank > 0) {
+    return hskMeta.rank;
+  }
+  return 999999;
+}
+
+/**
+ * Cached once per index load: returns single Hanzi characters grouped by frequency rank bands:
+ * - `band0`: rank <= 2500
+ * - `band1`: 2501..8000
+ * - `band2`: 8001..25000
+ * Excludes archaic/rare characters with `rank > 25000`.
+ */
+export function getSingleCharsByFreqBands() {
+  if (state.singleCharsByFreqBands) {
+    return state.singleCharsByFreqBands;
+  }
+  const b0 = [];
+  const b1 = [];
+  const b2 = [];
+  const seen = new Set();
+
+  const collect = (records) => {
+    for (let i = 0; i < records.length; i += 1) {
+      const rec = records[i];
+      if (!rec || !rec.w || seen.has(rec.w)) continue;
+      // Fast single-codepoint Hanzi check (supports BMP and CJK Ext-B surrogate pairs)
+      if (rec.w.length > 2) continue;
+      if (rec.w.length === 2 && rec.w.codePointAt(0) <= 0xffff) continue;
+      if (!HANZI_CHAR_RE.test(rec.w)) continue;
+
+      const rank = Number(rec.rank);
+      if (!Number.isFinite(rank) || rank <= 0 || rank > 25000) continue;
+
+      seen.add(rec.w);
+      if (rank <= 2500) b0.push({ w: rec.w, rank });
+      else if (rank <= 8000) b1.push({ w: rec.w, rank });
+      else b2.push({ w: rec.w, rank });
+    }
+  };
+
+  collect(state.searchRecords);
+  collect(state.curatedRecords);
+
+  b0.sort((a, b) => a.rank - b.rank);
+  b1.sort((a, b) => a.rank - b.rank);
+  b2.sort((a, b) => a.rank - b.rank);
+
+  state.singleCharsByFreqBands = {
+    band0: b0.map((x) => x.w),
+    band1: b1.map((x) => x.w),
+    band2: b2.map((x) => x.w),
+  };
+  return state.singleCharsByFreqBands;
+}
+
+function normalizeTopicBandKey(band) {
+  const raw = String(band || '').trim().toLowerCase().replace(/[–—]/g, '-').replace(/\s+/g, '');
+  if (!raw || raw === 'all') return '';
+  if (raw === '1-2' || raw === 'hsk1-2') return 'hsk1-2';
+  if (raw === '3-4' || raw === 'hsk3-4') return 'hsk3-4';
+  if (raw === '5-6' || raw === 'hsk5-6') return 'hsk5-6';
+  if (raw === '7-9' || raw === 'hsk7-9') return 'hsk7-9';
+  return raw;
+}
+
+/**
+ * Hydrates `data/study/topics_1600.json` directly into memory and builds its fast search index.
+ * Returns normalized payload containing both `total` and `total_topics` (or `null` if invalid).
+ */
+export function hydrateStudyTopics1600(payload) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.topics)) {
+    return null;
+  }
+  const total = Number(payload.total ?? payload.total_topics ?? payload.topics.length) || payload.topics.length;
+  const normalized = {
+    ...payload,
+    total,
+    total_topics: total,
+  };
+  state.studyTopics1600 = normalized;
+  state.studyTopicsSearchIndex = payload.topics.map((topic, idx) => ({
+    idx,
+    topic,
+    idNorm: String(topic?.id || '').toLowerCase(),
+    bandNorm: normalizeTopicBandKey(topic?.b),
+    catRaw: String(topic?.c || ''),
+    catNorm: normalizeVi(topic?.c || ''),
+    tvNorm: normalizeVi(topic?.tv || ''),
+    tc: String(topic?.tc || ''),
+    descNorm: normalizeVi(topic?.d || ''),
+    gramNorm: normalizeVi(topic?.g || ''),
+    qText: String(topic?.q || ''),
+    wordsJoined: Array.isArray(topic?.w) ? topic.w.join(' ') : '',
+  }));
+  return normalized;
+}
+
+/**
+ * Lazy-fetch singleton loader for `data/study/topics_1600.json`.
+ * Returns payload guaranteed to expose both `total` and `total_topics`.
+ */
+export async function getStudyTopics1600(baseUrl) {
+  if (state.studyTopics1600) {
+    return state.studyTopics1600;
+  }
+  if (state.studyTopicsPromise) {
+    return state.studyTopicsPromise;
+  }
+
+  const url = resolveTopics1600Url(baseUrl);
+  state.studyTopicsPromise = (async () => {
+    const raw = await safeFetchJson(url);
+    state.studyTopicsPromise = null;
+    const hydrated = hydrateStudyTopics1600(raw);
+    if (hydrated) return hydrated;
+    return {
+      version: '4.0.0',
+      total: 0,
+      total_topics: 0,
+      bands: {},
+      categories: [],
+      band_categories: {},
+      topics: [],
+    };
+  })();
+
+  return state.studyTopicsPromise;
+}
+
+export const loadStudyTopics1600 = getStudyTopics1600;
+
+/**
+ * Fast synchronous filter/search over hydrated `topics_1600.json` by query, band, and category.
+ */
+export function searchStudyTopics(query = '', band = 'all', category = 'all', limit = 0) {
+  const index = state.studyTopicsSearchIndex;
+  if (!Array.isArray(index) || index.length === 0) return [];
+
+  const bandFilter = normalizeTopicBandKey(band);
+  const rawCat = String(category || '').trim();
+  const catFilterNorm = rawCat && rawCat.toLowerCase() !== 'all' ? normalizeVi(rawCat) : '';
+  const qRaw = String(query || '').trim();
+  const hasHanzi = HANZI_CHAR_RE.test(qRaw);
+  const qSimp = hasHanzi ? toSimplified(qRaw) : qRaw;
+  const qNorm = normalizeVi(qRaw);
+  const qTokens = !hasHanzi && qNorm.includes(' ') ? qNorm.split(' ').filter(Boolean) : null;
+  const maxItems = Number(limit) > 0 ? Math.floor(Number(limit)) : 0;
+
+  if (!qRaw) {
+    const filtered = [];
+    for (let i = 0; i < index.length; i += 1) {
+      const item = index[i];
+      if (bandFilter && item.bandNorm !== bandFilter) continue;
+      if (catFilterNorm && item.catNorm !== catFilterNorm) continue;
+      filtered.push(item.topic);
+      if (maxItems > 0 && filtered.length >= maxItems) break;
+    }
+    return filtered;
+  }
+
+  const scored = [];
+  for (let i = 0; i < index.length; i += 1) {
+    const item = index[i];
+    if (bandFilter && item.bandNorm !== bandFilter) continue;
+    if (catFilterNorm && item.catNorm !== catFilterNorm) continue;
+
+    let score = 0;
+    if (hasHanzi) {
+      if (item.tc.includes(qSimp) || (qSimp !== qRaw && item.tc.includes(qRaw))) {
+        score = 100;
+      } else if (item.wordsJoined.includes(qSimp) || (qSimp !== qRaw && item.wordsJoined.includes(qRaw))) {
+        score = 80;
+      } else if (item.qText.includes(qSimp) || (qSimp !== qRaw && item.qText.includes(qRaw))) {
+        score = 60;
+      }
+    } else if (qNorm) {
+      if (item.tvNorm === qNorm) {
+        score = 120;
+      } else if (item.tvNorm.startsWith(qNorm)) {
+        score = 100;
+      } else if (item.tvNorm.includes(qNorm)) {
+        score = 85;
+      } else if (item.catNorm.includes(qNorm)) {
+        score = 70;
+      } else if (item.descNorm.includes(qNorm)) {
+        score = 55;
+      } else if (item.gramNorm.includes(qNorm)) {
+        score = 45;
+      } else if (item.idNorm === qNorm) {
+        score = 90;
+      } else if (qTokens && qTokens.length > 1) {
+        const hay = `${item.tvNorm} ${item.catNorm} ${item.descNorm} ${item.gramNorm}`;
+        let allHit = true;
+        for (let t = 0; t < qTokens.length; t += 1) {
+          if (!hay.includes(qTokens[t])) {
+            allHit = false;
+            break;
+          }
+        }
+        if (allHit) score = 50;
+      }
+    }
+
+    if (score > 0) {
+      scored.push({ topic: item.topic, score, idx: item.idx });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const sliced = maxItems > 0 ? scored.slice(0, maxItems) : scored;
+  return sliced.map((x) => x.topic);
+}
+
+function isViSegmentExact(viRawOrSegs, qNorm, hasViDiacritics = false, startIdx = 0) {
+  if (!viRawOrSegs || !qNorm) return false;
+  if (isSingleCharPlainLatin(qNorm, hasViDiacritics)) return false;
+  const segs = Array.isArray(viRawOrSegs)
+    ? viRawOrSegs
+    : (typeof viRawOrSegs === 'object' ? viRawOrSegs.segmentsNorm : cleanViForSearch(viRawOrSegs).segmentsNorm);
+  if (!Array.isArray(segs)) return false;
+  for (let i = startIdx; i < segs.length; i += 1) {
+    if (segs[i] === qNorm) return true;
   }
   return false;
 }
 
 function scoreRecord(rec, ctx) {
-  const { qRaw, qSimp, qNorm, qCompact, hasHanzi, hasViDiacritics, mode } = ctx;
+  const { qRaw, qRawLower, qSimp, qNorm, spaceQNorm, qCompact, hasHanzi, hasViDiacritics, mode, singleCharPlainLatin } = ctx;
   let score = 0;
   let matchType = '';
 
@@ -1083,19 +1847,19 @@ function scoreRecord(rec, ctx) {
       return null;
     }
   } else {
-    const cnBias = mode === 'cn' ? 1800 : mode === 'vi' ? -900 : 0;
-    const viBias = mode === 'vi' ? 2000 : mode === 'cn' ? -900 : hasViDiacritics ? 900 : 0;
+    const cnBias = mode === 'cn' ? 1800 : mode === 'vi' ? -1800 : 0;
+    const viBias = mode === 'vi' ? 2000 : mode === 'cn' ? -1200 : hasViDiacritics ? 900 : 0;
 
-    // 1. Pinyin check (when mode !== 'vi' OR fallback)
+    // 1. Pinyin check
     if (qCompact && rec.pyCompact) {
       if (rec.pyCompact === qCompact || rec.pySpaced === qNorm) {
-        const s = 8600 + cnBias;
+        const s = 8800 + cnBias;
         if (s > score) {
           score = s;
           matchType = 'pinyin_exact';
         }
       } else if (rec.pyCompact.startsWith(qCompact) || rec.pySpaced.startsWith(qNorm)) {
-        const s = 5400 + cnBias;
+        const s = 7200 + cnBias;
         if (s > score) {
           score = s;
           matchType = 'pinyin_prefix';
@@ -1107,20 +1871,26 @@ function scoreRecord(rec, ctx) {
     if (qNorm && rec.hvNorm) {
       const hvIdx = rec.hvNorm.indexOf(qNorm);
       if (hvIdx !== -1) {
-        if (rec.hvNorm === qNorm) {
+        if (!singleCharPlainLatin && rec.hvNorm === qNorm) {
           const s = 8100 + Math.round(cnBias * 0.6);
           if (s > score) {
             score = s;
             matchType = 'han_viet_exact';
           }
-        } else if (hvIdx === 0 || rec.hvNorm.charCodeAt(hvIdx - 1) === 32) {
+        } else if (hvIdx === 0) {
           const s = 4800 + Math.round(cnBias * 0.5);
           if (s > score) {
             score = s;
             matchType = 'han_viet_prefix';
           }
+        } else if (rec.hvNorm.charCodeAt(hvIdx - 1) === 32) {
+          const s = 3200 + Math.round(cnBias * 0.5);
+          if (s > score) {
+            score = s;
+            matchType = 'han_viet_prefix';
+          }
         } else if (qNorm.length >= 2) {
-          const s = 2600 + Math.round(cnBias * 0.3);
+          const s = 2200 + Math.round(cnBias * 0.3);
           if (s > score) {
             score = s;
             matchType = 'han_viet_contains';
@@ -1129,28 +1899,59 @@ function scoreRecord(rec, ctx) {
       }
     }
 
-    // 3. Vietnamese meaning check (fast substring pre-filter avoids segment splitting on 99% records)
-    if (qNorm && rec.viNorm) {
-      const viIdx = rec.viNorm.indexOf(qNorm);
-      if (viIdx !== -1) {
-        if (rec.viNorm === qNorm || isViSegmentExact(rec.vi, qNorm)) {
-          const s = 9000 + viBias;
-          if (s > score) {
-            score = s;
-            matchType = 'vi_exact';
+    // 3. Vietnamese meaning check on cleaned primary/secondary segments (fast substring pre-filter)
+    const fullNorm = rec.viNorm;
+    if (qNorm && fullNorm && fullNorm.indexOf(qNorm) !== -1) {
+      const primaryNorm = rec.viPrimaryNorm || '';
+      const secondaryNorm = rec.viSecondaryNorm || '';
+      const segs = rec.viSegmentsNorm || [];
+
+      let viBase = 0;
+      let viType = '';
+
+      if (!singleCharPlainLatin && primaryNorm === qNorm) {
+        viBase = 9200;
+        viType = 'vi_primary_exact';
+      } else if (primaryNorm.startsWith(qNorm)) {
+        viBase = 7300;
+        viType = 'vi_primary_prefix';
+      } else if (segs.length > 1 && isViSegmentExact(segs, qNorm, hasViDiacritics, 1)) {
+        viBase = 6100;
+        viType = 'vi_secondary_exact';
+      } else {
+        let secPrefix = false;
+        for (let i = 1; i < segs.length; i += 1) {
+          if (segs[i].startsWith(qNorm)) {
+            secPrefix = true;
+            break;
           }
-        } else if (viIdx === 0 || rec.viNorm.charCodeAt(viIdx - 1) === 32 || rec.viNorm.indexOf(' ' + qNorm) !== -1) {
-          const s = 5800 + viBias;
-          if (s > score) {
-            score = s;
-            matchType = 'vi_prefix';
-          }
+        }
+        if (secPrefix) {
+          viBase = 4600;
+          viType = 'vi_secondary_prefix';
+        } else if (primaryNorm.indexOf(spaceQNorm) !== -1) {
+          viBase = 3400;
+          viType = 'vi_primary_word';
+        } else if (secondaryNorm && secondaryNorm.indexOf(spaceQNorm) !== -1) {
+          viBase = 2800;
+          viType = 'vi_secondary_word';
         } else {
-          const s = 3300 + viBias;
-          if (s > score) {
-            score = s;
-            matchType = 'vi_contains';
-          }
+          viBase = qNorm.length >= 2 ? 1800 : 1200;
+          viType = 'vi_contains';
+        }
+      }
+
+      if (viBase > 0) {
+        let s = viBase + viBias;
+        // Prefer exact Vietnamese diacritics match when user explicitly typed tones
+        if (hasViDiacritics && rec.viPrimary) {
+          const pLow = rec.viPrimary.toLowerCase();
+          if (pLow === qRawLower) s += 160;
+          else if (pLow.startsWith(qRawLower)) s += 100;
+        }
+        if (s > score) {
+          score = s;
+          matchType = viType;
         }
       }
     }
@@ -1158,13 +1959,11 @@ function scoreRecord(rec, ctx) {
     if (score <= 0) return null;
   }
 
-  // Quality & popularity tie-breakers
-  if (rec.isCurated) score += 500;
+  // Quality & popularity tie-breakers (v4.0 HSK 3.0 frequency-first)
+  if (rec.isCurated) score += 60;
   if (rec.inNotebook) score += 400;
-  if (rec.hsk) score += 220;
-  if (rec.rank && rec.rank < 999999) {
-    score += Math.max(0, 420 - Math.log10(rec.rank + 1) * 70);
-  }
+  score += rec.hskBonus !== undefined ? rec.hskBonus : getHskBonus(rec.hsk);
+  score += rec.rankBonus !== undefined ? rec.rankBonus : computeRankBonus(rec.rank);
   score -= rec.w.length * 14;
 
   return { score, matchType };
@@ -1199,6 +1998,7 @@ function getNotebookSearchRecords() {
     if (!item || item.status === 'archived' || !item.hanzi) continue;
     const vi = String(item.meaning_vi || '');
     const hv = String(item.sino_vi || '');
+    const viClean = cleanViForSearch(vi);
     out.push({
       w: item.hanzi,
       py: String(item.pinyin || ''),
@@ -1207,9 +2007,16 @@ function getNotebookSearchRecords() {
       hv,
       hvNorm: normalizeVi(hv),
       vi,
-      viNorm: normalizeVi(vi),
+      viNorm: viClean.fullNorm,
+      viPrimary: viClean.primary,
+      viPrimaryNorm: viClean.primaryNorm,
+      viSecondaryNorm: viClean.secondaryNorm,
+      viSegmentsNorm: viClean.segmentsNorm,
       hsk: '',
+      hskLevel: '',
+      hskBonus: 0,
       rank: 1500,
+      rankBonus: computeRankBonus(1500),
       isCurated: false,
       inNotebook: true,
     });
@@ -1267,23 +2074,106 @@ export function searchBilingual(query, mode = 'auto', limit = 16) {
   const hasViDiacritics = VI_DIACRITIC_RE.test(qRaw);
   const qNorm = normalizeVi(qRaw);
   const qCompact = normalizePinyinCompact(qRaw);
+  const singleCharPlainLatin = isSingleCharPlainLatin(qNorm, hasViDiacritics);
 
-  const ctx = { qRaw, qSimp, qNorm, qCompact, hasHanzi, hasViDiacritics, mode: normalizedMode };
+  const ctx = {
+    qRaw,
+    qRawLower: qRaw.toLowerCase(),
+    qSimp,
+    qNorm,
+    spaceQNorm: ' ' + qNorm,
+    qCompact,
+    hasHanzi,
+    hasViDiacritics,
+    singleCharPlainLatin,
+    mode: normalizedMode,
+  };
+
+  const needAutoInterleave =
+    normalizedMode === 'auto' && !hasHanzi && !hasViDiacritics && qNorm.length >= 1 && qNorm.length <= 2;
 
   // Keep a small bounded top-K pool (deduplicated by Hanzi word)
-  const poolCap = maxItems * 3;
+  const poolCap = Math.max(maxItems * 3, 36);
   const topByWord = new Map();
   let minScoreInPool = -Infinity;
+
+  // Dedicated Top-6 interleaving side-pools so neither Pinyin HSK 1-3 nor VI-primary HSK 1-3 is ever evicted
+  const pyQuotaMap = needAutoInterleave ? new Map() : null;
+  const viQuotaMap = needAutoInterleave ? new Map() : null;
+  const quotaCap = 12;
+
+  const upsertCandidate = (map, rec, score, matchType, cap) => {
+    const existing = map.get(rec.w);
+    if (existing) {
+      if (score > existing._score) {
+        existing._score = score;
+        existing.match_type = matchType;
+      }
+      if (!existing.py && rec.py) existing.py = rec.py;
+      if (!existing.hv && rec.hv) existing.hv = rec.hv;
+      if (!existing.vi && rec.vi) existing.vi = rec.vi;
+      if (!existing.hsk && rec.hsk) existing.hsk = rec.hsk;
+      if (rec.rank < existing.rank) existing.rank = rec.rank;
+      if (rec.inNotebook) existing.in_notebook = true;
+      return;
+    }
+    map.set(rec.w, {
+      w: rec.w,
+      py: rec.py || '',
+      hv: rec.hv || '',
+      vi: rec.vi || '',
+      hsk: rec.hsk || '',
+      rank: rec.rank || 999999,
+      match_type: matchType,
+      in_notebook: Boolean(rec.inNotebook || notebookSet.has(rec.w)),
+      _score: score,
+    });
+    if (cap && map.size > cap * 2) {
+      const sorted = Array.from(map.values()).sort((a, b) => b._score - a._score || a.rank - b.rank);
+      map.clear();
+      for (let i = 0; i < cap; i += 1) {
+        map.set(sorted[i].w, sorted[i]);
+      }
+    }
+  };
 
   const consider = (rec) => {
     const scored = scoreRecord(rec, ctx);
     if (!scored) return;
+
+    if (needAutoInterleave && isHsk1to3Key(rec.hskLevel)) {
+      const bonus =
+        (rec.isCurated ? 60 : 0) +
+        (rec.inNotebook ? 400 : 0) +
+        rec.hskBonus +
+        rec.rankBonus -
+        rec.w.length * 14;
+
+      // Track Pinyin HSK 1-3 candidates
+      if (qCompact && rec.pyCompact) {
+        if (rec.pyCompact === qCompact || rec.pySpaced === qNorm) {
+          upsertCandidate(pyQuotaMap, rec, 8800 + bonus, 'pinyin_exact', quotaCap);
+        } else if (rec.pyCompact.startsWith(qCompact) || rec.pySpaced.startsWith(qNorm)) {
+          upsertCandidate(pyQuotaMap, rec, 7200 + bonus, 'pinyin_prefix', quotaCap);
+        }
+      }
+
+      // Track VI-primary HSK 1-3 candidates
+      const pNorm = rec.viPrimaryNorm || '';
+      if (pNorm) {
+        if (!singleCharPlainLatin && pNorm === qNorm) {
+          upsertCandidate(viQuotaMap, rec, 9200 + bonus, 'vi_primary_exact', quotaCap);
+        } else if (pNorm.startsWith(qNorm)) {
+          upsertCandidate(viQuotaMap, rec, 7300 + bonus, 'vi_primary_prefix', quotaCap);
+        }
+      }
+    }
+
     if (topByWord.size >= poolCap && scored.score <= minScoreInPool && !topByWord.has(rec.w)) {
       return;
     }
     const existing = topByWord.get(rec.w);
     if (existing) {
-      // Merge richer fields & keep highest score
       if (scored.score > existing._score) {
         existing._score = scored.score;
         existing.match_type = scored.matchType;
@@ -1310,7 +2200,7 @@ export function searchBilingual(query, mode = 'auto', limit = 16) {
     });
 
     if (topByWord.size > poolCap * 1.5) {
-      const sorted = Array.from(topByWord.values()).sort((a, b) => b._score - a._score);
+      const sorted = Array.from(topByWord.values()).sort((a, b) => b._score - a._score || a.rank - b.rank);
       topByWord.clear();
       for (let i = 0; i < poolCap; i += 1) {
         topByWord.set(sorted[i].w, sorted[i]);
@@ -1329,9 +2219,58 @@ export function searchBilingual(query, mode = 'auto', limit = 16) {
     consider(state.searchRecords[i]);
   }
 
-  const ranked = Array.from(topByWord.values())
-    .sort((a, b) => b._score - a._score || a.rank - b.rank)
-    .slice(0, maxItems);
+  let ranked = Array.from(topByWord.values()).sort((a, b) => b._score - a._score || a.rank - b.rank);
+
+  // Quota Interleaving Top 6 in 'auto' mode for short accentless Latin queries (<= 2 chars):
+  // guarantee >= 2 Pinyin HSK 1-3 AND >= 2 VI-primary HSK 1-3 within Top 6 when available.
+  if (needAutoInterleave && maxItems >= 2 && pyQuotaMap.size > 0 && viQuotaMap.size > 0) {
+    const pyList = Array.from(pyQuotaMap.values()).sort((a, b) => b._score - a._score || a.rank - b.rank);
+    const viList = Array.from(viQuotaMap.values()).sort((a, b) => b._score - a._score || a.rank - b.rank);
+
+    const interleaved = [];
+    const used = new Set();
+    const firstIsPy = pyList[0]._score > viList[0]._score;
+    const primaryList = firstIsPy ? pyList : viList;
+    const secondaryList = firstIsPy ? viList : pyList;
+
+    // Prefer pure non-overlapping items for the secondary quota first so match_type & prefix checks both pass
+    const pickNext = (list, excludeSet) => {
+      for (let i = 0; i < list.length; i += 1) {
+        if (!used.has(list[i].w) && (!excludeSet || !excludeSet.has(list[i].w))) {
+          return list[i];
+        }
+      }
+      for (let i = 0; i < list.length; i += 1) {
+        if (!used.has(list[i].w)) return list[i];
+      }
+      return null;
+    };
+
+    const primaryWordSet = new Set(primaryList.slice(0, 4).map((x) => x.w));
+    const quotaEach = Math.min(2, Math.floor(Math.min(6, maxItems) / 2));
+
+    for (let round = 0; round < quotaEach; round += 1) {
+      const a = pickNext(primaryList, null);
+      if (a && interleaved.length < maxItems) {
+        used.add(a.w);
+        interleaved.push(a);
+      }
+      const b = pickNext(secondaryList, primaryWordSet);
+      if (b && interleaved.length < maxItems) {
+        used.add(b.w);
+        interleaved.push(b);
+      }
+    }
+
+    for (let i = 0; i < ranked.length && interleaved.length < maxItems; i += 1) {
+      if (used.has(ranked[i].w)) continue;
+      used.add(ranked[i].w);
+      interleaved.push(ranked[i]);
+    }
+    ranked = interleaved;
+  } else {
+    ranked = ranked.slice(0, maxItems);
+  }
 
   // Trigger background load of extended 24k index if no strong match found yet
   const bestScore = ranked.length > 0 ? ranked[0]._score : 0;

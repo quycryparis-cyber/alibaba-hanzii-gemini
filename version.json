@@ -1,6 +1,6 @@
 {
-  "version": "v3.0.0",
-  "batch": "3.0-super-720k-traditional-vanphong",
-  "app_name": "Alibaba Hanzii x Gemini",
-  "updated_at": "2026-12-31T09:20:00+07:00"
+  "version": "v4.0.0",
+  "batch": "4.0-hancidian-arial-hsk600-topics1600",
+  "app_name": "HanCidian 汉典",
+  "updated_at": "2026-12-31T17:15:00+07:00"
 }

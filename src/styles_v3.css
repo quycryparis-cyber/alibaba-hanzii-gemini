@@ -8,8 +8,18 @@
 /* ==========================================================================
    1. GLOBAL BLUR / CLICK-TO-PEEK (Hide Pinyin & Hide Vietnamese)
    ========================================================================== */
-body.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
-html.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
+body.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+html.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
+html.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
+body.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
+html.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
+body.vp-hide-ex-pinyin .v3-practice-root .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin .hsk-exam-studio .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin .topics1600-studio .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin #dpane-practice .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+body.vp-hide-ex-pinyin #tab-homework .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
+.exercise-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 body.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked),
 html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked) {
   filter: blur(5px);
@@ -21,12 +31,30 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked) {
   border-radius: 5px;
 }
 
-body.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
-html.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
+body.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+html.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
+html.vp-hide-ex-pinyin .v3-practice-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
+html.vp-hide-ex-pinyin .hsk-exam-scope .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .v3-practice-root .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .hsk-exam-studio .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin .topics1600-studio .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin #dpane-practice .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+body.vp-hide-ex-pinyin #tab-homework .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
+.exercise-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 body.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover,
 html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
   filter: blur(3.2px);
   opacity: 0.56;
+}
+
+.vp-pinyin.vp-pinyin-required,
+.vp-pinyin.vp-no-hide {
+  filter: none !important;
+  opacity: 1 !important;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .vp-pinyin.vp-peeked,
@@ -52,7 +80,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
   color: var(--coral);
   padding: 0 2px;
   border-radius: 4px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 /* ==========================================================================
@@ -146,7 +174,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 }
 
 .v3-script-code {
-  font-weight: 800;
+  font-weight: 700;
 }
 
 /* ==========================================================================
@@ -323,9 +351,9 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
   align-items: center;
   padding: 3px 9px;
   border-radius: 999px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: Arial, "Noto Sans SC", "Microsoft YaHei", sans-serif;
   font-size: 11.5px;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: 0.4px;
   background: var(--coral-bg);
   color: var(--coral);
@@ -354,7 +382,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-hero-hanzi {
   color: var(--coral);
-  font-weight: 800;
+  font-weight: 700;
   font-size: 22px;
 }
 
@@ -434,7 +462,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-q-num {
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--ink-soft);
 }
 
@@ -444,7 +472,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
   padding: 2px 9px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 800;
+  font-weight: 700;
 }
 .v3-tag-indigo { background: var(--indigo-bg); color: var(--indigo-text); }
 .v3-tag-coral { background: var(--coral-bg); color: var(--coral); }
@@ -460,7 +488,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 }
 
 .v3-opt-letter {
-  font-weight: 800;
+  font-weight: 700;
   color: var(--indigo-text);
 }
 
@@ -504,7 +532,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
   padding: 2px 8px;
   border-radius: 7px;
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .v3-tr-hint-row {
@@ -533,7 +561,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-tr-score-line {
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--ink);
   margin-bottom: 4px;
 }
@@ -567,7 +595,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-tr-ref-cn {
   font-size: 16px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--coral);
 }
 
@@ -614,7 +642,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 .v3-variant-title {
   margin: 0;
   font-size: 15.5px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--ink);
 }
 
@@ -643,7 +671,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-tf-cn {
   font-size: 16px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--ink);
 }
 
@@ -736,7 +764,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-match-hanzi {
   font-size: 17px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--coral);
   line-height: 1.25;
 }
@@ -764,7 +792,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
   border: 1px solid var(--jade);
   color: var(--jade-text);
   font-size: 13.5px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 @keyframes v3Shake {
@@ -808,7 +836,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-choice-cn {
   font-size: 16px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--coral);
 }
 
@@ -881,7 +909,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-related-hanzi {
   font-size: 18px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--coral);
 }
 
@@ -893,7 +921,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-related-hv {
   font-size: 11.5px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--ink-muted);
 }
 
@@ -960,7 +988,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-studio-label {
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--ink-soft);
 }
 
@@ -996,7 +1024,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 }
 
 .v3-word-chip-cn {
-  font-weight: 800;
+  font-weight: 700;
   color: var(--coral);
 }
 
@@ -1007,7 +1035,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 .v3-studio-sec-title {
   margin: 0 0 10px 0;
   font-size: 15.5px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--ink);
 }
 
@@ -1044,7 +1072,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   border: 1px solid transparent;
 }
 
@@ -1113,7 +1141,7 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 
 .v3-vp-delta {
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--jade-text);
   margin-bottom: 5px;
 }

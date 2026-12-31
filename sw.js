@@ -1,7 +1,14 @@
-const CACHE_NAME = 'alibaba-hanzii-gemini-v3.0.0';
-const DICT_INDEX_CACHE = 'alibaba-hanzii-dict-index-v3.0.0';
+const CACHE_NAME = 'hancidian-v4.0.0';
+const DICT_INDEX_CACHE = 'hancidian-dict-index-v4.0.0';
+const CONTENT_CACHE = 'hancidian-content-v4.0.0';
 const DICT_SHARDS_CACHE = 'alibaba-hanzii-shards-v2';
-const PRESERVED_CACHES = new Set([CACHE_NAME, DICT_INDEX_CACHE, DICT_SHARDS_CACHE, 'alibaba-hanzii-dict-v2.0.0']);
+const PRESERVED_CACHES = new Set([
+  CACHE_NAME,
+  DICT_INDEX_CACHE,
+  CONTENT_CACHE,
+  DICT_SHARDS_CACHE,
+  'alibaba-hanzii-dict-v2.0.0',
+]);
 
 const SHELL_ASSETS = [
   './',
@@ -10,6 +17,7 @@ const SHELL_ASSETS = [
   './assets/icon.svg',
   './src/styles.css',
   './src/styles_v3.css',
+  './src/styles_v4_hancidian.css',
   './src/app.js',
   './src/core/vocab_schema.js',
   './src/core/srs_engine.js',
@@ -24,12 +32,15 @@ const SHELL_ASSETS = [
   './src/services/display_prefs.js',
   './src/services/word_studio_engine.js',
   './src/services/procedural_exercise_engine.js',
+  './src/services/hsk3_exam_engine.js',
   './src/services/web_image_loader.js',
   './src/services/homework_ai.js',
   './src/services/reminder_streak.js',
   './src/ui/display_toolbar.js',
   './src/ui/visual_card_ui.js',
   './src/ui/word_practice_v3_ui.js',
+  './src/ui/hsk_exam_studio_ui.js',
+  './src/ui/study_topics_1600_ui.js',
   './src/ui/vanphong_badge_ui.js',
 ];
 
@@ -107,10 +118,31 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Dictionary indices & s2t_map: versioned index cache-first
+  // Dictionary indices, s2t_map & hsk3_levels: versioned index cache-first
   if (url.origin === self.location.origin && url.pathname.includes('/data/dict/')) {
     event.respondWith(
       caches.open(DICT_INDEX_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((resp) => {
+            if (resp && resp.status === 200) {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // Study Topics (1,600) & HSK 3.0 Exam Corpora (HSK 4-6): lazy versioned content cache-first
+  if (
+    url.origin === self.location.origin &&
+    (url.pathname.includes('/data/study/') || url.pathname.includes('/data/exams/'))
+  ) {
+    event.respondWith(
+      caches.open(CONTENT_CACHE).then((cache) =>
         cache.match(req).then((cached) => {
           if (cached) return cached;
           return fetch(req).then((resp) => {

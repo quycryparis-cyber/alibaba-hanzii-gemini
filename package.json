@@ -1,9 +1,9 @@
 {
   "name": "alibaba-hanzii-gemini",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "private": true,
   "type": "module",
-  "description": "Ung dung hoc tieng Trung 3 Tang (TangTocAI) dong bo so tay 'alibaba' tu Hanzii Dict voi AI Gemini cho Desktop va Mobile",
+  "description": "HanCidian — Tu dien Trung-Viet 72.000 tu, 600 de thi thu HSK 3.0 Doc-Viet, 1.600 chu de hoc tap va bai tap 0-AI dong bo so tay alibaba",
   "scripts": {
     "test": "node --test tests/*.test.js",
     "verify": "node --test tests/*.test.js"
