@@ -1,39 +1,66 @@
 /**
- * Tier 1 (0-Token) — Safe, CORS-friendly Real Web Image Loader
+ * Tier 1 (0-Token) — Bulletproof Multi-Source Real Web Image Loader (v7.0.0)
  * Pure ES Module · 0 external dependencies · Browser & Node 20+ compatible.
  *
- * Sources (100% public, CORS-safe, 0 API key):
- *   1. Wikipedia REST Summary API (zh.wikipedia.org -> vi.wikipedia.org fallback)
- *   2. Wikimedia Commons Action API (origin=*, namespace 6)
+ * Resolution Cascade (when online):
+ *   0. Cloudflare Edge Worker `/api/image-search` (Wikidata P18 + Wiki zh/en/vi + Commons + Openverse)
+ *   1. Direct `zh.wikipedia.org` REST Summary API
+ *   2. Direct `vi.wikipedia.org` REST Summary API
+ *   3. Direct `zh.wikipedia.org` Action API (`generator=search&prop=pageimages`)
+ *   4. Direct `commons.wikimedia.org` Action API (iterates ALL `commonsQueries`)
+ *   5. Direct `api.openverse.org` public CC image search
  *
  * Security & Resilience Invariants:
- *   - Hard URL allowlist: ONLY `https://upload.wikimedia.org/` images accepted.
+ *   - Strict HTTPS host allowlist (`WEB_IMAGE_ALLOWED_HOSTS` from `v3_contracts.js`),
+ *     rejecting `http://`, unlisted hosts, path traversal `..`, and `javascript:`.
  *   - Strict MIME (`image/jpeg`, `image/png`, `image/webp`), dimension (`>= 120x90`),
  *     and boilerplate filename filters (no SVG/TIF/OGG/PDF/flags/icons/maps/logos).
  *   - Zero raw HTML returned: all captions/titles/attributions stripped to plain text.
+ *   - In-flight request deduplication Map + concurrency semaphore (max 3 concurrent requests).
+ *   - Per-source rate-limit tracking (no single-source global kill switch; full circuit opens
+ *     only when all active sources are rate-limited / down).
  *   - AbortController support for instant cancellation on word switch.
- *   - 60s Circuit Breaker on HTTP 429 or 3 consecutive network errors.
  *   - 7-day LRU cache in localStorage (`alibaba_web_image_cache_v3`, max 120 words)
  *     with QuotaExceededError 50%-eviction recovery and Node.js memory fallback.
  */
 
 import {
-  POS_PROFILE_META,
+  POS_PROFILES,
   V3_STORAGE_KEYS,
-  WEB_IMAGE_ALLOWED_PREFIX,
+  WEB_IMAGE_ALLOWED_HOSTS,
 } from '../core/v3_contracts.js';
+import {
+  resolveEffectiveImageProxyUrl,
+  resolveEffectiveImageSearchUrl,
+} from '../core/runtime_config.js';
 
 export const WEB_IMAGE_CACHE_KEY = V3_STORAGE_KEYS.WEB_IMAGE_CACHE;
 export const WEB_IMAGE_CACHE_MAX_ENTRIES = 120;
 export const WEB_IMAGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-export const WEB_IMAGE_CIRCUIT_MS = 60 * 1000; // 60 seconds
+export const WEB_IMAGE_CIRCUIT_MS = 60 * 1000; // 60 seconds per-source cooldown
 const CONSECUTIVE_ERROR_THRESHOLD = 3;
-const DEFAULT_TIMEOUT_MS = 7000;
+const DEFAULT_TIMEOUT_MS = 6500;
 const MIN_IMAGE_WIDTH = 120;
 const MIN_IMAGE_HEIGHT = 90;
 const MAX_ASPECT_RATIO = 5.0;
 const MAX_IMAGES_PER_WORD = 4;
 const NEGATIVE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes memory-only miss cache
+const MAX_CONCURRENT_REQUESTS = 3;
+
+const ALLOWED_HOST_SET = new Set(
+  Array.isArray(WEB_IMAGE_ALLOWED_HOSTS)
+    ? WEB_IMAGE_ALLOWED_HOSTS.map((h) => String(h || '').toLowerCase())
+    : ['upload.wikimedia.org'],
+);
+
+const STRICT_NON_VISUAL_PROFILES = new Set([
+  POS_PROFILES.PROPER_SURNAME,
+  POS_PROFILES.SEE_ALSO_ARCHAIC,
+  POS_PROFILES.FUNCTION_WORD,
+  POS_PROFILES.MEASURE_WORD,
+]);
+
+const SOURCE_IDS = Object.freeze(['worker', 'zh_wiki', 'vi_wiki', 'wiki_search', 'commons', 'openverse']);
 
 const ALLOWED_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const ALLOWED_EXT_RE = /\.(?:jpe?g|png|webp)(?:$|[?#])/i;
@@ -62,7 +89,7 @@ const ABSTRACT_MULTI_WORDS = new Set([
 const ABSTRACT_VI_META_RE =
   /^(?:họ\s*\(|biến thể(?:\s+cũ|\s+khác)?\s+của|dị thể\s+của|chữ cũ\s+của|cách viết(?:\s+cũ)?\s+của|xem\s+thêm|xem\s+|trợ từ|liên từ|giới từ|thán từ|phó từ|lượng từ)/i;
 
-// Curated keyword hints for commerce, everyday & HSK core words to improve Wikimedia relevance
+// Curated keyword hints for commerce, everyday, HSK core & visualizable adjectives/nouns
 const CURATED_COMMONS_HINTS = Object.freeze({
   阿里巴巴: 'Alibaba Group Hangzhou',
   供应商: 'factory warehouse manufacturing',
@@ -92,14 +119,120 @@ const CURATED_COMMONS_HINTS = Object.freeze({
   电脑: 'laptop computer desk',
   手机: 'smartphone hand',
   学习: 'students studying library',
+  红: 'red color flowers sunset',
+  红色: 'red color lantern flowers',
+  蓝: 'blue sky ocean',
+  绿: 'green forest leaves',
+  漂亮: 'beautiful flower landscape',
+  美丽: 'beautiful nature scenery',
+  天气: 'weather sky clouds sunshine',
+  音乐: 'musical instruments concert',
+  下雨: 'rain drops umbrella',
+  下雪: 'winter snow trees',
+  太阳: 'sun sunshine sky',
+  月亮: 'full moon night sky',
+  猫: 'domestic cat portrait',
+  狗: 'dog portrait',
+  苹果: 'red apple fruit',
+  米饭: 'steamed white rice bowl',
 });
 
 // Module state
 let memoryCache = null; // Map<string, { ts: number, lastAccess: number, images: Array }>
-const negativeMissCache = new Map(); // Map<string, number> (timestamp)
-let circuitOpenUntil = 0;
-let consecutiveNetworkErrors = 0;
+const negativeMissCache = new Map(); // Map<string, number>
+const inFlightRequests = new Map(); // Map<string, Promise<object>>
 let storageHydrated = false;
+
+// Per-source circuit & error tracking
+const sourceStates = new Map();
+
+function getSourceState(sourceId) {
+  let st = sourceStates.get(sourceId);
+  if (!st) {
+    st = { blockedUntil: 0, consecutiveErrors: 0 };
+    sourceStates.set(sourceId, st);
+  }
+  return st;
+}
+
+function isSourceBlocked(sourceId, now = Date.now()) {
+  return now < getSourceState(sourceId).blockedUntil;
+}
+
+function tripSourceCircuit(sourceId, now = Date.now()) {
+  const st = getSourceState(sourceId);
+  st.blockedUntil = now + WEB_IMAGE_CIRCUIT_MS;
+}
+
+function recordSourceFailure(sourceId, now = Date.now()) {
+  const st = getSourceState(sourceId);
+  st.consecutiveErrors += 1;
+  if (st.consecutiveErrors >= CONSECUTIVE_ERROR_THRESHOLD) {
+    st.blockedUntil = now + WEB_IMAGE_CIRCUIT_MS;
+  }
+}
+
+function recordSourceSuccess(sourceId) {
+  const st = getSourceState(sourceId);
+  st.consecutiveErrors = 0;
+}
+
+function getAllSourcesRetryAfterMs(now = Date.now()) {
+  let minRemaining = Infinity;
+  let blockedCount = 0;
+  for (const id of SOURCE_IDS) {
+    const rem = getSourceState(id).blockedUntil - now;
+    if (rem > 0) {
+      blockedCount += 1;
+      if (rem < minRemaining) minRemaining = rem;
+    }
+  }
+  if (blockedCount === SOURCE_IDS.length && Number.isFinite(minRemaining)) {
+    return minRemaining;
+  }
+  return 0;
+}
+
+// Concurrency semaphore (max 3 concurrent fetch cascades)
+let activeConcurrency = 0;
+const concurrencyQueue = [];
+
+function acquireConcurrencySlot(signal) {
+  if (signal?.aborted) {
+    return Promise.resolve(false);
+  }
+  if (activeConcurrency < MAX_CONCURRENT_REQUESTS) {
+    activeConcurrency += 1;
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const waiter = { resolve, done: false };
+    const onAbort = () => {
+      if (waiter.done) return;
+      waiter.done = true;
+      const idx = concurrencyQueue.indexOf(waiter);
+      if (idx >= 0) concurrencyQueue.splice(idx, 1);
+      resolve(false);
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      waiter.cleanup = () => signal.removeEventListener('abort', onAbort);
+    }
+    concurrencyQueue.push(waiter);
+  });
+}
+
+function releaseConcurrencySlot() {
+  activeConcurrency = Math.max(0, activeConcurrency - 1);
+  while (activeConcurrency < MAX_CONCURRENT_REQUESTS && concurrencyQueue.length > 0) {
+    const next = concurrencyQueue.shift();
+    if (!next || next.done) continue;
+    next.done = true;
+    next.cleanup?.();
+    activeConcurrency += 1;
+    next.resolve(true);
+  }
+}
 
 function getLocalStorageSafe() {
   try {
@@ -155,7 +288,11 @@ function sanitizeHttpsPageUrl(rawUrl) {
     if (
       host === 'commons.wikimedia.org' ||
       host.endsWith('.wikipedia.org') ||
-      host === 'upload.wikimedia.org'
+      host === 'upload.wikimedia.org' ||
+      host === 'openverse.org' ||
+      host === 'www.flickr.com' ||
+      host === 'unsplash.com' ||
+      host === 'pixabay.com'
     ) {
       return parsed.href;
     }
@@ -166,25 +303,48 @@ function sanitizeHttpsPageUrl(rawUrl) {
 }
 
 /**
- * Hard URL allowlist check: ONLY accepts valid HTTPS URLs on `https://upload.wikimedia.org/`.
+ * Strict HTTPS URL allowlist check against `WEB_IMAGE_ALLOWED_HOSTS`
+ * (including `upload.wikimedia.org`, Openverse/Flickr/Unsplash/Pixabay CDNs,
+ * and Cloudflare Worker `/api/image-proxy`).
+ * Rejects `http://`, unlisted hosts, path traversal `..`, and `javascript:`.
  * @param {string} url
  * @returns {boolean}
  */
 export function isAllowedWebImageUrl(url) {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
-  if (!trimmed || !trimmed.startsWith(WEB_IMAGE_ALLOWED_PREFIX)) return false;
+  if (!trimmed || !trimmed.startsWith('https://')) return false;
   if (/[\s<>"'`\\]/.test(trimmed)) return false;
   if (trimmed.includes('..')) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
-    if (parsed.hostname.toLowerCase() !== 'upload.wikimedia.org') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_HOST_SET.has(host)) return false;
     if (!parsed.pathname || parsed.pathname.length < 4) return false;
+    if (host.endsWith('.workers.dev')) {
+      return parsed.pathname === '/api/image-proxy' && Boolean(parsed.searchParams.get('url'));
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+function buildProxyUrlFor(rawImageUrl, workerUrl = '') {
+  if (!rawImageUrl || !isAllowedWebImageUrl(rawImageUrl)) return '';
+  try {
+    const parsed = new URL(rawImageUrl);
+    if (parsed.hostname.toLowerCase().endsWith('.workers.dev')) {
+      return rawImageUrl;
+    }
+  } catch {
+    return '';
+  }
+  const proxyBase = resolveEffectiveImageProxyUrl(workerUrl);
+  if (!proxyBase) return '';
+  const candidate = `${proxyBase}?url=${encodeURIComponent(rawImageUrl)}`;
+  return isAllowedWebImageUrl(candidate) ? candidate : '';
 }
 
 function extractUrlFilenameSegments(rawUrl) {
@@ -192,8 +352,6 @@ function extractUrlFilenameSegments(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
     const segs = parsed.pathname.split('/').filter(Boolean);
-    // For thumb URLs like /wikipedia/commons/thumb/a/ab/Foo.jpg/640px-Foo.jpg,
-    // check only the file segments (last 2 segments), never host or /wikipedia/commons/
     const tail = segs.slice(-2).map((s) => {
       try {
         return decodeURIComponent(s);
@@ -207,7 +365,7 @@ function extractUrlFilenameSegments(rawUrl) {
   }
 }
 
-function isAcceptableImageCandidate({ url, thumbUrl, mime, width, height, title }) {
+function isAcceptableImageCandidate({ url, thumbUrl, mime, width, height, title, allowExtensionless = false }) {
   const effectiveUrl = thumbUrl || url;
   if (!isAllowedWebImageUrl(effectiveUrl)) return false;
   if (url && !isAllowedWebImageUrl(url)) return false;
@@ -229,8 +387,7 @@ function isAcceptableImageCandidate({ url, thumbUrl, mime, width, height, title 
   if (mime) {
     const normalizedMime = String(mime).toLowerCase().trim();
     if (!ALLOWED_MIMES.has(normalizedMime)) return false;
-  } else {
-    // When MIME is omitted (e.g., Wikipedia REST Summary), verify URL extension
+  } else if (!allowExtensionless) {
     if (!ALLOWED_EXT_RE.test(effectiveUrl)) return false;
   }
 
@@ -263,15 +420,15 @@ function cleanViTermForSearch(rawVi) {
     .filter((s) => s.length >= 2 && s.length <= 40 && !ABSTRACT_VI_META_RE.test(s));
 
   if (segments.length === 0) return '';
-  // Prefer a concise 1–4 word concrete Vietnamese phrase
   const concise = segments.find((s) => s.split(/\s+/).length <= 4) || segments[0];
   return concise;
 }
 
 /**
- * Extracts clean search keywords and guards against abstract/grammatical function words.
+ * Extracts clean search keywords and guards against grammatical particles, surnames,
+ * and archaic references while allowing concrete/visualizable adjectives & nouns.
  * @param {object|string} wordObj
- * @returns {{ hanzi: string, viTerm: string, commonsQueries: string[], isAbstract: boolean, reason: string }}
+ * @returns {{ hanzi: string, viTerm: string, enHint: string, commonsQueries: string[], isAbstract: boolean, reason: string }}
  */
 export function buildImageSearchKeywords(wordObj) {
   const isStr = typeof wordObj === 'string';
@@ -282,26 +439,29 @@ export function buildImageSearchKeywords(wordObj) {
   const profile = typeof obj.profile === 'string' ? obj.profile.trim() : '';
 
   if (!hanzi) {
-    return { hanzi: '', viTerm: '', commonsQueries: [], isAbstract: true, reason: 'empty_word' };
+    return { hanzi: '', viTerm: '', enHint: '', commonsQueries: [], isAbstract: true, reason: 'empty_word' };
   }
 
-  // 1. Explicit POS profile guard from v3_contracts
-  if (profile && POS_PROFILE_META[profile] && POS_PROFILE_META[profile].supports_web_image === false) {
+  // 1. Strict non-visual POS profile guard (surnames, archaic refs, function words, measure words)
+  // Concrete/visualizable adjectives (`adj_state`) & nouns (`noun_abstract`) are intentionally allowed!
+  if (profile && STRICT_NON_VISUAL_PROFILES.has(profile)) {
     return {
       hanzi,
       viTerm: '',
+      enHint: '',
       commonsQueries: [],
       isAbstract: true,
       reason: 'abstract_word',
     };
   }
 
-  // 2. Single-character and common multi-character function word guard
+  // 2. Single-character and common multi-character grammatical/function word guard
   const chars = Array.from(hanzi);
   if (chars.length === 1 && ABSTRACT_SINGLE_CHARS.has(hanzi)) {
     return {
       hanzi,
       viTerm: '',
+      enHint: '',
       commonsQueries: [],
       isAbstract: true,
       reason: 'abstract_word',
@@ -311,6 +471,7 @@ export function buildImageSearchKeywords(wordObj) {
     return {
       hanzi,
       viTerm: '',
+      enHint: '',
       commonsQueries: [],
       isAbstract: true,
       reason: 'abstract_word',
@@ -322,6 +483,7 @@ export function buildImageSearchKeywords(wordObj) {
     return {
       hanzi,
       viTerm: '',
+      enHint: '',
       commonsQueries: [],
       isAbstract: true,
       reason: 'abstract_word',
@@ -329,6 +491,9 @@ export function buildImageSearchKeywords(wordObj) {
   }
 
   const viTerm = cleanViTermForSearch(rawVi);
+  const enHint = Object.prototype.hasOwnProperty.call(CURATED_COMMONS_HINTS, hanzi)
+    ? CURATED_COMMONS_HINTS[hanzi]
+    : '';
   const commonsQueries = [];
   const seen = new Set();
 
@@ -341,9 +506,7 @@ export function buildImageSearchKeywords(wordObj) {
     commonsQueries.push(clean);
   };
 
-  if (Object.prototype.hasOwnProperty.call(CURATED_COMMONS_HINTS, hanzi)) {
-    pushQuery(CURATED_COMMONS_HINTS[hanzi]);
-  }
+  if (enHint) pushQuery(enHint);
   pushQuery(hanzi);
   if (viTerm && viTerm.toLowerCase() !== hanzi.toLowerCase()) {
     pushQuery(viTerm);
@@ -352,6 +515,7 @@ export function buildImageSearchKeywords(wordObj) {
   return {
     hanzi,
     viTerm,
+    enHint,
     commonsQueries,
     isAbstract: false,
     reason: '',
@@ -449,7 +613,7 @@ function persistCache(cache) {
 }
 
 /**
- * Returns cached Wikimedia image array for `hanzi` if present & within 7-day TTL, else `null`.
+ * Returns cached verified image array for `hanzi` if present & within 7-day TTL, else `null`.
  * @param {string} hanzi
  * @returns {Array<object>|null}
  */
@@ -511,13 +675,15 @@ export function clearWebImageCache() {
 }
 
 /**
- * Resets cache, circuit breaker, and error counters (for deterministic unit tests).
+ * Resets cache, per-source rate limits, in-flight map, and counters (for deterministic unit tests).
  */
 export function _resetWebImageLoaderForTests() {
   memoryCache = new Map();
   negativeMissCache.clear();
-  circuitOpenUntil = 0;
-  consecutiveNetworkErrors = 0;
+  inFlightRequests.clear();
+  sourceStates.clear();
+  activeConcurrency = 0;
+  concurrencyQueue.length = 0;
   storageHydrated = false;
   const ls = getLocalStorageSafe();
   if (ls) {
@@ -530,17 +696,34 @@ export function _resetWebImageLoaderForTests() {
 }
 
 /**
- * Returns diagnostic snapshot of circuit breaker and cache size.
+ * Returns diagnostic snapshot of per-source rate-limit state, circuit status, and cache size.
  */
 export function getWebImageLoaderStatus() {
   const now = Date.now();
   const cache = ensureCacheHydrated();
+  const retryAfterMs = getAllSourcesRetryAfterMs(now);
+  const sources = {};
+  let maxConsecutiveErrors = 0;
+  for (const id of SOURCE_IDS) {
+    const st = getSourceState(id);
+    sources[id] = {
+      blocked: now < st.blockedUntil,
+      retryAfterMs: Math.max(0, st.blockedUntil - now),
+      consecutiveErrors: st.consecutiveErrors,
+    };
+    if (st.consecutiveErrors > maxConsecutiveErrors) {
+      maxConsecutiveErrors = st.consecutiveErrors;
+    }
+  }
   return {
     cacheSize: cache.size,
     maxEntries: WEB_IMAGE_CACHE_MAX_ENTRIES,
-    circuitOpen: now < circuitOpenUntil,
-    retryAfterMs: Math.max(0, circuitOpenUntil - now),
-    consecutiveNetworkErrors,
+    circuitOpen: retryAfterMs > 0,
+    retryAfterMs,
+    consecutiveNetworkErrors: maxConsecutiveErrors,
+    inFlightCount: inFlightRequests.size,
+    activeConcurrency,
+    sources,
   };
 }
 
@@ -550,29 +733,18 @@ function isAbortError(err, externalSignal) {
   return err.name === 'AbortError' || err.code === 'ABORT_ERR';
 }
 
-function tripCircuitBreaker(now = Date.now()) {
-  circuitOpenUntil = now + WEB_IMAGE_CIRCUIT_MS;
-}
-
-function recordNetworkFailure(now = Date.now()) {
-  consecutiveNetworkErrors += 1;
-  if (consecutiveNetworkErrors >= CONSECUTIVE_ERROR_THRESHOLD) {
-    tripCircuitBreaker(now);
-  }
-}
-
-function recordNetworkSuccess() {
-  consecutiveNetworkErrors = 0;
-}
-
-async function fetchJsonSafe(url, { fetchImpl, signal, timeoutMs }) {
+async function fetchJsonSafe(url, { sourceId, fetchImpl, signal, timeoutMs }) {
   if (signal?.aborted) {
     return { status: 0, aborted: true, rateLimited: false, networkError: false, data: null };
+  }
+  if (sourceId && isSourceBlocked(sourceId)) {
+    return { status: 429, aborted: false, rateLimited: true, networkError: false, data: null, skippedBlocked: true };
   }
 
   let controller = null;
   let timer = null;
   let effectiveSignal = signal;
+  let removeAbortListener = null;
 
   if (typeof AbortController !== 'undefined') {
     controller = new AbortController();
@@ -581,7 +753,9 @@ async function fetchJsonSafe(url, { fetchImpl, signal, timeoutMs }) {
       if (signal.aborted) {
         controller.abort();
       } else {
-        signal.addEventListener('abort', () => controller.abort(), { once: true });
+        const onExtAbort = () => controller.abort();
+        signal.addEventListener('abort', onExtAbort, { once: true });
+        removeAbortListener = () => signal.removeEventListener('abort', onExtAbort);
       }
     }
     if (timeoutMs > 0) {
@@ -598,23 +772,22 @@ async function fetchJsonSafe(url, { fetchImpl, signal, timeoutMs }) {
     });
 
     if (!res) {
-      recordNetworkFailure();
+      if (sourceId) recordSourceFailure(sourceId);
       return { status: 0, aborted: false, rateLimited: false, networkError: true, data: null };
     }
 
     if (res.status === 429) {
-      tripCircuitBreaker();
+      if (sourceId) tripSourceCircuit(sourceId);
       return { status: 429, aborted: false, rateLimited: true, networkError: false, data: null };
     }
 
     if (res.status === 404) {
-      // 404 means endpoint is reachable, just no matching article
-      recordNetworkSuccess();
+      if (sourceId) recordSourceSuccess(sourceId);
       return { status: 404, aborted: false, rateLimited: false, networkError: false, data: null };
     }
 
     if (res.status >= 500) {
-      recordNetworkFailure();
+      if (sourceId) recordSourceFailure(sourceId);
       return { status: res.status, aborted: false, rateLimited: false, networkError: true, data: null };
     }
 
@@ -622,21 +795,75 @@ async function fetchJsonSafe(url, { fetchImpl, signal, timeoutMs }) {
       return { status: res.status, aborted: false, rateLimited: false, networkError: false, data: null };
     }
 
-    recordNetworkSuccess();
+    if (sourceId) recordSourceSuccess(sourceId);
     const data = await res.json();
     return { status: res.status, aborted: false, rateLimited: false, networkError: false, data };
   } catch (err) {
     if (isAbortError(err, signal)) {
       return { status: 0, aborted: true, rateLimited: false, networkError: false, data: null };
     }
-    recordNetworkFailure();
+    if (sourceId) recordSourceFailure(sourceId);
     return { status: 0, aborted: false, rateLimited: false, networkError: true, data: null };
   } finally {
     if (timer) clearTimeout(timer);
+    removeAbortListener?.();
   }
 }
 
-function parseWikipediaSummaryImage(data, sourceName, fallbackPageBase) {
+function parseWorkerImageSearchResults(data, workerUrl = '', maxCount = MAX_IMAGES_PER_WORD) {
+  const list = Array.isArray(data?.images) ? data.images : [];
+  if (list.length === 0) return [];
+  const results = [];
+  const seen = new Set();
+
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawThumb = String(raw.thumb_url || raw.url || '').trim();
+    const rawFull = String(raw.url || rawThumb).trim();
+    if (!isAcceptableImageCandidate({
+      url: rawFull,
+      thumbUrl: rawThumb,
+      mime: String(raw.mime || ''),
+      width: Number(raw.width) || 0,
+      height: Number(raw.height) || 0,
+      title: String(raw.title || raw.caption || ''),
+      allowExtensionless: true,
+    })) {
+      continue;
+    }
+
+    const dedupeKey = rawThumb || rawFull;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const rawProxy = String(raw.proxy_url || '').trim();
+    const proxyUrl = isAllowedWebImageUrl(rawProxy)
+      ? rawProxy
+      : buildProxyUrlFor(rawThumb || rawFull, workerUrl);
+
+    const caption = stripHtmlToText(raw.caption || raw.title || '', 140);
+    const title = stripHtmlToText(raw.title || raw.caption || 'Ảnh minh họa', 100);
+    const attribution = stripHtmlToText(raw.attribution || 'Wikimedia Commons', 120);
+
+    results.push({
+      url: rawFull,
+      thumb_url: rawThumb,
+      proxy_url: proxyUrl,
+      width: Number(raw.width) || 0,
+      height: Number(raw.height) || 0,
+      title,
+      caption: caption || title,
+      source: String(raw.source || 'worker_image_search'),
+      attribution,
+      page_url: sanitizeHttpsPageUrl(raw.page_url || raw.source_url || ''),
+    });
+
+    if (results.length >= maxCount) break;
+  }
+  return results;
+}
+
+function parseWikipediaSummaryImage(data, sourceName, fallbackPageBase, workerUrl = '') {
   if (!data || typeof data !== 'object') return null;
   if (data.type === 'disambiguation' || data.type === 'no-extract') return null;
 
@@ -644,7 +871,6 @@ function parseWikipediaSummaryImage(data, sourceName, fallbackPageBase) {
   const orig = data.originalimage && typeof data.originalimage === 'object' ? data.originalimage : null;
   if (!thumb && !orig) return null;
 
-  // Prefer thumbnail (fast, ~320-640px) if it meets size threshold, else originalimage
   const chosen =
     thumb && Number(thumb.width) >= MIN_IMAGE_WIDTH && Number(thumb.height) >= MIN_IMAGE_HEIGHT
       ? thumb
@@ -681,6 +907,7 @@ function parseWikipediaSummaryImage(data, sourceName, fallbackPageBase) {
   return {
     url: chosenUrl,
     thumb_url: finalThumb,
+    proxy_url: buildProxyUrlFor(finalThumb, workerUrl),
     width,
     height,
     title: title || 'Wikipedia',
@@ -691,7 +918,61 @@ function parseWikipediaSummaryImage(data, sourceName, fallbackPageBase) {
   };
 }
 
-function parseWikimediaCommonsImages(data, maxCount = MAX_IMAGES_PER_WORD) {
+function parseWikipediaActionPageImages(data, lang, workerUrl = '', maxCount = MAX_IMAGES_PER_WORD) {
+  const pages = data?.query?.pages;
+  if (!pages || typeof pages !== 'object') return [];
+
+  const results = [];
+  const seenUrls = new Set();
+
+  for (const page of Object.values(pages)) {
+    if (!page || typeof page !== 'object') continue;
+    const thumb = page.thumbnail && typeof page.thumbnail === 'object' ? page.thumbnail : null;
+    const orig = page.original && typeof page.original === 'object' ? page.original : null;
+    if (!thumb && !orig) continue;
+
+    const thumbUrl = String(thumb?.source || orig?.source || '').trim();
+    const origUrl = String(orig?.source || thumbUrl).trim();
+    const width = Number(thumb?.width || orig?.width) || 0;
+    const height = Number(thumb?.height || orig?.height) || 0;
+    const title = stripHtmlToText(page.title || '', 100);
+
+    if (
+      !isAcceptableImageCandidate({
+        url: isAllowedWebImageUrl(origUrl) ? origUrl : thumbUrl,
+        thumbUrl,
+        mime: '',
+        width,
+        height,
+        title,
+      })
+    ) {
+      continue;
+    }
+
+    if (seenUrls.has(thumbUrl)) continue;
+    seenUrls.add(thumbUrl);
+
+    results.push({
+      url: isAllowedWebImageUrl(origUrl) ? origUrl : thumbUrl,
+      thumb_url: thumbUrl,
+      proxy_url: buildProxyUrlFor(thumbUrl, workerUrl),
+      width,
+      height,
+      title: title || `Wikipedia (${lang})`,
+      caption: title || 'Ảnh minh họa Wikipedia',
+      source: `${lang}.wikipedia.search`,
+      attribution: lang === 'zh' ? 'Wikipedia (中文) · Wikimedia' : `Wikipedia (${lang}) · Wikimedia`,
+      page_url: sanitizeHttpsPageUrl(page.fullurl || `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title)}`),
+    });
+
+    if (results.length >= maxCount) break;
+  }
+
+  return results;
+}
+
+function parseWikimediaCommonsImages(data, maxCount = MAX_IMAGES_PER_WORD, workerUrl = '') {
   const pages = data?.query?.pages;
   if (!pages || typeof pages !== 'object') return [];
 
@@ -709,7 +990,10 @@ function parseWikimediaCommonsImages(data, maxCount = MAX_IMAGES_PER_WORD) {
     const width = Number(info.thumbwidth || info.width) || 0;
     const height = Number(info.thumbheight || info.height) || 0;
     const mime = String(info.mime || '').trim();
-    const cleanTitle = stripHtmlToText(String(page.title || '').replace(/^File:/i, '').replace(/\.[^.]+$/, '').replace(/_/g, ' '), 100);
+    const cleanTitle = stripHtmlToText(
+      String(page.title || '').replace(/^File:/i, '').replace(/\.[^.]+$/, '').replace(/_/g, ' '),
+      100,
+    );
 
     if (
       !isAcceptableImageCandidate({
@@ -739,6 +1023,7 @@ function parseWikimediaCommonsImages(data, maxCount = MAX_IMAGES_PER_WORD) {
     results.push({
       url: displayUrl,
       thumb_url: displayUrl,
+      proxy_url: buildProxyUrlFor(displayUrl, workerUrl),
       width,
       height,
       title: cleanTitle || 'Wikimedia Commons',
@@ -754,70 +1039,71 @@ function parseWikimediaCommonsImages(data, maxCount = MAX_IMAGES_PER_WORD) {
   return results;
 }
 
-/**
- * Fetches safe, CORS-compliant real photos from Wikipedia REST Summary & Wikimedia Commons.
- * @param {object|string} wordObj
- * @param {object} [options]
- * @returns {Promise<{ ok: boolean, reason: string, images: Array<object>, fromCache: boolean, retryAfterMs?: number }>}
- */
-export async function fetchWebImagesForWord(wordObj, options = {}) {
-  const signal = options.signal || null;
-  const timeoutMs = Number.isFinite(Number(options.timeoutMs)) ? Number(options.timeoutMs) : DEFAULT_TIMEOUT_MS;
-  const maxImages = Math.max(1, Math.min(MAX_IMAGES_PER_WORD, Number(options.maxImages) || MAX_IMAGES_PER_WORD));
-  const forceRefresh = Boolean(options.forceRefresh);
-  const fetchImpl = typeof options.fetchImpl === 'function'
-    ? options.fetchImpl
-    : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+function parseOpenverseImages(data, maxCount = MAX_IMAGES_PER_WORD, workerUrl = '') {
+  const list = Array.isArray(data?.results) ? data.results : [];
+  if (list.length === 0) return [];
 
-  if (signal?.aborted) {
-    return { ok: false, reason: 'aborted', images: [], fromCache: false };
-  }
+  const results = [];
+  const seenUrls = new Set();
 
-  const kw = buildImageSearchKeywords(wordObj);
-  if (kw.isAbstract) {
-    return { ok: false, reason: kw.reason || 'abstract_word', images: [], fromCache: false };
-  }
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rawThumb = String(item.thumbnail || '').trim();
+    const rawFull = String(item.url || rawThumb).trim();
+    const chosenFull = isAllowedWebImageUrl(rawFull) ? rawFull : (isAllowedWebImageUrl(rawThumb) ? rawThumb : '');
+    const chosenThumb = isAllowedWebImageUrl(rawThumb) ? rawThumb : chosenFull;
+    if (!chosenFull || !chosenThumb) continue;
 
-  // 1. Check 7-day LRU cache first (works offline and even while circuit breaker is open)
-  if (!forceRefresh) {
-    const cached = getCachedWebImages(kw.hanzi);
-    if (cached && cached.length > 0) {
-      return {
-        ok: true,
-        reason: 'cache_hit',
-        images: cached.slice(0, maxImages),
-        fromCache: true,
-      };
+    if (
+      !isAcceptableImageCandidate({
+        url: chosenFull,
+        thumbUrl: chosenThumb,
+        mime: '',
+        width: Number(item.width) || 0,
+        height: Number(item.height) || 0,
+        title: String(item.title || ''),
+        allowExtensionless: true,
+      })
+    ) {
+      continue;
     }
 
-    const missTs = negativeMissCache.get(kw.hanzi);
-    if (missTs && Date.now() - missTs < NEGATIVE_CACHE_TTL_MS) {
-      return { ok: false, reason: 'no_images', images: [], fromCache: true };
-    }
+    if (seenUrls.has(chosenThumb)) continue;
+    seenUrls.add(chosenThumb);
+
+    const title = stripHtmlToText(item.title || 'Openverse CC', 100);
+    const creator = stripHtmlToText(item.creator || '', 60);
+    const license = stripHtmlToText(item.license ? `CC ${String(item.license).toUpperCase()}` : 'Openverse CC', 40);
+    const attribution = creator ? `${creator} · ${license} (Openverse)` : `${license} (Openverse)`;
+
+    results.push({
+      url: chosenFull,
+      thumb_url: chosenThumb,
+      proxy_url: buildProxyUrlFor(chosenThumb, workerUrl),
+      width: Number(item.width) || 0,
+      height: Number(item.height) || 0,
+      title,
+      caption: title,
+      source: 'openverse',
+      attribution: stripHtmlToText(attribution, 120),
+      page_url: sanitizeHttpsPageUrl(item.foreign_landing_url || 'https://openverse.org/'),
+    });
+
+    if (results.length >= maxCount) break;
   }
 
-  // 2. Circuit breaker check
-  const now = Date.now();
-  if (now < circuitOpenUntil) {
-    return {
-      ok: false,
-      reason: 'circuit_open',
-      images: [],
-      fromCache: false,
-      retryAfterMs: circuitOpenUntil - now,
-    };
-  }
+  return results;
+}
 
-  if (!fetchImpl) {
-    return { ok: false, reason: 'fetch_unavailable', images: [], fromCache: false };
-  }
-
+async function runImageCascade(kw, { fetchImpl, signal, timeoutMs, maxImages, workerUrl, disableWorker }) {
   const collected = [];
   const seenUrls = new Set();
   const pushUnique = (img) => {
     if (!img || !isAllowedWebImageUrl(img.url)) return;
-    if (seenUrls.has(img.url)) return;
+    const key = img.thumb_url || img.url;
+    if (seenUrls.has(img.url) || seenUrls.has(key)) return;
     seenUrls.add(img.url);
+    seenUrls.add(key);
     collected.push(img);
   };
 
@@ -825,72 +1111,183 @@ export async function fetchWebImagesForWord(wordObj, options = {}) {
   let hitAborted = false;
   let hitNetworkError = false;
 
-  // 3. Source 1A: zh.wikipedia.org REST Summary API
-  const zhWikiUrl = `https://zh.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(kw.hanzi)}`;
-  const zhRes = await fetchJsonSafe(zhWikiUrl, { fetchImpl, signal, timeoutMs });
-  if (zhRes.aborted) {
-    return { ok: false, reason: 'aborted', images: [], fromCache: false };
-  }
-  if (zhRes.rateLimited) {
-    return {
-      ok: false,
-      reason: 'rate_limited',
-      images: [],
-      fromCache: false,
-      retryAfterMs: Math.max(0, circuitOpenUntil - Date.now()),
-    };
-  }
-  if (zhRes.networkError) hitNetworkError = true;
-  if (zhRes.data) {
-    const img = parseWikipediaSummaryImage(zhRes.data, 'zh.wikipedia', 'https://zh.wikipedia.org/wiki/');
-    if (img) pushUnique(img);
-  }
+  const isOffline =
+    typeof navigator !== 'undefined' && navigator && navigator.onLine === false;
 
-  // 4. Source 1B: vi.wikipedia.org REST Summary fallback (if still < maxImages and circuit still closed)
-  if (collected.length === 0 && kw.viTerm && Date.now() >= circuitOpenUntil) {
-    const viWikiUrl = `https://vi.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(kw.viTerm)}`;
-    const viRes = await fetchJsonSafe(viWikiUrl, { fetchImpl, signal, timeoutMs });
-    if (viRes.aborted) {
+  // Source 0: Cloudflare Worker `/api/image-search` (multi-source server cascade + edge cache)
+  const workerSearchUrl = !disableWorker && !isOffline
+    ? resolveEffectiveImageSearchUrl(workerUrl)
+    : '';
+  if (workerSearchUrl && !isSourceBlocked('worker') && collected.length < maxImages) {
+    const qs = new URLSearchParams();
+    qs.set('w', kw.hanzi);
+    if (kw.viTerm) qs.set('vi', kw.viTerm);
+    if (kw.enHint) qs.set('en', kw.enHint);
+    qs.set('limit', String(maxImages));
+    const wRes = await fetchJsonSafe(`${workerSearchUrl}?${qs.toString()}`, {
+      sourceId: 'worker',
+      fetchImpl,
+      signal,
+      timeoutMs,
+    });
+    if (wRes.aborted) {
       return { ok: false, reason: 'aborted', images: [], fromCache: false };
     }
-    if (viRes.rateLimited) {
-      return {
-        ok: false,
-        reason: 'rate_limited',
-        images: [],
-        fromCache: false,
-        retryAfterMs: Math.max(0, circuitOpenUntil - Date.now()),
-      };
-    }
-    if (viRes.networkError) hitNetworkError = true;
-    if (viRes.data) {
-      const img = parseWikipediaSummaryImage(viRes.data, 'vi.wikipedia', 'https://vi.wikipedia.org/wiki/');
-      if (img) pushUnique(img);
-    }
-  }
-
-  // 5. Source 2: Wikimedia Commons Action API (populates additional photos for "🔄 Đổi ảnh")
-  if (collected.length < maxImages && Date.now() >= circuitOpenUntil && kw.commonsQueries.length > 0) {
-    const primaryQuery = kw.commonsQueries[0];
-    const commonsUrl =
-      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
-      `&gsrsearch=${encodeURIComponent(primaryQuery)}&gsrlimit=6&prop=imageinfo` +
-      `&iiprop=url|size|mime|extmetadata&iiurlwidth=640&format=json&origin=*`;
-
-    const cRes = await fetchJsonSafe(commonsUrl, { fetchImpl, signal, timeoutMs });
-    if (cRes.aborted) {
-      hitAborted = true;
-    } else if (cRes.rateLimited) {
-      hitRateLimit = true;
-    } else if (cRes.networkError) {
-      hitNetworkError = true;
-    } else if (cRes.data) {
-      const commonsImgs = parseWikimediaCommonsImages(cRes.data, maxImages);
-      for (const img of commonsImgs) {
+    if (wRes.rateLimited) hitRateLimit = true;
+    else if (wRes.networkError) hitNetworkError = true;
+    else if (wRes.data && wRes.data.ok !== false) {
+      const workerImgs = parseWorkerImageSearchResults(wRes.data, workerUrl, maxImages);
+      for (const img of workerImgs) {
         if (collected.length >= maxImages) break;
         pushUnique(img);
       }
     }
+  } else if (isSourceBlocked('worker')) {
+    hitRateLimit = true;
+  }
+
+  // Source 1A: Direct `zh.wikipedia.org` REST Summary API
+  if (collected.length < maxImages && !isSourceBlocked('zh_wiki')) {
+    const zhWikiUrl = `https://zh.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(kw.hanzi)}`;
+    const zhRes = await fetchJsonSafe(zhWikiUrl, {
+      sourceId: 'zh_wiki',
+      fetchImpl,
+      signal,
+      timeoutMs,
+    });
+    if (zhRes.aborted) {
+      return { ok: false, reason: 'aborted', images: [], fromCache: false };
+    }
+    if (zhRes.rateLimited) hitRateLimit = true;
+    else if (zhRes.networkError) hitNetworkError = true;
+    else if (zhRes.data) {
+      const img = parseWikipediaSummaryImage(zhRes.data, 'zh.wikipedia', 'https://zh.wikipedia.org/wiki/', workerUrl);
+      if (img) pushUnique(img);
+    }
+  } else if (isSourceBlocked('zh_wiki')) {
+    hitRateLimit = true;
+  }
+
+  // Source 1B: Direct `vi.wikipedia.org` REST Summary API
+  if (collected.length === 0 && kw.viTerm && !isSourceBlocked('vi_wiki')) {
+    const viWikiUrl = `https://vi.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(kw.viTerm)}`;
+    const viRes = await fetchJsonSafe(viWikiUrl, {
+      sourceId: 'vi_wiki',
+      fetchImpl,
+      signal,
+      timeoutMs,
+    });
+    if (viRes.aborted) {
+      return { ok: false, reason: 'aborted', images: [], fromCache: false };
+    }
+    if (viRes.rateLimited) hitRateLimit = true;
+    else if (viRes.networkError) hitNetworkError = true;
+    else if (viRes.data) {
+      const img = parseWikipediaSummaryImage(viRes.data, 'vi.wikipedia', 'https://vi.wikipedia.org/wiki/', workerUrl);
+      if (img) pushUnique(img);
+    }
+  } else if (isSourceBlocked('vi_wiki')) {
+    hitRateLimit = true;
+  }
+
+  // Source 1C: Direct `zh.wikipedia.org` Action API (`generator=search&prop=pageimages`)
+  if (collected.length < maxImages && !isSourceBlocked('wiki_search')) {
+    const searchUrl =
+      `https://zh.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(kw.hanzi)}` +
+      `&gsrlimit=4&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=640&inprop=url&format=json&origin=*`;
+    const wsRes = await fetchJsonSafe(searchUrl, {
+      sourceId: 'wiki_search',
+      fetchImpl,
+      signal,
+      timeoutMs,
+    });
+    if (wsRes.aborted) {
+      hitAborted = true;
+    } else if (wsRes.rateLimited) {
+      hitRateLimit = true;
+    } else if (wsRes.networkError) {
+      hitNetworkError = true;
+    } else if (wsRes.data) {
+      const imgs = parseWikipediaActionPageImages(wsRes.data, 'zh', workerUrl, maxImages - collected.length);
+      for (const img of imgs) {
+        if (collected.length >= maxImages) break;
+        pushUnique(img);
+      }
+    }
+  } else if (isSourceBlocked('wiki_search')) {
+    hitRateLimit = true;
+  }
+
+  // Source 2: Direct Wikimedia Commons Action API — iterate ALL `commonsQueries`
+  if (collected.length < maxImages && !isSourceBlocked('commons') && kw.commonsQueries.length > 0) {
+    for (let qi = 0; qi < kw.commonsQueries.length && collected.length < maxImages; qi += 1) {
+      if (isSourceBlocked('commons')) {
+        hitRateLimit = true;
+        break;
+      }
+      const query = kw.commonsQueries[qi];
+      const commonsUrl =
+        `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
+        `&gsrsearch=${encodeURIComponent(query)}&gsrlimit=6&prop=imageinfo` +
+        `&iiprop=url|size|mime|extmetadata&iiurlwidth=640&format=json&origin=*`;
+
+      const cRes = await fetchJsonSafe(commonsUrl, {
+        sourceId: 'commons',
+        fetchImpl,
+        signal,
+        timeoutMs,
+      });
+      if (cRes.aborted) {
+        hitAborted = true;
+        break;
+      }
+      if (cRes.rateLimited) {
+        hitRateLimit = true;
+        break;
+      }
+      if (cRes.networkError) {
+        hitNetworkError = true;
+        continue;
+      }
+      if (cRes.data) {
+        const commonsImgs = parseWikimediaCommonsImages(cRes.data, maxImages, workerUrl);
+        for (const img of commonsImgs) {
+          if (collected.length >= maxImages) break;
+          pushUnique(img);
+        }
+      }
+    }
+  } else if (isSourceBlocked('commons')) {
+    hitRateLimit = true;
+  }
+
+  // Source 3: Direct Openverse public CC search fallback
+  if (collected.length < maxImages && !isSourceBlocked('openverse')) {
+    const ovQuery = kw.enHint || kw.viTerm || kw.hanzi;
+    if (ovQuery) {
+      const ovUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(ovQuery)}&page_size=6&mature=false`;
+      const ovRes = await fetchJsonSafe(ovUrl, {
+        sourceId: 'openverse',
+        fetchImpl,
+        signal,
+        timeoutMs,
+      });
+      if (ovRes.aborted) {
+        hitAborted = true;
+      } else if (ovRes.rateLimited) {
+        hitRateLimit = true;
+      } else if (ovRes.networkError) {
+        hitNetworkError = true;
+      } else if (ovRes.data) {
+        const ovImgs = parseOpenverseImages(ovRes.data, maxImages - collected.length, workerUrl);
+        for (const img of ovImgs) {
+          if (collected.length >= maxImages) break;
+          pushUnique(img);
+        }
+      }
+    }
+  } else if (isSourceBlocked('openverse')) {
+    hitRateLimit = true;
   }
 
   if (hitAborted && collected.length === 0) {
@@ -909,22 +1306,24 @@ export async function fetchWebImagesForWord(wordObj, options = {}) {
   }
 
   if (hitRateLimit) {
+    const retryAfterMs = getAllSourcesRetryAfterMs(Date.now()) || WEB_IMAGE_CIRCUIT_MS;
     return {
       ok: false,
       reason: 'rate_limited',
       images: [],
       fromCache: false,
-      retryAfterMs: Math.max(0, circuitOpenUntil - Date.now()),
+      retryAfterMs,
     };
   }
 
-  if (Date.now() < circuitOpenUntil) {
+  const allBlockedRetry = getAllSourcesRetryAfterMs(Date.now());
+  if (allBlockedRetry > 0) {
     return {
       ok: false,
       reason: 'circuit_open',
       images: [],
       fromCache: false,
-      retryAfterMs: Math.max(0, circuitOpenUntil - Date.now()),
+      retryAfterMs: allBlockedRetry,
     };
   }
 
@@ -932,7 +1331,123 @@ export async function fetchWebImagesForWord(wordObj, options = {}) {
     return { ok: false, reason: 'network_error', images: [], fromCache: false };
   }
 
-  // Genuine empty result while online — cache miss in memory briefly to avoid redundant requests
   negativeMissCache.set(kw.hanzi, Date.now());
   return { ok: false, reason: 'no_images', images: [], fromCache: false };
+}
+
+/**
+ * Fetches safe, CORS-compliant real photos via Cloudflare Worker `/api/image-search`
+ * with automatic multi-source fallback (Wikipedia REST + Action Search + Wikimedia Commons + Openverse),
+ * in-flight deduplication, concurrency cap (max 3), and per-source rate-limit tracking.
+ *
+ * @param {object|string} wordObj
+ * @param {object} [options]
+ * @returns {Promise<{ ok: boolean, reason: string, images: Array<object>, fromCache: boolean, retryAfterMs?: number }>}
+ */
+export async function fetchWebImagesForWord(wordObj, options = {}) {
+  const signal = options.signal || null;
+  const timeoutMs = Number.isFinite(Number(options.timeoutMs)) ? Number(options.timeoutMs) : DEFAULT_TIMEOUT_MS;
+  const maxImages = Math.max(1, Math.min(MAX_IMAGES_PER_WORD, Number(options.maxImages) || MAX_IMAGES_PER_WORD));
+  const forceRefresh = Boolean(options.forceRefresh);
+  const workerUrl = String(options.workerUrl || '').trim();
+  const disableWorker = Boolean(options.disableWorker);
+  const fetchImpl = typeof options.fetchImpl === 'function'
+    ? options.fetchImpl
+    : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+
+  if (signal?.aborted) {
+    return { ok: false, reason: 'aborted', images: [], fromCache: false };
+  }
+
+  const kw = buildImageSearchKeywords(wordObj);
+  if (kw.isAbstract) {
+    return { ok: false, reason: kw.reason || 'abstract_word', images: [], fromCache: false };
+  }
+
+  // 1. Check 7-day LRU cache first (works offline and even when sources are rate-limited)
+  if (!forceRefresh) {
+    const cached = getCachedWebImages(kw.hanzi);
+    if (cached && cached.length > 0) {
+      return {
+        ok: true,
+        reason: 'cache_hit',
+        images: cached.slice(0, maxImages),
+        fromCache: true,
+      };
+    }
+
+    const missTs = negativeMissCache.get(kw.hanzi);
+    if (missTs && Date.now() - missTs < NEGATIVE_CACHE_TTL_MS) {
+      return { ok: false, reason: 'no_images', images: [], fromCache: true };
+    }
+  }
+
+  // 2. Full circuit check: only short-circuit if ALL sources are simultaneously blocked
+  const allBlockedRetry = getAllSourcesRetryAfterMs(Date.now());
+  if (allBlockedRetry > 0) {
+    return {
+      ok: false,
+      reason: 'circuit_open',
+      images: [],
+      fromCache: false,
+      retryAfterMs: allBlockedRetry,
+    };
+  }
+
+  if (!fetchImpl) {
+    return { ok: false, reason: 'fetch_unavailable', images: [], fromCache: false };
+  }
+
+  // 3. In-flight deduplication Map (skip coalescing when caller supplies a custom test fetchImpl)
+  const canDedupe = !options.fetchImpl && !forceRefresh;
+  const dedupeKey = `${kw.hanzi}|${maxImages}|${workerUrl}|${disableWorker ? 1 : 0}`;
+  if (canDedupe && inFlightRequests.has(dedupeKey)) {
+    const existingPromise = inFlightRequests.get(dedupeKey);
+    if (!signal) {
+      const res = await existingPromise;
+      return { ...res, images: cloneImages(res.images) };
+    }
+    return new Promise((resolve) => {
+      const onAbort = () => resolve({ ok: false, reason: 'aborted', images: [], fromCache: false });
+      signal.addEventListener('abort', onAbort, { once: true });
+      existingPromise.then((res) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!signal.aborted) {
+          resolve({ ...res, images: cloneImages(res.images) });
+        }
+      });
+    });
+  }
+
+  const execute = async () => {
+    const acquired = await acquireConcurrencySlot(signal);
+    if (!acquired) {
+      return { ok: false, reason: 'aborted', images: [], fromCache: false };
+    }
+    try {
+      return await runImageCascade(kw, {
+        fetchImpl,
+        signal,
+        timeoutMs,
+        maxImages,
+        workerUrl,
+        disableWorker,
+      });
+    } finally {
+      releaseConcurrencySlot();
+    }
+  };
+
+  if (!canDedupe) {
+    return execute();
+  }
+
+  const sharedPromise = execute().finally(() => {
+    if (inFlightRequests.get(dedupeKey) === sharedPromise) {
+      inFlightRequests.delete(dedupeKey);
+    }
+  });
+  inFlightRequests.set(dedupeKey, sharedPromise);
+  const res = await sharedPromise;
+  return { ...res, images: cloneImages(res.images) };
 }

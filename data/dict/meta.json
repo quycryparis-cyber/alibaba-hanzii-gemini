@@ -7,7 +7,7 @@
   "radicals_count": 214,
   "radical_chars_count": 13116,
   "shard_count": 32,
-  "total_bytes": 43260454,
+  "total_bytes": 44030516,
   "sources": [
     "SiqYin/zhongviet-translate-web (zhvi.js)",
     "ph0ngp/CVDICT (CVDICT.u8, CC BY-SA 4.0)",
@@ -23,5 +23,7 @@
   "hsk3_total_entries": 10969,
   "hsk3_levels_bytes": 260412,
   "study_topics_count": 1600,
-  "study_topics_bytes": 840995
+  "study_topics_bytes": 840995,
+  "syn_ant_entries": 17359,
+  "syn_ant_bytes": 770007
 }

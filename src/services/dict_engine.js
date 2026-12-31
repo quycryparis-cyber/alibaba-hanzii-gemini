@@ -713,6 +713,10 @@ const state = {
   studyTopics1600: null,
   studyTopicsPromise: null,
   studyTopicsSearchIndex: null,
+  // v7.0 Synonyms & Antonyms offline index + O(1) lazy VI-gloss synonym fallback
+  synAntLoaded: false,
+  synAntMap: null,
+  viPrimaryToWordsIndex: null,
 };
 
 function computeMaxPhraseLen(phraseObj, minCap = 4) {
@@ -757,6 +761,7 @@ function invalidateDerivedCaches() {
   state.charToWordsIndex = null;
   state.hsk3PoolCache.clear();
   state.singleCharsByFreqBands = null;
+  state.viPrimaryToWordsIndex = null;
 }
 
 function cancelIdleExtLoad() {
@@ -1185,6 +1190,129 @@ export function hydrateHsk3Levels(payload) {
 }
 
 /**
+ * Hydrates offline Synonyms & Antonyms map (`data/dict/syn_ant.json`: `{ w: { s?: string[], a?: string[] } }`).
+ */
+export function hydrateSynAntMap(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return false;
+  }
+  state.synAntMap = payload;
+  state.synAntLoaded = Object.keys(payload).length > 0;
+  return state.synAntLoaded;
+}
+
+const RUNTIME_SYN_SKIP_VI = new Set([
+  'lam', 'cai', 'mot', 'nguoi', 'do', 'su', 'viec', 'co', 'khong', 'la',
+  'di', 'den', 'ra', 'vao', 'len', 'xuong', 've', 'cho', 'cua', 'va', 'voi',
+  'nhu', 'de', 'ma', 'thi', 'bi', 'duoc', 'tai', 'tu', 'trong', 'ngoai',
+  'ten', 'ho', 'so', 'loai', 'hang', 'bo', 'phan', 'mat', 'dau', 'tay',
+]);
+
+function ensureViPrimaryToWordsIndex() {
+  if (state.viPrimaryToWordsIndex) return state.viPrimaryToWordsIndex;
+  const idx = new Map();
+  const addRec = (rec) => {
+    if (!rec || !rec.w || rec.w.length < 2) return;
+    const pNorm = rec.viPrimaryNorm || '';
+    if (!pNorm || pNorm.length < 4 || pNorm.length > 26) return;
+    if (RUNTIME_SYN_SKIP_VI.has(pNorm)) return;
+    let bucket = idx.get(pNorm);
+    if (!bucket) {
+      bucket = [];
+      idx.set(pNorm, bucket);
+    }
+    if (bucket.length < 8) {
+      bucket.push(rec);
+    }
+  };
+  for (let i = 0; i < state.curatedRecords.length; i += 1) {
+    addRec(state.curatedRecords[i]);
+  }
+  for (let i = 0; i < state.searchRecords.length; i += 1) {
+    addRec(state.searchRecords[i]);
+  }
+  state.viPrimaryToWordsIndex = idx;
+  return idx;
+}
+
+function hydrateRelItem(item) {
+  if (!item) return null;
+  const isStr = typeof item === 'string';
+  const rawW = isStr ? item.trim() : String(item.w || item.hanzi || '').trim();
+  if (!rawW) return null;
+  const idxEntry = getIndexEntrySync(rawW);
+  const w = idxEntry?.w || rawW;
+  const rawTr = (!isStr && item.tr) ? String(item.tr).trim() : (idxEntry?.tr || '');
+  return {
+    w,
+    tr: toTraditional(w, rawTr),
+    py: (!isStr && item.py) ? String(item.py).trim() : (idxEntry?.py || ''),
+    hv: (!isStr && item.hv) ? String(item.hv).trim() : (idxEntry?.hv || ''),
+    vi: (!isStr && item.vi) ? String(item.vi).trim() : (idxEntry?.vi || ''),
+  };
+}
+
+function mergeHydratedRelLists(selfKey, lists, excludeSet = null, cap = 8) {
+  const out = [];
+  const seen = new Set([selfKey]);
+  if (excludeSet) {
+    for (const ex of excludeSet) seen.add(ex);
+  }
+  for (let li = 0; li < lists.length && out.length < cap; li += 1) {
+    const arr = lists[li];
+    if (!Array.isArray(arr)) continue;
+    for (let i = 0; i < arr.length && out.length < cap; i += 1) {
+      const hydrated = hydrateRelItem(arr[i]);
+      if (!hydrated || seen.has(hydrated.w)) continue;
+      seen.add(hydrated.w);
+      out.push(hydrated);
+    }
+  }
+  return out;
+}
+
+/**
+ * Synchronous O(1) lookup of hydrated synonyms & antonyms for a word.
+ * @returns {{ syn: Array<{w,tr,py,hv,vi}>, ant: Array<{w,tr,py,hv,vi}> }}
+ */
+export function getSynAntForWord(hanzi, { extraSyn = [], extraAnt = [] } = {}) {
+  const raw = String(hanzi || '').trim();
+  if (!raw) return { syn: [], ant: [] };
+  const key = HANZI_CHAR_RE.test(raw) ? toSimplified(raw) : raw;
+  const mapEntry = state.synAntMap && (state.synAntMap[key] || state.synAntMap[raw]) || null;
+
+  const ant = mergeHydratedRelLists(key, [extraAnt, mapEntry?.a], null, 6);
+  const antSet = new Set(ant.map((x) => x.w));
+  const syn = mergeHydratedRelLists(key, [extraSyn, mapEntry?.s], antSet, 8);
+
+  // Lightweight O(1) runtime fallback for synonyms if still empty
+  if (syn.length === 0 && state.searchRecords.length > 0) {
+    const selfRec = state.exactRecordMap.get(key) || null;
+    const pNorm = selfRec?.viPrimaryNorm || '';
+    if (pNorm && pNorm.length >= 4 && pNorm.length <= 26 && !RUNTIME_SYN_SKIP_VI.has(pNorm)) {
+      const bucket = ensureViPrimaryToWordsIndex().get(pNorm);
+      if (bucket && bucket.length > 1) {
+        const seen = new Set([key, ...antSet]);
+        for (let i = 0; i < bucket.length && syn.length < 6; i += 1) {
+          const cand = bucket[i];
+          if (!cand || seen.has(cand.w)) continue;
+          seen.add(cand.w);
+          syn.push({
+            w: cand.w,
+            tr: toTraditional(cand.w),
+            py: cand.py || '',
+            hv: cand.hv || '',
+            vi: cand.vi || '',
+          });
+        }
+      }
+    }
+  }
+
+  return { syn, ant };
+}
+
+/**
  * Lazily fetches & caches meta.json, search_index.json, curated_rich.json, radicals.json, s2t_map.json,
  * hsk3_levels.json (fail-soft), and schedules Idle-Eager background loading of search_index_ext.json (total 72,000 words).
  * Gracefully handles offline/missing files without throwing.
@@ -1208,13 +1336,14 @@ export async function initDictionary(baseUrl = './data/dict') {
   state.baseUrl = cleanBase;
   state.extPromise = null;
   state.initPromise = (async () => {
-    const [metaRes, indexRes, curatedRes, radRes, s2tRes, hsk3Res] = await Promise.allSettled([
+    const [metaRes, indexRes, curatedRes, radRes, s2tRes, hsk3Res, synAntRes] = await Promise.allSettled([
       safeFetchJson(`${cleanBase}/meta.json`),
       safeFetchJson(`${cleanBase}/search_index.json`),
       safeFetchJson(`${cleanBase}/curated_rich.json`),
       safeFetchJson(`${cleanBase}/radicals.json`),
       safeFetchJson(`${cleanBase}/s2t_map.json`),
       safeFetchJson(`${cleanBase}/hsk3_levels.json`),
+      safeFetchJson(`${cleanBase}/syn_ant.json`),
     ]);
 
     const meta = metaRes.status === 'fulfilled' ? metaRes.value : null;
@@ -1223,6 +1352,7 @@ export async function initDictionary(baseUrl = './data/dict') {
     const radicals = radRes.status === 'fulfilled' ? radRes.value : null;
     const s2tMap = s2tRes.status === 'fulfilled' ? s2tRes.value : null;
     const hsk3Levels = hsk3Res.status === 'fulfilled' ? hsk3Res.value : null;
+    const synAntMap = synAntRes.status === 'fulfilled' ? synAntRes.value : null;
 
     if (meta && typeof meta === 'object') state.meta = meta;
     if (radicals && typeof radicals === 'object') rebuildRadicalMaps(radicals);
@@ -1236,11 +1366,14 @@ export async function initDictionary(baseUrl = './data/dict') {
     if (hsk3Levels && typeof hsk3Levels === 'object') {
       hydrateHsk3Levels(hsk3Levels);
     }
+    if (synAntMap && typeof synAntMap === 'object') {
+      hydrateSynAntMap(synAntMap);
+    }
 
     state.initialized = true;
     state.initPromise = null;
 
-    const ok = Boolean(meta || searchIndex || curated || radicals || s2tMap || hsk3Levels);
+    const ok = Boolean(meta || searchIndex || curated || radicals || s2tMap || hsk3Levels || synAntMap);
     if (ok && !state.extLoaded) {
       scheduleIdleExtLoad(cleanBase);
     }
@@ -1256,6 +1389,8 @@ export async function initDictionary(baseUrl = './data/dict') {
   return state.initPromise;
 }
 
+export const loadDictionary = initDictionary;
+
 /**
  * Hydrate dictionary state directly in memory (for unit tests or preloaded bundles).
  */
@@ -1269,6 +1404,7 @@ export function _hydrateDictionaryData({
   s2tMap,
   hsk3Levels,
   studyTopics1600,
+  synAntMap,
 } = {}) {
   cancelIdleExtLoad();
   if (meta !== undefined) state.meta = meta;
@@ -1291,6 +1427,9 @@ export function _hydrateDictionaryData({
   }
   if (studyTopics1600 !== undefined) {
     hydrateStudyTopics1600(studyTopics1600);
+  }
+  if (synAntMap !== undefined) {
+    hydrateSynAntMap(synAntMap);
   }
   if (shards && typeof shards === 'object') {
     state.shardCache.clear();
@@ -1341,6 +1480,9 @@ export function _resetDictionaryForTests() {
   state.studyTopics1600 = null;
   state.studyTopicsPromise = null;
   state.studyTopicsSearchIndex = null;
+  state.synAntLoaded = false;
+  state.synAntMap = null;
+  state.viPrimaryToWordsIndex = null;
   memoryStorage.clear();
 }
 
@@ -1357,6 +1499,7 @@ export function getDictMeta() {
       ext_loaded: state.extLoaded,
       s2t_loaded: state.s2tLoaded,
       hsk3_loaded: state.hsk3Loaded,
+      syn_ant_loaded: state.synAntLoaded,
       curated_entries: state.curatedRecords.length,
       radicals_count: state.radicalsList.length,
       notebook_entries: localVocabCount,
@@ -1374,6 +1517,7 @@ export function getDictMeta() {
     ext_loaded: state.extLoaded,
     s2t_loaded: state.s2tLoaded,
     hsk3_loaded: state.hsk3Loaded,
+    syn_ant_loaded: state.synAntLoaded,
     curated_entries: state.curatedRecords.length,
     radicals_count: state.radicalsList.length,
     notebook_entries: localVocabCount,
@@ -2457,6 +2601,7 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
     pos_defs: [],
     mw: [],
     syn: [],
+    ant: [],
     cmp: [],
     diff: [],
     cultural_note: curatedEntry?.cultural_note || aiCached?.cultural_note || '',
@@ -2513,16 +2658,49 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
     }
   }
 
-  // Measure words, synonyms, compounds, confusable distinctions
+  // Measure words, synonyms, antonyms, compounds, confusable distinctions
   merged.mw =
     (Array.isArray(curatedEntry?.mw) && curatedEntry.mw.length > 0 && curatedEntry.mw) ||
     (Array.isArray(aiCached?.mw) && aiCached.mw.length > 0 && aiCached.mw) ||
     (Array.isArray(shardEntry?.mw) ? shardEntry.mw : []);
 
-  merged.syn =
-    (Array.isArray(curatedEntry?.syn) && curatedEntry.syn.length > 0 && curatedEntry.syn) ||
-    (Array.isArray(aiCached?.syn) && aiCached.syn.length > 0 && aiCached.syn) ||
-    (Array.isArray(shardEntry?.syn) ? shardEntry.syn : []);
+  const mapSynAnt = state.synAntMap && (state.synAntMap[key] || state.synAntMap[rawKey]) || null;
+  merged.ant = mergeHydratedRelLists(
+    key,
+    [curatedEntry?.ant, aiCached?.ant, shardEntry?.ant, mapSynAnt?.a],
+    null,
+    6,
+  );
+  const antSet = new Set(merged.ant.map((x) => x.w));
+  merged.syn = mergeHydratedRelLists(
+    key,
+    [curatedEntry?.syn, aiCached?.syn, shardEntry?.syn, mapSynAnt?.s],
+    antSet,
+    8,
+  );
+
+  // Lightweight O(1) runtime fallback for synonyms if still empty
+  if (merged.syn.length === 0 && state.searchRecords.length > 0) {
+    const pNorm = indexedEntry?.viPrimaryNorm || cleanViForSearch(merged.vi).primaryNorm;
+    if (pNorm && pNorm.length >= 4 && pNorm.length <= 26 && !RUNTIME_SYN_SKIP_VI.has(pNorm)) {
+      const bucket = ensureViPrimaryToWordsIndex().get(pNorm);
+      if (bucket && bucket.length > 1) {
+        const seenSyn = new Set([key, ...antSet]);
+        for (let i = 0; i < bucket.length && merged.syn.length < 6; i += 1) {
+          const cand = bucket[i];
+          if (!cand || seenSyn.has(cand.w)) continue;
+          seenSyn.add(cand.w);
+          merged.syn.push({
+            w: cand.w,
+            tr: toTraditional(cand.w),
+            py: cand.py || '',
+            hv: cand.hv || '',
+            vi: cand.vi || '',
+          });
+        }
+      }
+    }
+  }
 
   merged.cmp = (
     (Array.isArray(curatedEntry?.cmp) && curatedEntry.cmp.length > 0 && curatedEntry.cmp) ||
@@ -2552,6 +2730,8 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
 
   return merged;
 }
+
+export const lookupWord = lookupWordFull;
 
 /**
  * Returns compact dictionary records `{ w, py, hv, vi, hsk }` sampled across
@@ -3035,6 +3215,7 @@ export async function enrichWordWithGemini(wordObj, settings = {}) {
         pos_defs: Array.isArray(cached.pos_defs) && cached.pos_defs.length ? cached.pos_defs : baseObj.pos_defs || [],
         mw: Array.isArray(cached.mw) && cached.mw.length ? cached.mw : baseObj.mw || [],
         syn: Array.isArray(cached.syn) && cached.syn.length ? cached.syn : baseObj.syn || [],
+        ant: Array.isArray(cached.ant) && cached.ant.length ? cached.ant : baseObj.ant || [],
         diff: Array.isArray(cached.diff) && cached.diff.length ? cached.diff : baseObj.diff || [],
         cultural_note: cached.cultural_note || baseObj.cultural_note || '',
         ai_enriched: true,
@@ -3076,7 +3257,10 @@ export async function enrichWordWithGemini(wordObj, settings = {}) {
     '    { "mw": "个", "py": "gè", "phrase_cn": "一个...", "phrase_py": "yí gè ...", "pattern": "số + lượng từ + danh từ" }',
     '  ],',
     '  "syn": [',
-    '    { "w": "từ cận nghĩa", "py": "pinyin", "vi": "nghĩa ngắn" }',
+    '    { "w": "từ đồng nghĩa / cận nghĩa", "py": "pinyin", "vi": "nghĩa ngắn" }',
+    '  ],',
+    '  "ant": [',
+    '    { "w": "từ trái nghĩa (nếu có)", "py": "pinyin", "vi": "nghĩa ngắn" }',
     '  ],',
     '  "diff": [',
     '    { "pair": "Từ A ⇄ Từ B", "explain_vi": "Phân biệt ngắn gọn, dễ nhớ khi nào dùng A và khi nào dùng B" }',
@@ -3096,6 +3280,7 @@ export async function enrichWordWithGemini(wordObj, settings = {}) {
     pos_defs: Array.isArray(parsed.pos_defs) ? parsed.pos_defs : [],
     mw: Array.isArray(parsed.mw) ? parsed.mw : [],
     syn: Array.isArray(parsed.syn) ? parsed.syn : [],
+    ant: Array.isArray(parsed.ant) ? parsed.ant : [],
     diff: Array.isArray(parsed.diff) ? parsed.diff : [],
     cultural_note: String(parsed.cultural_note || '').trim(),
     ai_model: model,
@@ -3114,6 +3299,7 @@ export async function enrichWordWithGemini(wordObj, settings = {}) {
     pos_defs: aiPayload.pos_defs.length ? aiPayload.pos_defs : baseObj.pos_defs || [],
     mw: aiPayload.mw.length ? aiPayload.mw : baseObj.mw || [],
     syn: aiPayload.syn.length ? aiPayload.syn : baseObj.syn || [],
+    ant: aiPayload.ant.length ? aiPayload.ant : baseObj.ant || [],
     diff: aiPayload.diff.length ? aiPayload.diff : baseObj.diff || [],
     cultural_note: aiPayload.cultural_note || baseObj.cultural_note || '',
     ai_enriched: true,

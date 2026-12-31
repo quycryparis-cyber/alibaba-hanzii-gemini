@@ -1,11 +1,15 @@
 /**
- * Tier 1 (0-Token) — 3-Mode Visual Card & Blind Quiz Image UI Component
+ * Tier 1 (0-Token) — 3-Mode Visual Card & Blind Quiz Image UI Component (v7.0.0)
  * Pure ES Module · 0 external dependencies · decoupled via hostAdapter (no app bootstrap dependency).
  *
  * Modes:
  *   1. `📷 Ảnh thật (Web)` — Renders 0ms SVG placeholder immediately, then upgrades
- *      asynchronously to a verified `https://upload.wikimedia.org/` photo (`naturalWidth > 0`)
- *      with strict `textContent` attribution (0 XSS) and automatic `onerror` fallback.
+ *      asynchronously to a verified HTTPS photo (`naturalWidth > 0`) with:
+ *      - Direct-first `referrerPolicy="no-referrer"`
+ *      - Automatic `onerror` fallback chain: `thumb_url` -> `proxy_url` (Worker `/api/image-proxy`)
+ *        -> `url` -> next candidate -> clean SVG fallback
+ *      - 6-second load watchdog timeout so stalled mobile connections never hang forever
+ *      - Strict `textContent` attribution (0 XSS)
  *   2. `🎨 Minh họa SVG` — Instant 0ms semantic SVG illustration.
  *   3. `🧩 Chiết tự` — Instant 0ms radical decomposition diagram.
  *   + `🔄 Đổi ảnh` button whenever >= 2 valid web photos are available.
@@ -16,25 +20,40 @@ import {
   fetchWebImagesForWord,
   isAllowedWebImageUrl,
 } from '../services/web_image_loader.js';
+import {
+  resolveEffectiveImageProxyUrl,
+} from '../core/runtime_config.js';
 
 const UNSAFE_SVG_RE = /<\s*script\b|javascript:|on\w+\s*=/i;
+const IMAGE_LOAD_WATCHDOG_MS = 6000;
 
-// Track active AbortController + request sequence per container so rapid word switches
-// cancel in-flight fetches cleanly and stale responses never touch the DOM.
+// Track active AbortController + watchdog timers + sequence per container so rapid word switches
+// cancel in-flight fetches & pending timeouts cleanly and stale responses never touch the DOM.
 const containerStateMap = new WeakMap();
+
+function cleanupSessionTimers(session) {
+  if (!session?.timers) return;
+  for (const t of session.timers) {
+    clearTimeout(t);
+  }
+  session.timers.clear();
+}
 
 function getNextContainerSession(containerEl) {
   const prev = containerStateMap.get(containerEl);
-  if (prev?.abortController) {
-    try {
-      prev.abortController.abort();
-    } catch {
-      // Ignore abort errors
+  if (prev) {
+    cleanupSessionTimers(prev);
+    if (prev.abortController) {
+      try {
+        prev.abortController.abort();
+      } catch {
+        // Ignore abort errors
+      }
     }
   }
   const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const token = (prev?.token || 0) + 1;
-  const session = { token, abortController };
+  const session = { token, abortController, timers: new Set() };
   containerStateMap.set(containerEl, session);
   return session;
 }
@@ -88,13 +107,147 @@ function createEl(doc, tag, className = '', text = '') {
 }
 
 /**
- * Renders the v3 3-Mode Visual Card inside `containerEl` with 0ms immediate SVG fallback
- * and asynchronous real Wikimedia photo enhancement.
+ * Builds the deduplicated per-candidate fallback URL chain:
+ *   1. Direct `thumb_url` (zero worker bandwidth)
+ *   2. Worker `proxy_url` (`/api/image-proxy?url=...`) for networks/devices where direct CDN fails
+ *   3. Direct full `url` (if distinct from `thumb_url`)
+ */
+function buildCandidateUrlChain(item, workerUrl = '') {
+  const chain = [];
+  const seen = new Set();
+  const push = (u) => {
+    const clean = String(u || '').trim();
+    if (!clean || seen.has(clean) || !isAllowedWebImageUrl(clean)) return;
+    seen.add(clean);
+    chain.push(clean);
+  };
+
+  const thumb = String(item?.thumb_url || '').trim();
+  const full = String(item?.url || '').trim();
+  let proxy = String(item?.proxy_url || '').trim();
+
+  if (!proxy) {
+    const directSource = isAllowedWebImageUrl(thumb) ? thumb : (isAllowedWebImageUrl(full) ? full : '');
+    if (directSource) {
+      try {
+        const parsed = new URL(directSource);
+        if (!parsed.hostname.toLowerCase().endsWith('.workers.dev')) {
+          const proxyBase = resolveEffectiveImageProxyUrl(workerUrl);
+          if (proxyBase) {
+            proxy = `${proxyBase}?url=${encodeURIComponent(directSource)}`;
+          }
+        }
+      } catch {
+        // ignore invalid URL
+      }
+    }
+  }
+
+  // Direct-first (`thumb_url`) -> Worker proxy (`proxy_url`) -> full `url`
+  push(thumb);
+  push(proxy);
+  push(full);
+  return chain;
+}
+
+function hasAnyValidUrl(item) {
+  if (!item || typeof item !== 'object') return false;
+  return (
+    isAllowedWebImageUrl(item.thumb_url) ||
+    isAllowedWebImageUrl(item.proxy_url) ||
+    isAllowedWebImageUrl(item.url)
+  );
+}
+
+/**
+ * Loads an <img> across a fallback URL chain with `referrerPolicy="no-referrer"`
+ * and a 6-second per-URL watchdog timeout so stalled mobile connections fail over cleanly.
+ */
+function loadImgWithFallbackChain(doc, containerEl, session, urlChain, { className, alt, onSuccess, onAllFailed }) {
+  let stepIdx = 0;
+
+  const tryStep = () => {
+    if (!isSessionActive(containerEl, session)) return;
+    if (stepIdx >= urlChain.length) {
+      onAllFailed();
+      return;
+    }
+
+    const src = urlChain[stepIdx];
+    stepIdx += 1;
+
+    const imgEl = doc.createElement('img');
+    imgEl.className = className;
+    imgEl.decoding = 'async';
+    imgEl.loading = 'eager';
+    imgEl.referrerPolicy = 'no-referrer';
+    imgEl.alt = alt;
+
+    let settled = false;
+    let watchdogTimer = null;
+
+    const clearWatchdog = () => {
+      if (watchdogTimer !== null) {
+        clearTimeout(watchdogTimer);
+        session.timers.delete(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+
+    const failStep = () => {
+      if (settled) return;
+      settled = true;
+      clearWatchdog();
+      try {
+        imgEl.removeAttribute('src');
+      } catch {
+        // Ignore
+      }
+      if (!isSessionActive(containerEl, session)) return;
+      tryStep();
+    };
+
+    const succeedStep = () => {
+      if (settled) return;
+      if (!imgEl.complete || !(imgEl.naturalWidth > 0)) {
+        failStep();
+        return;
+      }
+      settled = true;
+      clearWatchdog();
+      if (!isSessionActive(containerEl, session)) return;
+      onSuccess(imgEl, src);
+    };
+
+    watchdogTimer = setTimeout(() => {
+      if (!settled) failStep();
+    }, IMAGE_LOAD_WATCHDOG_MS);
+    if (watchdogTimer && typeof watchdogTimer.unref === 'function') {
+      watchdogTimer.unref();
+    }
+    session.timers.add(watchdogTimer);
+
+    imgEl.addEventListener('load', succeedStep, { once: true });
+    imgEl.addEventListener('error', failStep, { once: true });
+    imgEl.src = src;
+
+    // Handle synchronous cache-hit completion in browsers
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
+      succeedStep();
+    }
+  };
+
+  tryStep();
+}
+
+/**
+ * Renders the v3/v7 3-Mode Visual Card inside `containerEl` with 0ms immediate SVG fallback
+ * and asynchronous real multi-source photo enhancement (direct-first + Worker proxy fallback + 6s watchdog).
  *
  * @param {HTMLElement} containerEl
  * @param {object} wordObj
  * @param {object} pack
- * @param {object} [hostAdapter] - Optional hooks: { initialMode, onModeChange, fetchWebImages }
+ * @param {object} [hostAdapter] - Optional hooks: { initialMode, onModeChange, fetchWebImages, workerUrl }
  * @returns {{ setMode: (mode: string) => void, nextImage: () => void, destroy: () => void, getState: () => object } | null}
  */
 export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {}) {
@@ -117,6 +270,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   const fetchFn = typeof hostAdapter.fetchWebImages === 'function'
     ? hostAdapter.fetchWebImages
     : fetchWebImagesForWord;
+  const workerUrl = String(hostAdapter.workerUrl || '').trim();
 
   const kwInfo = buildImageSearchKeywords(wordObj);
   const initialMode =
@@ -128,7 +282,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     mode: initialMode,
     collapsed: false,
     webImages: [],
-    failedUrls: new Set(),
+    failedKeys: new Set(),
     currentIdx: 0,
     fetchDone: false,
     fetchReason: '',
@@ -175,7 +329,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   const btnNextImg = createEl(doc, 'button', 'visual-mode-btn v3-next-img-btn hidden', '🔄 Đổi ảnh');
   btnNextImg.type = 'button';
   btnNextImg.dataset.action = 'next-image';
-  btnNextImg.title = 'Xem ảnh thực tế khác từ Wikimedia';
+  btnNextImg.title = 'Xem ảnh thực tế khác';
 
   controlsWrap.appendChild(btnWeb);
   controlsWrap.appendChild(btnIllust);
@@ -201,9 +355,13 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
 
   const modeButtons = [btnWeb, btnIllust, btnDecomp];
 
+  function getItemKey(item) {
+    return String(item?.thumb_url || item?.url || item?.proxy_url || '');
+  }
+
   function getWorkingImages() {
     return cardState.webImages.filter(
-      (img) => img && isAllowedWebImageUrl(img.url) && !cardState.failedUrls.has(img.url),
+      (img) => hasAnyValidUrl(img) && !cardState.failedKeys.has(getItemKey(img)),
     );
   }
 
@@ -246,85 +404,66 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
 
   function mountVerifiedWebPhoto(item, activeIndex, totalWorking) {
     if (!isSessionActive(containerEl, session) || cardState.mode !== 'web') return;
-    if (!item || !isAllowedWebImageUrl(item.url)) {
+    const urlChain = buildCandidateUrlChain(item, workerUrl);
+    if (urlChain.length === 0) {
+      cardState.failedKeys.add(getItemKey(item));
       tryRenderCurrentWebImage();
       return;
     }
 
-    // Keep SVG visible while the photo loads in background so there is 0 flicker and 0 broken frame
-    const imgEl = doc.createElement('img');
-    imgEl.className = 'v3-visual-real-img';
-    imgEl.decoding = 'async';
-    imgEl.loading = 'eager';
-    imgEl.referrerPolicy = 'no-referrer';
-    imgEl.alt = item.title
+    const altText = item.title
       ? `Ảnh minh họa ${wordObj?.w || ''}: ${item.title}`
       : `Ảnh minh họa từ ${wordObj?.w || ''}`;
 
-    let settled = false;
+    // Keep 0ms SVG visible while loading across fallback chain (thumb -> proxy -> full) with 6s watchdog
+    loadImgWithFallbackChain(doc, containerEl, session, urlChain, {
+      className: 'v3-visual-real-img',
+      alt: altText,
+      onSuccess(imgEl) {
+        if (!isSessionActive(containerEl, session) || cardState.mode !== 'web') return;
 
-    const handleFailure = () => {
-      if (settled) return;
-      settled = true;
-      cardState.failedUrls.add(item.url);
-      if (!isSessionActive(containerEl, session) || cardState.mode !== 'web') return;
-      tryRenderCurrentWebImage();
-    };
+        photoStage.textContent = '';
+        const figure = createEl(doc, 'figure', 'v3-visual-figure');
+        figure.appendChild(imgEl);
 
-    const handleSuccess = () => {
-      if (settled) return;
-      if (!imgEl.complete || !(imgEl.naturalWidth > 0)) {
-        handleFailure();
-        return;
-      }
-      settled = true;
-      if (!isSessionActive(containerEl, session) || cardState.mode !== 'web') return;
+        // Strict textContent attribution/caption bar (0 XSS)
+        const figcaption = createEl(doc, 'figcaption', 'v3-visual-caption');
+        const capText = createEl(doc, 'div', 'v3-visual-caption-text');
+        capText.textContent = item.caption || item.title || `Ảnh thực tế cho "${wordObj?.w || ''}"`;
+        figcaption.appendChild(capText);
 
-      photoStage.textContent = '';
-      const figure = createEl(doc, 'figure', 'v3-visual-figure');
-      figure.appendChild(imgEl);
+        const metaRow = createEl(doc, 'div', 'v3-visual-attribution');
+        const sourceSpan = createEl(doc, 'span', 'v3-visual-source-badge');
+        const counterPrefix = totalWorking > 1 ? `Ảnh ${activeIndex + 1}/${totalWorking} · ` : '';
+        sourceSpan.textContent = `${counterPrefix}${item.attribution || 'Wikimedia Commons'}`;
+        metaRow.appendChild(sourceSpan);
 
-      // Strict textContent attribution/caption bar (0 XSS)
-      const figcaption = createEl(doc, 'figcaption', 'v3-visual-caption');
-      const capText = createEl(doc, 'div', 'v3-visual-caption-text');
-      capText.textContent = item.caption || item.title || `Ảnh thực tế cho "${wordObj?.w || ''}"`;
-      figcaption.appendChild(capText);
+        if (typeof item.page_url === 'string' && item.page_url.startsWith('https://')) {
+          const link = doc.createElement('a');
+          link.className = 'v3-visual-source-link';
+          link.href = item.page_url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = 'Nguồn ↗';
+          metaRow.appendChild(link);
+        }
 
-      const metaRow = createEl(doc, 'div', 'v3-visual-attribution');
-      const sourceSpan = createEl(doc, 'span', 'v3-visual-source-badge');
-      const counterPrefix = totalWorking > 1 ? `Ảnh ${activeIndex + 1}/${totalWorking} · ` : '';
-      sourceSpan.textContent = `${counterPrefix}${item.attribution || 'Wikimedia Commons'}`;
-      metaRow.appendChild(sourceSpan);
+        figcaption.appendChild(metaRow);
+        figure.appendChild(figcaption);
+        photoStage.appendChild(figure);
 
-      if (typeof item.page_url === 'string' && item.page_url.startsWith('https://')) {
-        const link = doc.createElement('a');
-        link.className = 'v3-visual-source-link';
-        link.href = item.page_url;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.textContent = 'Nguồn Wikimedia ↗';
-        metaRow.appendChild(link);
-      }
-
-      figcaption.appendChild(metaRow);
-      figure.appendChild(figcaption);
-      photoStage.appendChild(figure);
-
-      svgStage.classList.add('hidden');
-      photoStage.classList.remove('hidden');
-      cardState.showingRealPhoto = true;
-      setStatusMessage('');
-      updateNextImageButton();
-    };
-
-    imgEl.addEventListener('load', handleSuccess, { once: true });
-    imgEl.addEventListener('error', handleFailure, { once: true });
-    imgEl.src = item.thumb_url && isAllowedWebImageUrl(item.thumb_url) ? item.thumb_url : item.url;
-
-    // Handle synchronous cache-hit completion in browsers
-    if (imgEl.complete && imgEl.naturalWidth > 0) {
-      handleSuccess();
-    }
+        svgStage.classList.add('hidden');
+        photoStage.classList.remove('hidden');
+        cardState.showingRealPhoto = true;
+        setStatusMessage('');
+        updateNextImageButton();
+      },
+      onAllFailed() {
+        cardState.failedKeys.add(getItemKey(item));
+        if (!isSessionActive(containerEl, session) || cardState.mode !== 'web') return;
+        tryRenderCurrentWebImage();
+      },
+    });
   }
 
   function tryRenderCurrentWebImage() {
@@ -357,17 +496,17 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     }
 
     if (cardState.mode === 'web') {
-      setStatusMessage('Đang tìm ảnh thực tế từ Wikimedia (đang hiển thị minh họa SVG 0ms)...');
+      setStatusMessage('Đang tìm ảnh thực tế (đang hiển thị minh họa SVG 0ms)...');
     }
 
     try {
-      const res = await fetchFn(wordObj, { signal: session.abortController?.signal });
+      const res = await fetchFn(wordObj, { signal: session.abortController?.signal, workerUrl });
       if (!isSessionActive(containerEl, session)) return;
 
       cardState.fetchDone = true;
       cardState.fetchReason = res?.reason || '';
       const valid = Array.isArray(res?.images)
-        ? res.images.filter((img) => img && isAllowedWebImageUrl(img.url))
+        ? res.images.filter((img) => hasAnyValidUrl(img))
         : [];
       cardState.webImages = valid;
       cardState.currentIdx = 0;
@@ -407,8 +546,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     } else if (validMode === 'decomp') {
       showSvgLayer('decomp', '');
     } else {
-      // 'web' mode: always keep 0ms SVG visible immediately while photo resolves
-      showSvgLayer('illustration', cardState.fetchDone ? '' : 'Đang tìm ảnh thực tế từ Wikimedia...');
+      showSvgLayer('illustration', cardState.fetchDone ? '' : 'Đang tìm ảnh thực tế...');
       triggerWebFetchIfNeeded();
     }
 
@@ -440,6 +578,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     setMode,
     nextImage,
     destroy() {
+      cleanupSessionTimers(session);
       if (session.abortController) {
         try {
           session.abortController.abort();
@@ -463,14 +602,14 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
 /**
  * Mounts a zero-spoiler visual image for the `image_guess` ("Nhìn ảnh đoán từ") quiz:
  *   - 0ms immediate render of `blindClueSvg` (never leaks the answer).
- *   - Asynchronously upgrades to a verified Wikimedia real photo when available,
- *     hiding any caption/filename that could reveal the target Hanzi/Pinyin/Vietnamese answer.
+ *   - Asynchronously upgrades to a verified real photo (direct-first -> proxy -> full -> next candidate,
+ *     with 6-second load watchdog) while hiding any caption/filename that could leak the answer.
  *   - Never leaves a broken `<img>` in the DOM.
  *
  * @param {HTMLElement} slotEl
  * @param {object} wordObj
  * @param {string} blindClueSvg
- * @param {object} [options] - { shouldTryWebImage, fetchWebImages }
+ * @param {object} [options] - { shouldTryWebImage, fetchWebImages, workerUrl }
  * @returns {{ destroy: () => void } | null}
  */
 export function mountQuizVisualImage(slotEl, wordObj, blindClueSvg, options = {}) {
@@ -482,6 +621,7 @@ export function mountQuizVisualImage(slotEl, wordObj, blindClueSvg, options = {}
   const fetchFn = typeof options.fetchWebImages === 'function'
     ? options.fetchWebImages
     : fetchWebImagesForWord;
+  const workerUrl = String(options.workerUrl || '').trim();
 
   slotEl.textContent = '';
   const svgWrap = createEl(doc, 'div', 'v3-quiz-visual-svg');
@@ -495,57 +635,47 @@ export function mountQuizVisualImage(slotEl, wordObj, blindClueSvg, options = {}
   if (shouldTry) {
     (async () => {
       try {
-        const res = await fetchFn(wordObj, { signal: session.abortController?.signal, maxImages: 3 });
+        const res = await fetchFn(wordObj, {
+          signal: session.abortController?.signal,
+          maxImages: 3,
+          workerUrl,
+        });
         if (!isSessionActive(slotEl, session)) return;
         const candidates = Array.isArray(res?.images)
-          ? res.images.filter((img) => img && isAllowedWebImageUrl(img.url))
+          ? res.images.filter((img) => hasAnyValidUrl(img))
           : [];
         if (candidates.length === 0) return;
 
         const tryLoadAt = (idx) => {
           if (!isSessionActive(slotEl, session) || idx >= candidates.length) return;
           const item = candidates[idx];
-          const img = doc.createElement('img');
-          img.className = 'v3-quiz-real-img';
-          img.decoding = 'async';
-          img.loading = 'eager';
-          img.referrerPolicy = 'no-referrer';
-          // Deliberately generic alt text so screen readers / tooltips never leak the answer
-          img.alt = 'Hình ảnh câu hỏi đoán từ';
-
-          let settled = false;
-          const onFail = () => {
-            if (settled) return;
-            settled = true;
+          const urlChain = buildCandidateUrlChain(item, workerUrl);
+          if (urlChain.length === 0) {
             tryLoadAt(idx + 1);
-          };
-          const onOk = () => {
-            if (settled) return;
-            if (!img.complete || !(img.naturalWidth > 0)) {
-              onFail();
-              return;
-            }
-            settled = true;
-            if (!isSessionActive(slotEl, session)) return;
-
-            photoWrap.textContent = '';
-            photoWrap.appendChild(img);
-
-            // Blind attribution badge ONLY — hides Wikimedia title/caption so the answer is never leaked
-            const badge = createEl(doc, 'div', 'v3-quiz-photo-badge');
-            badge.textContent = '📷 Ảnh thực tế · Wikimedia (đã ẩn chú thích đáp án)';
-            photoWrap.appendChild(badge);
-
-            svgWrap.classList.add('hidden');
-            photoWrap.classList.remove('hidden');
-          };
-
-          img.addEventListener('load', onOk, { once: true });
-          img.addEventListener('error', onFail, { once: true });
-          img.src = item.thumb_url && isAllowedWebImageUrl(item.thumb_url) ? item.thumb_url : item.url;
-          if (img.complete && img.naturalWidth > 0) {
-            onOk();
+            return;
           }
+
+          loadImgWithFallbackChain(doc, slotEl, session, urlChain, {
+            className: 'v3-quiz-real-img',
+            // Deliberately generic alt text so screen readers / tooltips never leak the answer
+            alt: 'Hình ảnh câu hỏi đoán từ',
+            onSuccess(img) {
+              if (!isSessionActive(slotEl, session)) return;
+              photoWrap.textContent = '';
+              photoWrap.appendChild(img);
+
+              // Blind attribution badge ONLY — hides title/caption so the answer is never leaked
+              const badge = createEl(doc, 'div', 'v3-quiz-photo-badge');
+              badge.textContent = '📷 Ảnh thực tế (đã ẩn chú thích đáp án)';
+              photoWrap.appendChild(badge);
+
+              svgWrap.classList.add('hidden');
+              photoWrap.classList.remove('hidden');
+            },
+            onAllFailed() {
+              tryLoadAt(idx + 1);
+            },
+          });
         };
 
         tryLoadAt(0);
@@ -557,6 +687,7 @@ export function mountQuizVisualImage(slotEl, wordObj, blindClueSvg, options = {}
 
   return {
     destroy() {
+      cleanupSessionTimers(session);
       if (session.abortController) {
         try {
           session.abortController.abort();

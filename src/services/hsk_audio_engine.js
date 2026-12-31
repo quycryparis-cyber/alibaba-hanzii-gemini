@@ -1,17 +1,25 @@
 /**
- * Tier 1 (0-Token) — HanCidian v5.0.0 HSK 3.0 Neural Audio & Listening Exam Engine
+ * Tier 1 (0-Token) — HanCidian v7.0.0 HSK 3.0 Neural Audio & Listening Exam Engine
  *
  * Features:
  *  - Authentic HSK 3.0 listening playback flow:
- *      Prelude Music (hsk3_prelude_music.mp3)
- *      -> Official Intro Announcement (hsk3_intro_hsk1..6.mp3)
- *      -> Continuous Part & Question Playback (Part Chime -> 第X题 -> F/M/N turns × read_times -> Answer Pause -> Q Chime)
- *      -> Ending Announcement (hsk3_end.mp3)
- *  - Dual Male–Female Chinese Neural Voice selection (`Xiaoxiao` + `Yunxi` on Edge/Chrome/macOS/iOS,
- *    with automatic pitch separation Male=0.84 / Female=1.06 when OS only provides 1 Chinese voice).
- *  - Optional Cloudflare Worker `/api/tts` MP3 proxy with Blob URL caching and seamless fallback to Web SpeechSynthesis.
+ *      Prelude Music (hsk3_prelude_music.mp3, 1.0x fixed)
+ *      -> Official Dual-Voice Intro Announcement (hsk3_intro_hsk1..6.mp3, 1.0x fixed)
+ *      -> Continuous Part & Question Playback (Part Chime 1.0x -> 第X题 -> F/M/N turns × read_times -> Answer Pause -> Q Chime 1.0x)
+ *      -> Ending Announcement (hsk3_end.mp3, 1.0x fixed)
+ *  - Real Dual-Voice Cloud Neural TTS (`F`/`N` = `zh-CN-XiaoxiaoNeural`, `M` = `zh-CN-YunxiNeural`)
+ *    via shared Cloudflare Worker `/api/tts` + R2 + Browser Cache API (`fetchSharedTtsBlobUrl`),
+ *    with canonical `+0%` synthesis and single client-side `playbackRate` scaling on speech turns ONLY.
+ *  - Seamless offline fallback to `pickChineseNeuralVoices()` with automatic pitch separation
+ *    Male=0.84 / Female=1.06 when OS only provides 1 Chinese voice.
  *  - 100% safe to import & unit-test under Node.js (zero top-level `window`/`Audio`/`speechSynthesis` assumptions).
  */
+
+import {
+  fetchSharedTtsBlobUrl,
+  resolveEffectiveTtsProxyUrl,
+  unlockMobileAudio,
+} from './speech_engine.js';
 
 export const HSK_AUDIO_FILES = Object.freeze({
   prelude: 'hsk3_prelude_music.mp3',
@@ -43,8 +51,9 @@ export const DEFAULT_NEURAL_VOICE_IDS = Object.freeze({
   N: 'zh-CN-XiaoxiaoNeural',
 });
 
-const MAX_TTS_BLOB_CACHE = 80;
-const ttsBlobCache = new Map();
+function speakerToGender(speaker) {
+  return String(speaker || '').trim().toUpperCase() === 'M' ? 'male' : 'female';
+}
 
 /**
  * Parse an HSK level input (number or string like '4', 'HSK 5', '7-9') into a positive integer.
@@ -369,54 +378,12 @@ function estimateQuestionSeconds(questionObj, level, speed) {
   return announcementSec + speakSecPerPass * readTimes + repeatGap + pauseSec + 0.7;
 }
 
-function rateToEdgePercent(rate) {
-  const pct = Math.round((Math.max(0.5, Math.min(1.5, Number(rate) || 1.0)) - 1.0) * 100);
-  return `${pct >= 0 ? '+' : ''}${pct}%`;
-}
-
-async function fetchTtsProxyBlobUrl(ttsProxyUrl, text, speaker, rate) {
-  const voice = DEFAULT_NEURAL_VOICE_IDS[speaker] || DEFAULT_NEURAL_VOICE_IDS.N;
-  const rateStr = rateToEdgePercent(rate);
-  const cacheKey = `${ttsProxyUrl}|${voice}|${rateStr}|${text}`;
-  if (ttsBlobCache.has(cacheKey)) {
-    return ttsBlobCache.get(cacheKey);
-  }
-  if (typeof fetch !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    return null;
-  }
-  const resp = await fetch(ttsProxyUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice, rate: rateStr, speaker }),
-  });
-  if (!resp.ok) {
-    throw new Error(`TTS proxy HTTP ${resp.status}`);
-  }
-  const blob = await resp.blob();
-  if (!blob || blob.size < 200) {
-    throw new Error('TTS proxy returned empty audio');
-  }
-  const blobUrl = URL.createObjectURL(blob);
-  if (ttsBlobCache.size >= MAX_TTS_BLOB_CACHE) {
-    const oldestKey = ttsBlobCache.keys().next().value;
-    const oldUrl = ttsBlobCache.get(oldestKey);
-    ttsBlobCache.delete(oldestKey);
-    try {
-      URL.revokeObjectURL(oldUrl);
-    } catch {
-      // ignore
-    }
-  }
-  ttsBlobCache.set(cacheKey, blobUrl);
-  return blobUrl;
-}
-
 /**
  * Create a continuous HSK 3.0 Listening Exam Playback Session.
  *
  * @param {object} examObj - Exam object with `level` and `listening_questions[]`.
  * @param {object} callbacks - `{ onTick(state), onQuestionChange(qIdx, qObj), onPhaseChange(phase, state), onComplete(state), onError(err) }`
- * @param {object} opts - `{ baseUrl, ttsProxyUrl, speedOverride, skipPrelude, skipIntro, tickIntervalMs }`
+ * @param {object} opts - `{ baseUrl, ttsProxyUrl, disableDefaultProxy, speedOverride, skipPrelude, skipIntro, tickIntervalMs }`
  */
 export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {}) {
   const level = normalizeHskLevel(examObj?.level ?? 1);
@@ -429,7 +396,11 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
       ? Math.max(0.5, Math.min(2.0, Number(opts.speedOverride.toFixed(2))))
       : officialSpeed;
   let hasCustomSpeed = typeof opts.speedOverride === 'number' && Number.isFinite(opts.speedOverride);
-  const ttsProxyUrl = typeof opts.ttsProxyUrl === 'string' && opts.ttsProxyUrl.trim() ? opts.ttsProxyUrl.trim() : null;
+  const disableDefaultProxy = Boolean(opts.disableDefaultProxy);
+  const effectiveTtsProxyUrl = resolveEffectiveTtsProxyUrl(
+    typeof opts.ttsProxyUrl === 'string' ? opts.ttsProxyUrl.trim() : '',
+    { disableDefault: disableDefaultProxy },
+  );
   const tickIntervalMs = Math.max(100, Number(opts.tickIntervalMs) || 250);
 
   // Precompute question duration offsets for accurate progress estimation
@@ -452,13 +423,30 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
   const estimatedTotalSec = Math.max(1, Math.round(cursorEst + endEst));
 
   let runId = 0;
+  let sessionAudioEl = null;
   let activeAudio = null;
+  let activeAudioIsStatic = false;
+  let activeAudioCancel = null;
   let tickTimer = null;
   let clockLastMs = 0;
   let isPaused = false;
   let pauseResolvers = [];
   let currentUtteranceCancel = null;
   let resolvedVoices = null;
+
+  function ensureSessionAudioEl() {
+    if (!isBrowserAudioAvailable()) return null;
+    if (!sessionAudioEl) {
+      sessionAudioEl = new Audio();
+      sessionAudioEl.preload = 'auto';
+      try {
+        sessionAudioEl.playsInline = true;
+      } catch {
+        // ignore
+      }
+    }
+    return sessionAudioEl;
+  }
 
   const state = {
     status: 'idle', // 'idle' | 'playing' | 'paused' | 'stopped' | 'done'
@@ -534,16 +522,24 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
   }
 
   function cancelActiveMedia() {
+    if (activeAudioCancel) {
+      try {
+        activeAudioCancel();
+      } catch {
+        // ignore
+      }
+      activeAudioCancel = null;
+    }
     if (activeAudio) {
       try {
         activeAudio.onended = null;
         activeAudio.onerror = null;
         activeAudio.pause();
-        activeAudio.src = '';
       } catch {
         // ignore
       }
       activeAudio = null;
+      activeAudioIsStatic = false;
     }
     if (currentUtteranceCancel) {
       try {
@@ -595,7 +591,7 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
     return runId === myRunId;
   }
 
-  async function playAudioFile(url, myRunId) {
+  async function playAudioFile(url, myRunId, { isStaticAsset = true, playbackRate = 1.0 } = {}) {
     if (runId !== myRunId) return false;
     if (!(await waitIfPaused(myRunId))) return false;
     if (!isBrowserAudioAvailable()) {
@@ -604,31 +600,72 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
       return runId === myRunId;
     }
 
+    const audio = ensureSessionAudioEl();
+    if (!audio) return false;
+
     return new Promise((resolve) => {
       let settled = false;
       const done = (ok) => {
         if (settled) return;
         settled = true;
         clearTimeout(watchdog);
-        if (activeAudio === audio) activeAudio = null;
+        if (activeAudioCancel === cancelMe) activeAudioCancel = null;
+        if (activeAudio === audio) {
+          activeAudio = null;
+          activeAudioIsStatic = false;
+        }
+        audio.onended = null;
+        audio.onerror = null;
         resolve(ok && runId === myRunId);
       };
 
-      const audio = new Audio(url);
-      audio.preload = 'auto';
+      const cancelMe = () => {
+        try {
+          audio.onended = null;
+          audio.onerror = null;
+          audio.pause();
+        } catch {
+          // ignore
+        }
+        done(false);
+      };
+
+      activeAudioCancel = cancelMe;
+      activeAudio = audio;
+      activeAudioIsStatic = Boolean(isStaticAsset);
+
       try {
-        audio.playbackRate = Math.max(0.5, Math.min(2.0, currentSpeed));
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio.src = url;
+        try {
+          audio.currentTime = 0;
+        } catch {
+          // ignore
+        }
+        try {
+          audio.preservesPitch = true;
+          audio.mozPreservesPitch = true;
+          audio.webkitPreservesPitch = true;
+        } catch {
+          // ignore
+        }
+        // Static prelude / intro / chime / end MP3s ALWAYS play at natural 1.0x!
+        // Speech turn MP3s (canonical +0% from Worker/R2) scale ONCE via playbackRate.
+        audio.playbackRate = isStaticAsset
+          ? 1.0
+          : Math.max(0.5, Math.min(2.0, Number(playbackRate) || currentSpeed));
       } catch {
         // ignore if unsupported
       }
-      activeAudio = audio;
 
       const watchdog = setTimeout(() => {
         done(false);
       }, 45000);
 
       audio.onended = () => done(true);
-      audio.onerror = (ev) => {
+      audio.onerror = () => {
         try {
           callbacks?.onError?.(new Error(`Không thể phát tệp âm thanh: ${url}`));
         } catch {
@@ -637,16 +674,25 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
         done(false);
       };
 
-      const playPromise = audio.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch((err) => {
-          try {
-            callbacks?.onError?.(err);
-          } catch {
-            // ignore
-          }
-          done(false);
-        });
+      try {
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch((err) => {
+            try {
+              callbacks?.onError?.(err);
+            } catch {
+              // ignore
+            }
+            done(false);
+          });
+        }
+      } catch (err) {
+        try {
+          callbacks?.onError?.(err);
+        } catch {
+          // ignore
+        }
+        done(false);
       }
     });
   }
@@ -736,16 +782,24 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
     state.currentText = clean;
     emitTick();
 
-    // Optional Cloudflare Worker `/api/tts` Neural MP3 proxy with Blob caching
-    if (ttsProxyUrl) {
+    // Primary path: Cloudflare Worker `/api/tts` + R2 + Cache API (real Xiaoxiao & Yunxi MP3s, canonical +0%)
+    if (effectiveTtsProxyUrl && isBrowserAudioAvailable()) {
       try {
-        const blobUrl = await fetchTtsProxyBlobUrl(ttsProxyUrl, clean, speaker, rate);
+        const blobUrl = await fetchSharedTtsBlobUrl(clean, {
+          gender: speakerToGender(speaker),
+          ttsProxyUrl: effectiveTtsProxyUrl,
+          disableDefaultProxy,
+          fetchImpl: opts.fetchImpl,
+        });
         if (blobUrl && runId === myRunId) {
-          const ok = await playAudioFile(blobUrl, myRunId);
+          const ok = await playAudioFile(blobUrl, myRunId, {
+            isStaticAsset: false,
+            playbackRate: rate,
+          });
           if (ok || runId !== myRunId) return runId === myRunId;
         }
       } catch {
-        // Seamless fallback to Web Neural SpeechSynthesis
+        // Seamless fallback to Web Neural SpeechSynthesis when offline or Worker fails
       }
     }
 
@@ -765,9 +819,13 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
   async function runSequence(startIdx, includeOpening, myRunId) {
     resolvedVoices = await pickChineseNeuralVoices();
     if (runId !== myRunId) return;
-    state.voiceSummary = resolvedVoices.summaryLabel;
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    state.voiceSummary =
+      effectiveTtsProxyUrl && online
+        ? 'Cloud Neural · Nữ: Xiaoxiao · Nam: Yunxi'
+        : resolvedVoices.summaryLabel;
 
-    // 1. Opening Prelude Music + Official Level Intro
+    // 1. Opening Prelude Music + Official Dual-Voice Level Intro (ALWAYS 1.0x fixed)
     if (includeOpening) {
       if (!opts.skipPrelude) {
         state.currentQuestionIdx = -1;
@@ -775,14 +833,14 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
         state.currentSpeaker = null;
         state.currentText = '';
         setPhase('prelude');
-        await playAudioFile(assets.prelude, myRunId);
+        await playAudioFile(assets.prelude, myRunId, { isStaticAsset: true });
         if (runId !== myRunId) return;
       }
 
       if (!opts.skipIntro) {
         state.currentSpeaker = 'N';
         setPhase('intro');
-        await playAudioFile(assets.intro, myRunId);
+        await playAudioFile(assets.intro, myRunId, { isStaticAsset: true });
         if (runId !== myRunId) return;
         await sleepPauseAware(600, myRunId);
         if (runId !== myRunId) return;
@@ -912,6 +970,8 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
     if (state.status === 'playing') {
       return getState();
     }
+    unlockMobileAudio();
+    ensureSessionAudioEl();
     runId += 1;
     const myRunId = runId;
     isPaused = false;
@@ -999,7 +1059,8 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
     currentSpeed = Math.max(0.5, Math.min(2.0, Math.round(parsed * 100) / 100));
     hasCustomSpeed = true;
     state.speed = currentSpeed;
-    if (activeAudio) {
+    // NEVER alter playbackRate of static prelude/intro/chime/end MP3s
+    if (activeAudio && !activeAudioIsStatic) {
       try {
         activeAudio.playbackRate = currentSpeed;
       } catch {
@@ -1014,7 +1075,7 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
     currentSpeed = officialSpeed;
     hasCustomSpeed = false;
     state.speed = currentSpeed;
-    if (activeAudio) {
+    if (activeAudio && !activeAudioIsStatic) {
       try {
         activeAudio.playbackRate = currentSpeed;
       } catch {
@@ -1027,6 +1088,8 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
 
   function jumpToQuestion(idx) {
     if (questions.length === 0) return getState();
+    unlockMobileAudio();
+    ensureSessionAudioEl();
     const rawIdx = Number.parseInt(idx, 10);
     if (Number.isFinite(rawIdx) && rawIdx < 0) {
       // Jump back to opening prelude & intro
@@ -1114,11 +1177,25 @@ export function speakSingleListeningQuestion(questionObj, level = 1, opts = {}) 
       : opts.useExamReadTimes
         ? getQuestionReadTimes(questionObj, lv)
         : 1;
-  const ttsProxyUrl = typeof opts.ttsProxyUrl === 'string' && opts.ttsProxyUrl.trim() ? opts.ttsProxyUrl.trim() : null;
+  const disableDefaultProxy = Boolean(opts.disableDefaultProxy);
+  const effectiveTtsProxyUrl = resolveEffectiveTtsProxyUrl(
+    typeof opts.ttsProxyUrl === 'string' ? opts.ttsProxyUrl.trim() : '',
+    { disableDefault: disableDefaultProxy },
+  );
   const turns = getQuestionTurns(questionObj);
 
+  unlockMobileAudio();
+
   let stopped = false;
-  let activeAudio = null;
+  let activeAudio = isBrowserAudioAvailable() ? new Audio() : null;
+  if (activeAudio) {
+    activeAudio.preload = 'auto';
+    try {
+      activeAudio.playsInline = true;
+    } catch {
+      // ignore
+    }
+  }
 
   function stop() {
     stopped = true;
@@ -1127,11 +1204,9 @@ export function speakSingleListeningQuestion(questionObj, level = 1, opts = {}) 
         activeAudio.onended = null;
         activeAudio.onerror = null;
         activeAudio.pause();
-        activeAudio.src = '';
       } catch {
         // ignore
       }
-      activeAudio = null;
     }
     if (isBrowserSpeechAvailable()) {
       try {
@@ -1166,25 +1241,54 @@ export function speakSingleListeningQuestion(questionObj, level = 1, opts = {}) 
         opts.onTurnStart?.(i, turn, pass + 1);
 
         let playedViaProxy = false;
-        if (ttsProxyUrl && isBrowserAudioAvailable()) {
+        if (effectiveTtsProxyUrl && activeAudio) {
           try {
-            const blobUrl = await fetchTtsProxyBlobUrl(ttsProxyUrl, turn.text, turn.speaker, speed);
+            const blobUrl = await fetchSharedTtsBlobUrl(turn.text, {
+              gender: speakerToGender(turn.speaker),
+              ttsProxyUrl: effectiveTtsProxyUrl,
+              disableDefaultProxy,
+              fetchImpl: opts.fetchImpl,
+            });
             if (blobUrl && !stopped) {
-              await new Promise((resolve) => {
-                const audio = new Audio(blobUrl);
-                activeAudio = audio;
-                audio.onended = () => {
-                  if (activeAudio === audio) activeAudio = null;
-                  resolve();
+              playedViaProxy = await new Promise((resolve) => {
+                let doneFlag = false;
+                const finish = (ok) => {
+                  if (doneFlag) return;
+                  doneFlag = true;
+                  activeAudio.onended = null;
+                  activeAudio.onerror = null;
+                  resolve(ok);
                 };
-                audio.onerror = () => {
-                  if (activeAudio === audio) activeAudio = null;
-                  resolve();
-                };
-                const p = audio.play();
-                if (p && typeof p.catch === 'function') p.catch(() => resolve());
+                try {
+                  activeAudio.pause();
+                  activeAudio.src = blobUrl;
+                  try {
+                    activeAudio.currentTime = 0;
+                  } catch {
+                    // ignore
+                  }
+                  try {
+                    activeAudio.preservesPitch = true;
+                    activeAudio.mozPreservesPitch = true;
+                    activeAudio.webkitPreservesPitch = true;
+                  } catch {
+                    // ignore
+                  }
+                  // Canonical +0% MP3 from Worker/R2 scaled ONCE via playbackRate
+                  activeAudio.playbackRate = speed;
+                } catch {
+                  finish(false);
+                  return;
+                }
+                activeAudio.onended = () => finish(true);
+                activeAudio.onerror = () => finish(false);
+                try {
+                  const p = activeAudio.play();
+                  if (p && typeof p.catch === 'function') p.catch(() => finish(false));
+                } catch {
+                  finish(false);
+                }
               });
-              playedViaProxy = true;
             }
           } catch {
             playedViaProxy = false;

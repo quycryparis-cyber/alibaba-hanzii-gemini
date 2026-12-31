@@ -1,5 +1,5 @@
 /**
- * HanCidian v5.0.0 — Real-Time Presence Counter & Anti-Refresh Hourly Traffic Guard
+ * HanCidian v7.0.0 — Real-Time Presence Counter & Anti-Refresh Hourly Traffic Guard
  * 100% Pure ES Module (0 external dependencies, safe in Browser & Node.js 20+).
  *
  * Anti-Refresh Guarantee:
@@ -12,12 +12,16 @@
  *     while already-ticketed users continue smoothly without interruption.
  *
  * Online Presence:
- *   - With `workerUrl`: calls `/api/traffic/enter` once per hour slot & `/api/traffic/heartbeat` every 45s.
- *   - Without `workerUrl` (static GitHub Pages): uses `BroadcastChannel('hancidian_presence_v5')` +
- *     `localStorage` heartbeat & accurate local hourly slot counter.
+ *   - Defaults to `resolveEffectiveWorkerUrl` in Browser (or when `fetchImpl` / explicit `workerUrl` is provided),
+ *     calling `/api/traffic/enter` once per hour slot & `/api/traffic/heartbeat` every 120s
+ *     (skipping hidden tabs via `document.visibilityState === 'hidden'`).
+ *   - Preserves offline/local `BroadcastChannel('hancidian_presence_v5')` + `localStorage` fallback cleanly.
  */
 
+import { resolveEffectiveWorkerUrl } from '../core/runtime_config.js';
+
 export const HOURLY_VISIT_CAP = 300;
+export const DEFAULT_HEARTBEAT_MS = 120000;
 
 const SESSION_SLOT_KEY = 'hc_visit_slot_v5';
 const LOCAL_TICKET_KEY = 'hc_visit_ticket_v5';
@@ -26,8 +30,7 @@ const LOCAL_PEERS_KEY = 'hc_presence_peers_v5';
 const SESSION_ID_KEY = 'hc_session_id_v5';
 const PRESENCE_CHANNEL_NAME = 'hancidian_presence_v5';
 
-const DEFAULT_HEARTBEAT_MS = 45000;
-const LOCAL_PEER_TTL_MS = 90000;
+const LOCAL_PEER_TTL_MS = 240000;
 
 // In-memory storage fallbacks for Node.js environments without Web Storage
 const _memLocal = new Map();
@@ -128,6 +131,16 @@ function normalizeWorkerUrl(url) {
   return String(url || '').trim().replace(/\/+$/, '');
 }
 
+function isPageHidden() {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
+
+function isNavigatorOnline() {
+  if (typeof navigator === 'undefined') return true;
+  if (typeof navigator.onLine === 'boolean') return navigator.onLine;
+  return true;
+}
+
 function safeParseJson(raw, fallback) {
   if (!raw) return fallback;
   try {
@@ -144,6 +157,7 @@ function safeParseJson(raw, fallback) {
  */
 export function initTrafficGuard({
   workerUrl = '',
+  disableDefaultWorker = false,
   cap = HOURLY_VISIT_CAP,
   onUpdate = null,
   nowProvider = null,
@@ -157,7 +171,17 @@ export function initTrafficGuard({
   const localStore = createStorageAdapter(storage, 'localStorage', _memLocal);
   const sessionStore = createStorageAdapter(session, 'sessionStorage', _memSession);
 
-  let activeWorkerUrl = normalizeWorkerUrl(workerUrl);
+  const isBrowserRuntime = typeof window !== 'undefined' && typeof document !== 'undefined';
+  const explicitUrl = normalizeWorkerUrl(workerUrl);
+  const shouldUseDefaultWorker =
+    !explicitUrl &&
+    !disableDefaultWorker &&
+    (isBrowserRuntime || typeof fetchImpl === 'function');
+  let activeWorkerUrl = explicitUrl
+    ? resolveEffectiveWorkerUrl({ workerUrl: explicitUrl })
+    : shouldUseDefaultWorker
+      ? resolveEffectiveWorkerUrl({})
+      : '';
   let destroyed = false;
   let heartbeatTimer = null;
   let channel = null;
@@ -284,6 +308,7 @@ export function initTrafficGuard({
   async function callWorkerEnter(currentSlot) {
     const fetcher = getFetch();
     if (!activeWorkerUrl || !fetcher || destroyed) return;
+    if (!fetchImpl && !isNavigatorOnline()) return;
     try {
       const resp = await fetcher(`${activeWorkerUrl}/api/traffic/enter`, {
         method: 'POST',
@@ -334,6 +359,8 @@ export function initTrafficGuard({
   async function callWorkerHeartbeat() {
     const fetcher = getFetch();
     if (!activeWorkerUrl || !fetcher || destroyed) return;
+    if (isPageHidden()) return;
+    if (!fetchImpl && !isNavigatorOnline()) return;
     const currentSlot = getCurrentHourSlot(getNowDate());
     try {
       const resp = await fetcher(`${activeWorkerUrl}/api/traffic/heartbeat`, {
@@ -452,6 +479,7 @@ export function initTrafficGuard({
     const interval = Math.max(5000, Number(heartbeatIntervalMs) || DEFAULT_HEARTBEAT_MS);
     heartbeatTimer = setInterval(() => {
       if (destroyed) return;
+      if (isPageHidden()) return;
       const nowSlot = getCurrentHourSlot(getNowDate());
       const slotChanged = nowSlot.key !== state.hour_slot;
       if (slotChanged) {
@@ -533,7 +561,10 @@ export function initTrafficGuard({
 
   function setWorkerUrl(nextUrl) {
     if (destroyed) return getSnapshot();
-    const cleaned = normalizeWorkerUrl(nextUrl);
+    const rawClean = normalizeWorkerUrl(nextUrl);
+    const cleaned = rawClean
+      ? resolveEffectiveWorkerUrl({ workerUrl: rawClean })
+      : '';
     if (cleaned === activeWorkerUrl) return getSnapshot();
     activeWorkerUrl = cleaned;
     state.worker_url = activeWorkerUrl;

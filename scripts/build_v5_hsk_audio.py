@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """
-HanCidian v5.0.0 — HSK 3.0 Official-Style Audio Asset Builder
-Generates 10 real, verified MP3 audio files in `assets/audio/`:
+HanCidian v7.0.0 — HSK 3.0 Official-Style Audio Asset Builder
+Generates & verifies 10 real MP3 audio files in `assets/audio/`:
   1. hsk3_prelude_music.mp3  (~12s Chinese pentatonic guzheng/piano prelude, 100% royalty-free)
   2. hsk3_chime_part.mp3     (~1.25s clear 2-tone ding-dong section chime)
   3. hsk3_chime_q.mp3        (~0.65s gentle 1-tone question transition chime)
-  4. hsk3_intro_hsk1.mp3 .. hsk3_intro_hsk6.mp3 (6 real zh-CN-XiaoxiaoNeural announcements)
+  4. hsk3_intro_hsk1.mp3 .. hsk3_intro_hsk6.mp3 (6 authentic dual-voice announcements:
+       Clip 1: zh-CN-XiaoxiaoNeural greeting -> 450ms silence ->
+       Clip 2: zh-CN-YunxiNeural greeting    -> 550ms silence ->
+       Clip 3: zh-CN-XiaoxiaoNeural structure announcement;
+       encoded at 24kHz mono 48kbps MP3)
   5. hsk3_end.mp3            (zh-CN-XiaoxiaoNeural listening-section ending announcement)
 
 Verifies every output MP3:
@@ -16,7 +20,9 @@ Verifies every output MP3:
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import io
 import os
 import sys
 import time
@@ -31,46 +37,62 @@ from scipy import signal
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AUDIO_DIR = REPO_ROOT / "assets" / "audio"
 
-VOICE_ANNOUNCER = "zh-CN-XiaoxiaoNeural"
-SAMPLE_RATE = 44100
+VOICE_FEMALE = "zh-CN-XiaoxiaoNeural"
+VOICE_MALE = "zh-CN-YunxiNeural"
+VOICE_ANNOUNCER = VOICE_FEMALE
 
-TTS_SPECS: List[Tuple[str, str, str]] = [
+SAMPLE_RATE = 44100
+TTS_SAMPLE_RATE = 24000
+TTS_BIT_RATE = 48000
+PAUSE_BETWEEN_GREETINGS_SEC = 0.450
+PAUSE_BEFORE_STRUCTURE_SEC = 0.550
+
+# Dual-voice HSK 1..6 official-style intros:
+# (filename, greeting_text_spoken_by_F_then_M, structure_announcement_by_F, rate)
+INTRO_SPECS: List[Tuple[str, str, str, str]] = [
     (
         "hsk3_intro_hsk1.mp3",
-        "大家好！欢迎参加HSK3.0一级考试。大家好！欢迎参加HSK3.0一级考试。HSK一级听力考试分四部分，共二十题。请大家注意，听力考试现在开始。",
+        "大家好！欢迎参加HSK3.0一级考试。",
+        "HSK一级听力考试分四部分，共二十题。请大家注意，听力考试现在开始。",
         "-18%",
     ),
     (
         "hsk3_intro_hsk2.mp3",
-        "大家好！欢迎参加HSK3.0二级考试。大家好！欢迎参加HSK3.0二级考试。HSK二级听力考试分四部分，共二十五题。请大家注意，听力考试现在开始。",
+        "大家好！欢迎参加HSK3.0二级考试。",
+        "HSK二级听力考试分四部分，共二十五题。请大家注意，听力考试现在开始。",
         "-18%",
     ),
     (
         "hsk3_intro_hsk3.mp3",
-        "大家好！欢迎参加HSK3.0三级考试。大家好！欢迎参加HSK3.0三级考试。HSK三级听力考试分三部分，共三十题。请大家注意，听力考试现在开始。",
+        "大家好！欢迎参加HSK3.0三级考试。",
+        "HSK三级听力考试分三部分，共三十题。请大家注意，听力考试现在开始。",
         "-15%",
     ),
     (
         "hsk3_intro_hsk4.mp3",
-        "大家好！欢迎参加HSK3.0四级考试。大家好！欢迎参加HSK3.0四级考试。HSK四级听力考试分三部分，共三十五题。请大家注意，听力考试现在开始。",
+        "大家好！欢迎参加HSK3.0四级考试。",
+        "HSK四级听力考试分三部分，共三十五题。请大家注意，听力考试现在开始。",
         "-8%",
     ),
     (
         "hsk3_intro_hsk5.mp3",
-        "大家好！欢迎参加HSK3.0五级考试。大家好！欢迎参加HSK3.0五级考试。HSK五级听力考试分两部分，共四十题。请大家注意，听力考试现在开始。",
+        "大家好！欢迎参加HSK3.0五级考试。",
+        "HSK五级听力考试分两部分，共四十题。请大家注意，听力考试现在开始。",
         "+0%",
     ),
     (
         "hsk3_intro_hsk6.mp3",
-        "大家好！欢迎参加HSK3.0六级考试。大家好！欢迎参加HSK3.0六级考试。HSK六级听力考试分三部分，共四十五题。请大家注意，听力考试现在开始。",
-        "+0%",
-    ),
-    (
-        "hsk3_end.mp3",
-        "听力考试现在结束，请继续完成阅读和书写部分。",
+        "大家好！欢迎参加HSK3.0六级考试。",
+        "HSK六级听力考试分三部分，共四十五题。请大家注意，听力考试现在开始。",
         "+0%",
     ),
 ]
+
+END_SPEC: Tuple[str, str, str] = (
+    "hsk3_end.mp3",
+    "听力考试现在结束，请继续完成阅读和书写部分。",
+    "+0%",
+)
 
 # Note frequencies (Hz) in C major pentatonic (C-D-E-G-A)
 NOTE_FREQ: Dict[str, float] = {
@@ -320,11 +342,14 @@ def encode_mono_mp3(samples: np.ndarray, out_path: Path, sr: int = SAMPLE_RATE, 
         stream.cctx.layout = "mono"
         stream.cctx.bit_rate = bit_rate
 
-        chunk_size = 1152 * 4
+        chunk_size = 576 * 4 if sr <= 24000 else 1152 * 4
+        pts = 0
         for offset in range(0, len(pcm_s16), chunk_size):
             chunk = pcm_s16[offset : offset + chunk_size]
             frame = av.AudioFrame.from_ndarray(chunk.reshape(1, -1), format="s16", layout="mono")
             frame.sample_rate = sr
+            frame.pts = pts
+            pts += len(chunk)
             for packet in stream.encode(frame):
                 container.mux(packet)
 
@@ -332,23 +357,127 @@ def encode_mono_mp3(samples: np.ndarray, out_path: Path, sr: int = SAMPLE_RATE, 
             container.mux(packet)
 
 
-async def generate_tts_mp3(filename: str, text: str, rate: str, retries: int = 2) -> Path:
-    """Generate a real Mandarin announcer MP3 using edge_tts with retry + backoff."""
-    out_path = AUDIO_DIR / filename
+def decode_mp3_bytes_to_mono(mp3_bytes: bytes, target_sr: int = TTS_SAMPLE_RATE) -> np.ndarray:
+    """Decode MP3 bytes into a normalized 1D float64 mono array at `target_sr` via PyAV."""
+    resampler = av.AudioResampler(format="fltp", layout="mono", rate=target_sr)
+    chunks: List[np.ndarray] = []
+    with av.open(io.BytesIO(mp3_bytes), mode="r") as container:
+        for frame in container.decode(audio=0):
+            resampled_frames = resampler.resample(frame)
+            if not isinstance(resampled_frames, list):
+                resampled_frames = [resampled_frames] if resampled_frames is not None else []
+            for rf in resampled_frames:
+                arr = rf.to_ndarray()
+                if arr.ndim > 1:
+                    arr = arr[0]
+                chunks.append(arr.astype(np.float64, copy=False))
+        flushed = resampler.resample(None)
+        if not isinstance(flushed, list):
+            flushed = [flushed] if flushed is not None else []
+        for rf in flushed:
+            arr = rf.to_ndarray()
+            if arr.ndim > 1:
+                arr = arr[0]
+            chunks.append(arr.astype(np.float64, copy=False))
+    if not chunks:
+        raise RuntimeError("Decoded 0 PCM samples from edge_tts MP3 bytes")
+    return np.concatenate(chunks)
+
+
+def trim_edge_silence(samples: np.ndarray, sr: int = TTS_SAMPLE_RATE, threshold: float = 0.0025, pad_sec: float = 0.025) -> np.ndarray:
+    """Trim leading/trailing dead silence while retaining a small natural breath margin."""
+    if len(samples) == 0:
+        return samples
+    active = np.flatnonzero(np.abs(samples) > threshold)
+    if len(active) == 0:
+        return samples
+    pad = int(round(pad_sec * sr))
+    start = max(0, int(active[0]) - pad)
+    end = min(len(samples), int(active[-1]) + 1 + pad)
+    return samples[start:end]
+
+
+def match_clip_loudness(samples: np.ndarray, target_rms: float = 0.145, peak_limit: float = 0.90) -> np.ndarray:
+    """Gently balance RMS loudness across Female/Male clips and prevent clipping."""
+    if len(samples) == 0:
+        return samples
+    rms = float(np.sqrt(np.mean(samples * samples)))
+    if rms > 1e-6:
+        gain = min(2.2, max(0.55, target_rms / rms))
+        samples = samples * gain
+    peak = float(np.max(np.abs(samples)))
+    if peak > peak_limit:
+        samples = samples * (peak_limit / peak)
+    return samples
+
+
+async def synth_edge_tts_bytes(text: str, voice: str, rate: str, retries: int = 3) -> bytes:
+    """Synthesize a single Mandarin TTS clip into raw MP3 bytes via edge_tts with retry + backoff."""
     last_err: Exception | None = None
     for attempt in range(retries + 1):
         try:
-            communicate = edge_tts.Communicate(text=text, voice=VOICE_ANNOUNCER, rate=rate)
-            await communicate.save(str(out_path))
-            if out_path.exists() and out_path.stat().st_size > 3000:
-                return out_path
-            raise RuntimeError(f"Generated file too small: {out_path.stat().st_size if out_path.exists() else 0} B")
+            communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+            buf = bytearray()
+            async for chunk in communicate.stream():
+                if chunk.get("type") == "audio":
+                    buf.extend(chunk["data"])
+            if len(buf) > 512:
+                return bytes(buf)
+            raise RuntimeError(f"edge_tts returned too few bytes ({len(buf)} B)")
         except Exception as exc:
             last_err = exc
             if attempt < retries:
-                print(f"[WARN] edge_tts failed for {filename} (attempt {attempt + 1}/{retries + 1}): {exc}; retrying in 2s...")
+                print(
+                    f"[WARN] edge_tts failed for voice={voice} (attempt {attempt + 1}/{retries + 1}): {exc}; retrying in 2s..."
+                )
                 await asyncio.sleep(2.0)
-    raise RuntimeError(f"Failed to synthesize {filename} after {retries + 1} attempts: {last_err}")
+    raise RuntimeError(f"Failed edge_tts ({voice}) after {retries + 1} attempts: {last_err}")
+
+
+async def generate_dual_voice_intro_mp3(
+    filename: str,
+    greeting_text: str,
+    structure_text: str,
+    rate: str,
+) -> Path:
+    """
+    Synthesize authentic HSK 3.0 dual-voice intro MP3 (24kHz mono 48kbps):
+      Clip 1: zh-CN-XiaoxiaoNeural (greeting)
+      450ms silence
+      Clip 2: zh-CN-YunxiNeural (greeting)
+      550ms silence
+      Clip 3: zh-CN-XiaoxiaoNeural (exam structure announcement)
+    """
+    out_path = AUDIO_DIR / filename
+    clip1_bytes = await synth_edge_tts_bytes(greeting_text, VOICE_FEMALE, rate)
+    clip2_bytes = await synth_edge_tts_bytes(greeting_text, VOICE_MALE, rate)
+    clip3_bytes = await synth_edge_tts_bytes(structure_text, VOICE_FEMALE, rate)
+
+    clip1 = match_clip_loudness(trim_edge_silence(decode_mp3_bytes_to_mono(clip1_bytes, TTS_SAMPLE_RATE)))
+    clip2 = match_clip_loudness(trim_edge_silence(decode_mp3_bytes_to_mono(clip2_bytes, TTS_SAMPLE_RATE)))
+    clip3 = match_clip_loudness(trim_edge_silence(decode_mp3_bytes_to_mono(clip3_bytes, TTS_SAMPLE_RATE)))
+
+    silence_450 = np.zeros(int(round(PAUSE_BETWEEN_GREETINGS_SEC * TTS_SAMPLE_RATE)), dtype=np.float64)
+    silence_550 = np.zeros(int(round(PAUSE_BEFORE_STRUCTURE_SEC * TTS_SAMPLE_RATE)), dtype=np.float64)
+    lead_in = np.zeros(int(round(0.06 * TTS_SAMPLE_RATE)), dtype=np.float64)
+    tail_out = np.zeros(int(round(0.12 * TTS_SAMPLE_RATE)), dtype=np.float64)
+
+    combined = np.concatenate([lead_in, clip1, silence_450, clip2, silence_550, clip3, tail_out])
+    encode_mono_mp3(combined, out_path, sr=TTS_SAMPLE_RATE, bit_rate=TTS_BIT_RATE)
+    if not out_path.exists() or out_path.stat().st_size <= 3000:
+        raise RuntimeError(f"Generated dual-voice intro too small: {out_path}")
+    return out_path
+
+
+async def generate_tts_mp3(filename: str, text: str, rate: str, retries: int = 2) -> Path:
+    """Generate a real Mandarin announcer MP3 using edge_tts with retry + backoff."""
+    out_path = AUDIO_DIR / filename
+    raw_bytes = await synth_edge_tts_bytes(text, VOICE_ANNOUNCER, rate, retries=retries)
+    pcm = match_clip_loudness(decode_mp3_bytes_to_mono(raw_bytes, TTS_SAMPLE_RATE))
+    encode_mono_mp3(pcm, out_path, sr=TTS_SAMPLE_RATE, bit_rate=TTS_BIT_RATE)
+    if not out_path.exists() or out_path.stat().st_size <= 3000:
+        raise RuntimeError(f"Generated file too small: {out_path.stat().st_size if out_path.exists() else 0} B")
+    return out_path
 
 
 def verify_mp3_file(path: Path) -> Tuple[int, float]:
@@ -380,25 +509,43 @@ def verify_mp3_file(path: Path) -> Tuple[int, float]:
 
 
 async def main() -> int:
+    parser = argparse.ArgumentParser(description="Build & verify HSK 3.0 MP3 audio assets")
+    parser.add_argument(
+        "--rebuild-all",
+        action="store_true",
+        help="Force rebuild of prelude, chimes, and end MP3s even if they already exist",
+    )
+    args = parser.parse_args()
+
     t0 = time.perf_counter()
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     print(f"[build_v5_hsk_audio] Output directory: {AUDIO_DIR}")
 
-    # 1. Synthesize musical prelude & broadcast chimes (100% royalty-free)
-    print("[1/3] Synthesizing prelude music & broadcast chimes...")
+    # 1. Ensure musical prelude, broadcast chimes & ending announcement exist
     prelude_path = AUDIO_DIR / "hsk3_prelude_music.mp3"
     chime_part_path = AUDIO_DIR / "hsk3_chime_part.mp3"
     chime_q_path = AUDIO_DIR / "hsk3_chime_q.mp3"
+    end_path = AUDIO_DIR / END_SPEC[0]
 
-    encode_mono_mp3(synthesize_prelude_music(), prelude_path, sr=SAMPLE_RATE, bit_rate=64000)
-    encode_mono_mp3(synthesize_chime_part(), chime_part_path, sr=SAMPLE_RATE, bit_rate=96000)
-    encode_mono_mp3(synthesize_chime_question(), chime_q_path, sr=SAMPLE_RATE, bit_rate=96000)
+    print("[1/3] Checking / synthesizing static prelude, chimes & end MP3s...")
+    if args.rebuild_all or not (prelude_path.exists() and prelude_path.stat().st_size > 3000):
+        encode_mono_mp3(synthesize_prelude_music(), prelude_path, sr=SAMPLE_RATE, bit_rate=64000)
+        print("  + hsk3_prelude_music.mp3 (built)")
+    if args.rebuild_all or not (chime_part_path.exists() and chime_part_path.stat().st_size > 3000):
+        encode_mono_mp3(synthesize_chime_part(), chime_part_path, sr=SAMPLE_RATE, bit_rate=96000)
+        print("  + hsk3_chime_part.mp3 (built)")
+    if args.rebuild_all or not (chime_q_path.exists() and chime_q_path.stat().st_size > 3000):
+        encode_mono_mp3(synthesize_chime_question(), chime_q_path, sr=SAMPLE_RATE, bit_rate=96000)
+        print("  + hsk3_chime_q.mp3 (built)")
+    if args.rebuild_all or not (end_path.exists() and end_path.stat().st_size > 3000):
+        await generate_tts_mp3(*END_SPEC, retries=2)
+        print(f"  + {END_SPEC[0]} (built)")
 
-    # 2. Generate 7 real Mandarin announcer MP3 files via edge_tts
-    print(f"[2/3] Synthesizing 7 announcer MP3 files ({VOICE_ANNOUNCER})...")
-    for filename, text, rate in TTS_SPECS:
-        await generate_tts_mp3(filename, text, rate, retries=2)
-        print(f"  + {filename} ({rate})")
+    # 2. Synthesize 6 dual-voice HSK 1..6 intro MP3s (Xiaoxiao -> 450ms -> Yunxi -> 550ms -> Xiaoxiao)
+    print(f"[2/3] Synthesizing 6 dual-voice HSK 1-6 intros ({VOICE_FEMALE} + {VOICE_MALE}, 24kHz mono 48kbps)...")
+    for filename, greeting_text, structure_text, rate in INTRO_SPECS:
+        await generate_dual_voice_intro_mp3(filename, greeting_text, structure_text, rate)
+        print(f"  + {filename} ({rate}: F -> 450ms -> M -> 550ms -> F)")
 
     # 3. Strict verification of all 10 MP3 files
     print("[3/3] Verifying all 10 MP3 files with PyAV...")
@@ -406,7 +553,8 @@ async def main() -> int:
         "hsk3_prelude_music.mp3",
         "hsk3_chime_part.mp3",
         "hsk3_chime_q.mp3",
-        *[f for f, _, _ in TTS_SPECS],
+        *[f for f, _, _, _ in INTRO_SPECS],
+        END_SPEC[0],
     ]
     total_bytes = 0
     for fname in expected_files:

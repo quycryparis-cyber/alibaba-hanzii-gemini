@@ -1,22 +1,31 @@
 /**
- * Tier-1 (0-Token) — HanCidian v6.0.0 Neural Mandarin Speech Engine (TTS & STT)
+ * Tier-1 (0-Token) — HanCidian v7.0.0 Neural Mandarin Speech Engine (TTS & STT)
  *
  * Features:
  *  - Dual AI Neural Voices app-wide: Female default (`zh-CN-XiaoxiaoNeural`) & Male (`zh-CN-YunxiNeural`).
- *  - Persists user voice preferences in `localStorage` (`hancidian_voice_prefs_v6`).
- *  - Optional Cloudflare Worker `/api/tts` Neural MP3 proxy with 100-entry LRU Blob cache.
- *  - Automatic offline/no-proxy fallback to `pickChineseNeuralVoices()` (Microsoft Xiaoxiao Online (Natural),
- *    Microsoft Yunxi Online (Natural), Google 普通话) with pitch separation Female 1.06 / Male 0.84
- *    when the device only exposes 1 Chinese voice.
- *  - Dialogue playback (`speakChineseDialogue`) alternating Male / Female speakers cleanly.
- *  - 100% backward-compatible `speakChinese`, `isSpeechRecognitionSupported`, `startChineseListening`,
- *    and safe to import & unit-test under Node.js.
+ *  - Automatic Cloudflare Edge Worker + R2 Neural MP3 playback (`resolveEffectiveTtsProxyUrl`)
+ *    on every browser/mobile device (Android/iOS/Chrome/Brave/Desktop) with zero manual setup.
+ *  - Persistent Browser Cache API (`hancidian-tts-v7`) + 40-entry LRU Blob URL cache (`TTS_MAX_ACTIVE_BLOB_URLS`).
+ *  - Shared single gesture-unlocked `<audio>` element (`unlockMobileAudio`) so async `await fetch`
+ *    never hits iOS/Android autoplay restrictions.
+ *  - Canonical `+0%` Worker requests + single client-side `audio.playbackRate` scaling (0 double-speed bugs).
+ *  - 1 retry with 6s timeout before falling back to browser `speechSynthesis` ONLY when offline or Worker fails.
+ *  - Exports `fetchSharedTtsArrayBuffer` for DSP Pronunciation Scorer reference decoding & `cancelSpeech` alias.
+ *  - 100% backward-compatible `DEFAULT_VOICE_PREFS`, `speakChinese`, `speakChineseDialogue`,
+ *    `isSpeechRecognitionSupported`, `startChineseListening`, and safe to import/test in Node.js.
  */
 
+import {
+  TTS_CACHE_STORAGE_NAME,
+  TTS_MAX_ACTIVE_BLOB_URLS,
+  resolveEffectiveTtsProxyUrl,
+} from '../core/runtime_config.js';
 import {
   pickChineseNeuralVoices,
   selectChineseVoicesFromList,
 } from './hsk_audio_engine.js';
+
+export { resolveEffectiveTtsProxyUrl } from '../core/runtime_config.js';
 
 export const VOICE_PREFS_STORAGE_KEY = 'hancidian_voice_prefs_v6';
 
@@ -31,13 +40,22 @@ export const DEFAULT_VOICE_PREFS = Object.freeze({
   ttsProxyUrl: '',
 });
 
-const MAX_TTS_BLOB_CACHE = 100;
-const ttsBlobLruCache = new Map(); // key -> blobUrl (Map insertion order = LRU -> MRU)
+const MAX_TTS_BLOB_CACHE = TTS_MAX_ACTIVE_BLOB_URLS; // 40 active Blob URLs max
+const TTS_FETCH_TIMEOUT_MS = 6000;
+const TTS_FETCH_MAX_RETRIES = 1;
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+const ttsBlobLruCache = new Map(); // canonicalKey -> blobUrl (Map insertion order = LRU -> MRU)
+const inFlightBufferFetches = new Map(); // canonicalKey -> Promise<ArrayBuffer | null>
 const memoryStorage = new Map();
 
 let cachedBrowserVoices = null;
 let activeRunId = 0;
-let activeAudioEl = null;
+let sharedAudioEl = null;
+let mobileAudioUnlocked = false;
+let gestureUnlockAttached = false;
+let activeAudioCancel = null;
 let activeUtteranceCancel = null;
 
 function isBrowserSpeechAvailable() {
@@ -49,13 +67,27 @@ function isBrowserSpeechAvailable() {
 }
 
 function isBrowserAudioAvailable() {
-  return typeof Audio !== 'undefined';
+  return typeof Audio !== 'undefined' || (typeof document !== 'undefined' && typeof document.createElement === 'function');
+}
+
+function isNavigatorOnline() {
+  if (typeof navigator === 'undefined') return true;
+  if (typeof navigator.onLine === 'boolean') return navigator.onLine;
+  return true;
 }
 
 function normalizeGender(raw, fallback = 'female') {
   const s = String(raw ?? '').trim().toLowerCase();
-  if (s === 'male' || s === 'm' || s === 'nam' || s === 'zh-cn-yunxineural') return 'male';
-  if (s === 'female' || s === 'f' || s === 'nu' || s === 'nữ' || s === 'n' || s === 'zh-cn-xiaoxiaoneural') {
+  if (s === 'male' || s === 'm' || s === 'nam' || s === 'yunxi' || s === 'zh-cn-yunxineural') return 'male';
+  if (
+    s === 'female' ||
+    s === 'f' ||
+    s === 'nu' ||
+    s === 'nữ' ||
+    s === 'n' ||
+    s === 'xiaoxiao' ||
+    s === 'zh-cn-xiaoxiaoneural'
+  ) {
     return 'female';
   }
   return fallback === 'male' ? 'male' : 'female';
@@ -71,13 +103,6 @@ function normalizeProxyUrl(raw) {
   const s = String(raw ?? '').trim();
   if (!s) return '';
   return s.replace(/\/+$/, '');
-}
-
-function resolveTtsEndpoint(rawProxyUrl) {
-  const clean = normalizeProxyUrl(rawProxyUrl);
-  if (!clean) return '';
-  if (/\/api\/tts(?:\?|$)/i.test(clean)) return clean;
-  return `${clean}/api/tts`;
 }
 
 function stripPinyinMarkup(text) {
@@ -108,6 +133,103 @@ function writeRawPrefs(jsonStr) {
     // ignore storage access errors
   }
   memoryStorage.set(VOICE_PREFS_STORAGE_KEY, jsonStr);
+  return true;
+}
+
+function getOrCreateSharedAudioEl() {
+  if (!isBrowserAudioAvailable()) return null;
+  if (!sharedAudioEl) {
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      sharedAudioEl = document.createElement('audio');
+    } else if (typeof Audio !== 'undefined') {
+      sharedAudioEl = new Audio();
+    }
+    if (sharedAudioEl) {
+      sharedAudioEl.preload = 'auto';
+      try {
+        sharedAudioEl.playsInline = true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return sharedAudioEl;
+}
+
+function attachPassiveGestureUnlock() {
+  if (gestureUnlockAttached || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+    return;
+  }
+  gestureUnlockAttached = true;
+  const onGesture = () => {
+    unlockMobileAudio();
+    if (mobileAudioUnlocked) {
+      try {
+        document.removeEventListener('pointerdown', onGesture, true);
+        document.removeEventListener('touchstart', onGesture, true);
+        document.removeEventListener('click', onGesture, true);
+      } catch {
+        // ignore
+      }
+    }
+  };
+  try {
+    document.addEventListener('pointerdown', onGesture, { capture: true, passive: true });
+    document.addEventListener('touchstart', onGesture, { capture: true, passive: true });
+    document.addEventListener('click', onGesture, { capture: true, passive: true });
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Unlock the shared `<audio>` element synchronously inside a user-gesture handler
+ * so subsequent async `await fetch` TTS playback succeeds on iOS Safari & Android Chrome/Brave.
+ */
+export function unlockMobileAudio() {
+  if (!isBrowserAudioAvailable()) return false;
+  attachPassiveGestureUnlock();
+  const audio = getOrCreateSharedAudioEl();
+  if (!audio) return false;
+  if (mobileAudioUnlocked) return true;
+
+  // Never interrupt audio that is already actively playing
+  if (audio.paused === false && audio.src && audio.src !== SILENT_WAV_DATA_URI) {
+    mobileAudioUnlocked = true;
+    return true;
+  }
+
+  try {
+    const prevMuted = audio.muted;
+    audio.muted = true;
+    audio.src = SILENT_WAV_DATA_URI;
+    const p = audio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        try {
+          if (audio.src === SILENT_WAV_DATA_URI) {
+            audio.pause();
+            audio.currentTime = 0;
+          }
+          audio.muted = prevMuted;
+        } catch {
+          // ignore
+        }
+        mobileAudioUnlocked = true;
+      }).catch(() => {
+        try {
+          audio.muted = prevMuted;
+        } catch {
+          // ignore
+        }
+      });
+    } else {
+      audio.muted = prevMuted;
+      mobileAudioUnlocked = true;
+    }
+  } catch {
+    // ignore
+  }
   return true;
 }
 
@@ -170,18 +292,23 @@ function getSyncSelectedBrowserVoices(voicesOverride = null) {
 
 /**
  * Return structured summary of the currently active Neural AI voice configuration.
- * Includes `.toString()` returning `label` so it works seamlessly as both object and string.
+ * Reflects Cloud Neural (Xiaoxiao / Yunxi via Cloudflare Worker/R2) when online,
+ * and falls back to browser voices when offline or explicitly disabled.
  */
 export function getActiveVoiceSummary(opts = {}) {
   const prefs = getVoicePrefs();
   const gender = opts.gender !== undefined ? normalizeGender(opts.gender, prefs.gender) : prefs.gender;
   const rate = opts.rate !== undefined ? clampRate(opts.rate, prefs.rate) : prefs.rate;
-  const ttsProxyUrl = opts.ttsProxyUrl !== undefined ? normalizeProxyUrl(opts.ttsProxyUrl) : prefs.ttsProxyUrl;
+  const rawProxyUrl = opts.ttsProxyUrl !== undefined ? normalizeProxyUrl(opts.ttsProxyUrl) : prefs.ttsProxyUrl;
+  const effectiveProxyUrl = resolveEffectiveTtsProxyUrl(rawProxyUrl, {
+    disableDefault: Boolean(opts.disableDefaultProxy),
+  });
   const voiceId = NEURAL_VOICES[gender] || NEURAL_VOICES.female;
   const genderVi = gender === 'male' ? 'Nam AI' : 'Nữ AI';
+  const voiceShort = gender === 'male' ? 'Yunxi' : 'Xiaoxiao';
 
-  if (ttsProxyUrl) {
-    const label = `Giọng ${genderVi} · ${voiceId} (Neural Cloud)`;
+  if (effectiveProxyUrl && isNavigatorOnline()) {
+    const label = `Giọng ${genderVi} · ${voiceShort} (${voiceId} · Cloud Neural)`;
     return {
       gender,
       voiceId,
@@ -190,7 +317,7 @@ export function getActiveVoiceSummary(opts = {}) {
       hasDistinctPair: true,
       pitch: 1.0,
       rate,
-      ttsProxyUrl,
+      ttsProxyUrl: effectiveProxyUrl,
       label,
       summaryLabel: label,
       toString() {
@@ -205,7 +332,7 @@ export function getActiveVoiceSummary(opts = {}) {
 
   let mode = 'offline';
   let voiceName = voiceId;
-  let label = `Giọng ${genderVi} · ${voiceId} (mặc định hệ thống)`;
+  let label = `Giọng ${genderVi} · ${voiceId} (ngoại tuyến)`;
 
   if (chosenVoice && chosenVoice.name) {
     voiceName = chosenVoice.name;
@@ -246,7 +373,17 @@ function lruGetBlobUrl(key) {
 
 function lruSetBlobUrl(key, blobUrl) {
   if (ttsBlobLruCache.has(key)) {
+    const prev = ttsBlobLruCache.get(key);
     ttsBlobLruCache.delete(key);
+    if (prev && prev !== blobUrl) {
+      try {
+        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(prev);
+        }
+      } catch {
+        // ignore
+      }
+    }
   }
   while (ttsBlobLruCache.size >= MAX_TTS_BLOB_CACHE) {
     const oldestKey = ttsBlobLruCache.keys().next().value;
@@ -274,69 +411,278 @@ function clearTtsBlobCache() {
     }
   }
   ttsBlobLruCache.clear();
+  inFlightBufferFetches.clear();
 }
 
 export function getTtsCacheStats() {
   return {
     size: ttsBlobLruCache.size,
     maxEntries: MAX_TTS_BLOB_CACHE,
+    cacheStorageName: TTS_CACHE_STORAGE_NAME,
   };
 }
 
-async function fetchNeuralProxyBlobUrl(proxyUrl, text, gender, rate, fetchImpl = null) {
-  const endpoint = resolveTtsEndpoint(proxyUrl);
+function buildCanonicalTtsRequest(cleanText, opts = {}) {
+  const prefs = getVoicePrefs();
+  const rawGender = opts.gender ?? opts.speaker ?? opts.voice;
+  const gender = rawGender !== undefined ? normalizeGender(rawGender, prefs.gender) : prefs.gender;
+  const voiceId = NEURAL_VOICES[gender] || NEURAL_VOICES.female;
+  const rawProxy = opts.ttsProxyUrl !== undefined ? opts.ttsProxyUrl : prefs.ttsProxyUrl;
+  const endpoint = resolveEffectiveTtsProxyUrl(rawProxy, {
+    disableDefault: Boolean(opts.disableDefaultProxy),
+  });
   if (!endpoint) return null;
-  const fnFetch = typeof fetchImpl === 'function' ? fetchImpl : (typeof fetch === 'function' ? fetch : null);
-  if (!fnFetch || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+
+  // ALWAYS request canonical `+0%` from Worker/R2 so cache hit rate is maximized
+  // and speed is applied ONLY once via `audio.playbackRate` on the client!
+  const sep = endpoint.includes('?') ? '&' : '?';
+  const reqUrl =
+    `${endpoint}${sep}text=${encodeURIComponent(cleanText)}` +
+    `&voice=${encodeURIComponent(gender)}` +
+    `&voiceId=${encodeURIComponent(voiceId)}` +
+    `&ssmlRate=%2B0%25`;
+  const cacheKey = `${endpoint}|${gender}|${voiceId}|+0%|${cleanText}`;
+
+  return { endpoint, reqUrl, cacheKey, gender, voiceId };
+}
+
+async function openPersistentTtsCache() {
+  try {
+    if (typeof globalThis !== 'undefined' && globalThis.caches && typeof globalThis.caches.open === 'function') {
+      return await globalThis.caches.open(TTS_CACHE_STORAGE_NAME);
+    }
+  } catch {
+    // Private mode / Node.js / restricted origin
+  }
+  return null;
+}
+
+async function fetchWithTimeout(fnFetch, url, timeoutMs = TTS_FETCH_TIMEOUT_MS) {
+  const ms = Math.max(500, Number(timeoutMs) || TTS_FETCH_TIMEOUT_MS);
+  if (typeof AbortController !== 'function') {
+    return fnFetch(url, { method: 'GET' });
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => {
+    try {
+      ctrl.abort();
+    } catch {
+      // ignore
+    }
+  }, ms);
+  try {
+    return await fnFetch(url, { method: 'GET', signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch the canonical `+0%` Neural MP3 as an `ArrayBuffer` (for Web Audio API / DSP Pronunciation Scorer
+ * and internal Blob URL construction). Checks persistent Browser Cache API (`hancidian-tts-v7`) first,
+ * then retries Worker `/api/tts` once (6s timeout per attempt) and writes through to Cache API.
+ *
+ * @param {string} text - Mandarin text to synthesize
+ * @param {object|string} [opts] - `{ gender, speaker, ttsProxyUrl, disableDefaultProxy, fetchImpl, timeoutMs, retries }` or `'female'|'male'`
+ * @returns {Promise<ArrayBuffer|null>}
+ */
+export async function fetchSharedTtsArrayBuffer(text, opts = {}) {
+  const normOpts = typeof opts === 'string' ? { gender: opts } : (opts && typeof opts === 'object' ? opts : {});
+  const cleanText = stripPinyinMarkup(text);
+  if (!cleanText) return null;
+
+  const req = buildCanonicalTtsRequest(cleanText, normOpts);
+  if (!req) return null;
+
+  // 1. Check persistent Browser Cache API (`hancidian-tts-v7`) first (works even offline!)
+  const cacheStorage = await openPersistentTtsCache();
+  if (cacheStorage) {
+    try {
+      const hit = await cacheStorage.match(req.reqUrl);
+      if (hit && hit.ok) {
+        const cachedBuf = await hit.arrayBuffer();
+        if (cachedBuf && cachedBuf.byteLength >= 128) {
+          return cachedBuf;
+        }
+      }
+    } catch {
+      // ignore cache read error
+    }
+  }
+
+  // 2. If offline and no explicit fetchImpl mock is supplied, skip network cleanly
+  const fnFetch =
+    typeof normOpts.fetchImpl === 'function'
+      ? normOpts.fetchImpl
+      : (typeof fetch === 'function' ? fetch : null);
+  if (!fnFetch) return null;
+  if (!normOpts.fetchImpl && !isNavigatorOnline()) {
     return null;
   }
 
-  const voiceId = NEURAL_VOICES[gender] || NEURAL_VOICES.female;
-  const rateNorm = clampRate(rate);
-  const cacheKey = `${endpoint}|${gender}|${voiceId}|${rateNorm}|${text}`;
-  const cached = lruGetBlobUrl(cacheKey);
-  if (cached) return cached;
-
-  const sep = endpoint.includes('?') ? '&' : '?';
-  const reqUrl =
-    `${endpoint}${sep}text=${encodeURIComponent(text)}` +
-    `&voice=${encodeURIComponent(gender)}` +
-    `&voiceId=${encodeURIComponent(voiceId)}` +
-    `&rate=${encodeURIComponent(String(rateNorm))}`;
-
-  const resp = await fnFetch(reqUrl, { method: 'GET' });
-  if (!resp || !resp.ok) {
-    throw new Error(`TTS proxy HTTP ${resp ? resp.status : 'NO_RESPONSE'}`);
+  // 3. Deduplicate concurrent identical fetches
+  const dedupeKey = normOpts.fetchImpl ? null : req.cacheKey;
+  if (dedupeKey && inFlightBufferFetches.has(dedupeKey)) {
+    const sharedBuf = await inFlightBufferFetches.get(dedupeKey);
+    return sharedBuf ? sharedBuf.slice(0) : null;
   }
-  const blob = await resp.blob();
-  if (!blob || blob.size < 128) {
-    throw new Error('TTS proxy returned empty audio');
+
+  const maxRetries = Math.max(0, Number(normOpts.retries ?? TTS_FETCH_MAX_RETRIES));
+  const timeoutMs = Math.max(500, Number(normOpts.timeoutMs ?? TTS_FETCH_TIMEOUT_MS));
+
+  const fetchTask = (async () => {
+    let lastError = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        const resp = await fetchWithTimeout(fnFetch, req.reqUrl, timeoutMs);
+        if (!resp || !resp.ok) {
+          throw new Error(`TTS proxy HTTP ${resp ? resp.status : 'NO_RESPONSE'}`);
+        }
+        const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+        if (contentType.includes('application/json')) {
+          throw new Error('TTS proxy returned JSON error instead of audio');
+        }
+        const buf =
+          typeof resp.arrayBuffer === 'function'
+            ? await resp.arrayBuffer()
+            : typeof resp.blob === 'function'
+              ? await (await resp.blob()).arrayBuffer()
+              : null;
+        if (!buf || buf.byteLength < 128) {
+          throw new Error('TTS proxy returned empty audio');
+        }
+
+        // Write-through to persistent Browser Cache API (`hancidian-tts-v7`)
+        if (cacheStorage && typeof Response !== 'undefined') {
+          try {
+            await cacheStorage.put(
+              req.reqUrl,
+              new Response(buf.slice(0), {
+                status: 200,
+                headers: {
+                  'Content-Type': 'audio/mpeg',
+                  'Cache-Control': 'public, max-age=2592000, immutable',
+                  'X-Voice-Id': req.voiceId,
+                },
+              }),
+            );
+          } catch {
+            // ignore quota / cache put failures
+          }
+        }
+        return buf;
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, 280));
+        }
+      }
+    }
+    throw lastError || new Error('TTS_FETCH_FAILED');
+  })();
+
+  if (dedupeKey) {
+    inFlightBufferFetches.set(dedupeKey, fetchTask);
   }
+  try {
+    const result = await fetchTask;
+    return dedupeKey && result ? result.slice(0) : result;
+  } finally {
+    if (dedupeKey && inFlightBufferFetches.get(dedupeKey) === fetchTask) {
+      inFlightBufferFetches.delete(dedupeKey);
+    }
+  }
+}
+
+/**
+ * Fetch (or reuse from LRU / Cache API) a Blob URL for canonical `+0%` Neural MP3 audio.
+ * Enforces an LRU cap of `<= 40` active Blob URLs (`TTS_MAX_ACTIVE_BLOB_URLS`).
+ *
+ * @param {string} text - Mandarin text to synthesize
+ * @param {object|string} [opts] - `{ gender, speaker, ttsProxyUrl, disableDefaultProxy, fetchImpl, timeoutMs, retries }` or `'female'|'male'`
+ * @returns {Promise<string|null>}
+ */
+export async function fetchSharedTtsBlobUrl(text, opts = {}) {
+  const normOpts = typeof opts === 'string' ? { gender: opts } : (opts && typeof opts === 'object' ? opts : {});
+  const cleanText = stripPinyinMarkup(text);
+  if (!cleanText) return null;
+
+  const req = buildCanonicalTtsRequest(cleanText, normOpts);
+  if (!req) return null;
+
+  const cachedBlobUrl = lruGetBlobUrl(req.cacheKey);
+  if (cachedBlobUrl) return cachedBlobUrl;
+
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof Blob === 'undefined') {
+    return null;
+  }
+
+  const buf = await fetchSharedTtsArrayBuffer(cleanText, normOpts);
+  if (!buf || buf.byteLength < 128) return null;
+
+  // Re-check LRU in case a concurrent call already created a Blob URL for the same key
+  const raceCached = lruGetBlobUrl(req.cacheKey);
+  if (raceCached) return raceCached;
+
+  const blob = new Blob([buf], { type: 'audio/mpeg' });
   const blobUrl = URL.createObjectURL(blob);
-  lruSetBlobUrl(cacheKey, blobUrl);
+  lruSetBlobUrl(req.cacheKey, blobUrl);
   return blobUrl;
 }
 
 function playBlobUrlAudio(blobUrl, rate, myRunId) {
-  if (!isBrowserAudioAvailable()) return Promise.resolve(false);
+  const audio = getOrCreateSharedAudioEl();
+  if (!audio) return Promise.resolve(false);
+
   return new Promise((resolve) => {
     let settled = false;
     const done = (ok) => {
       if (settled) return;
       settled = true;
       clearTimeout(watchdog);
-      if (activeAudioEl === audio) activeAudioEl = null;
+      if (activeAudioCancel === cancelMe) activeAudioCancel = null;
+      audio.onended = null;
+      audio.onerror = null;
       resolve(Boolean(ok && activeRunId === myRunId));
     };
 
-    const audio = new Audio(blobUrl);
-    audio.preload = 'auto';
+    const cancelMe = () => {
+      try {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+      } catch {
+        // ignore
+      }
+      done(false);
+    };
+
+    activeAudioCancel = cancelMe;
+
     try {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.muted = false;
+      audio.src = blobUrl;
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // ignore if metadata not yet loaded
+      }
+      try {
+        audio.preservesPitch = true;
+        audio.mozPreservesPitch = true;
+        audio.webkitPreservesPitch = true;
+      } catch {
+        // ignore
+      }
+      // Apply playback speed ONCE on the client (Worker audio is always canonical +0%)
       audio.playbackRate = clampRate(rate);
     } catch {
-      // ignore if browser disallows custom playbackRate
+      done(false);
+      return;
     }
-    activeAudioEl = audio;
 
     const watchdog = setTimeout(() => done(false), 30000);
     audio.onended = () => done(true);
@@ -344,8 +690,12 @@ function playBlobUrlAudio(blobUrl, rate, myRunId) {
 
     try {
       const p = audio.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => done(false));
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          mobileAudioUnlocked = true;
+        }).catch(() => done(false));
+      } else {
+        mobileAudioUnlocked = true;
       }
     } catch {
       done(false);
@@ -446,13 +796,20 @@ async function resolveBrowserNeuralVoices() {
   return cachedBrowserVoices;
 }
 
-async function speakSingleTurnInternal(cleanText, gender, rate, ttsProxyUrl, myRunId, opts = {}) {
+async function speakSingleTurnInternal(cleanText, gender, rate, effectiveProxyUrl, myRunId, opts = {}) {
   if (activeRunId !== myRunId) return { ok: false, cancelled: true };
 
-  // 1. Try Cloudflare Worker `/api/tts` Neural MP3 proxy (with 100-entry LRU Blob cache)
-  if (ttsProxyUrl) {
+  // 1. Primary path: Cloudflare Worker `/api/tts` + R2 + Cache API (`hancidian-tts-v7`) + 40-LRU Blob URL
+  if (effectiveProxyUrl && isBrowserAudioAvailable()) {
     try {
-      const blobUrl = await fetchNeuralProxyBlobUrl(ttsProxyUrl, cleanText, gender, rate, opts.fetchImpl);
+      const blobUrl = await fetchSharedTtsBlobUrl(cleanText, {
+        gender,
+        ttsProxyUrl: effectiveProxyUrl,
+        disableDefaultProxy: Boolean(opts.disableDefaultProxy),
+        fetchImpl: opts.fetchImpl,
+        timeoutMs: opts.timeoutMs,
+        retries: opts.retries,
+      });
       if (blobUrl && activeRunId === myRunId) {
         const played = await playBlobUrlAudio(blobUrl, rate, myRunId);
         if (played) {
@@ -463,11 +820,11 @@ async function speakSingleTurnInternal(cleanText, gender, rate, ttsProxyUrl, myR
         }
       }
     } catch {
-      // Seamless fallback to Web Neural SpeechSynthesis when proxy fails or offline
+      // Fall back to browser speechSynthesis ONLY when offline or Worker fails
     }
   }
 
-  // 2. Fallback: pickChineseNeuralVoices() -> Microsoft Xiaoxiao/Yunxi Online (Natural) / Google 普通话
+  // 2. Offline / Worker-unavailable fallback: pickChineseNeuralVoices()
   if (!isBrowserSpeechAvailable()) {
     return { ok: false, error: 'Trình duyệt không hỗ trợ đọc giọng nói.', mode: 'unsupported', gender };
   }
@@ -496,19 +853,26 @@ async function speakSingleTurnInternal(cleanText, gender, rate, ttsProxyUrl, myR
 
 /**
  * Stop any active audio playback, speechSynthesis utterance, or ongoing dialogue.
+ * Preserves `sharedAudioEl` so mobile gesture unlock stays intact for subsequent plays.
  */
 export function stopChineseSpeech() {
   activeRunId += 1;
-  if (activeAudioEl) {
+  if (activeAudioCancel) {
     try {
-      activeAudioEl.onended = null;
-      activeAudioEl.onerror = null;
-      activeAudioEl.pause();
-      activeAudioEl.src = '';
+      activeAudioCancel();
     } catch {
       // ignore
     }
-    activeAudioEl = null;
+    activeAudioCancel = null;
+  }
+  if (sharedAudioEl) {
+    try {
+      sharedAudioEl.onended = null;
+      sharedAudioEl.onerror = null;
+      sharedAudioEl.pause();
+    } catch {
+      // ignore
+    }
   }
   if (activeUtteranceCancel) {
     try {
@@ -527,9 +891,12 @@ export function stopChineseSpeech() {
   }
 }
 
+/** Alias of `stopChineseSpeech` for convenience across UI/DSP callers. */
+export const cancelSpeech = stopChineseSpeech;
+
 /**
  * Speak Mandarin Chinese text using Neural AI Female (`zh-CN-XiaoxiaoNeural`, default)
- * or Male (`zh-CN-YunxiNeural`) voice.
+ * or Male (`zh-CN-YunxiNeural`) voice via Cloudflare Worker/R2 with offline fallback.
  *
  * Signature is 100% backward compatible with `speakChinese(text, rate)`:
  *  - `speakChinese(text)`
@@ -553,9 +920,12 @@ export function speakChinese(text, rate, opts = {}) {
     rateArg !== undefined ? rateArg : effectiveOpts.rate,
     prefs.rate,
   );
-  const ttsProxyUrl = effectiveOpts.ttsProxyUrl !== undefined
+  const rawProxyUrl = effectiveOpts.ttsProxyUrl !== undefined
     ? normalizeProxyUrl(effectiveOpts.ttsProxyUrl)
     : prefs.ttsProxyUrl;
+  const effectiveProxyUrl = resolveEffectiveTtsProxyUrl(rawProxyUrl, {
+    disableDefault: Boolean(effectiveOpts.disableDefaultProxy),
+  });
   const voiceId = NEURAL_VOICES[gender] || NEURAL_VOICES.female;
 
   const clean = stripPinyinMarkup(text);
@@ -564,16 +934,22 @@ export function speakChinese(text, rate, opts = {}) {
   }
 
   const hasBrowserSpeech = isBrowserSpeechAvailable();
-  const canUseProxy = Boolean(ttsProxyUrl && (typeof effectiveOpts.fetchImpl === 'function' || typeof fetch === 'function') && isBrowserAudioAvailable());
+  const canUseProxy = Boolean(
+    effectiveProxyUrl &&
+    (typeof effectiveOpts.fetchImpl === 'function' || typeof fetch === 'function') &&
+    isBrowserAudioAvailable(),
+  );
 
   if (!hasBrowserSpeech && !canUseProxy) {
     return { ok: false, error: 'Trình duyệt không hỗ trợ đọc giọng nói.', gender, voiceId };
   }
 
+  // Synchronously unlock shared mobile <audio> inside the user click stack BEFORE any await
+  unlockMobileAudio();
   stopChineseSpeech();
   const myRunId = activeRunId;
 
-  const promise = speakSingleTurnInternal(clean, gender, effectiveRate, ttsProxyUrl, myRunId, effectiveOpts)
+  const promise = speakSingleTurnInternal(clean, gender, effectiveRate, effectiveProxyUrl, myRunId, effectiveOpts)
     .then((res) => {
       if (res?.ok) effectiveOpts.onEnd?.(res);
       return res;
@@ -588,7 +964,7 @@ export function speakChinese(text, rate, opts = {}) {
     gender,
     voiceId,
     rate: effectiveRate,
-    mode: ttsProxyUrl ? 'proxy_neural' : 'browser_neural',
+    mode: effectiveProxyUrl && isNavigatorOnline() ? 'proxy_neural' : 'browser_neural',
     promise,
   };
 }
@@ -597,7 +973,7 @@ export function speakChinese(text, rate, opts = {}) {
  * Play a multi-turn Mandarin dialogue alternating Male / Female Neural AI voices.
  *
  * @param {Array<{ speaker?: string, gender?: string, text: string, rate?: number } | string>} turns
- * @param {object} [opts] - `{ rate, pauseMs, ttsProxyUrl, onTurnStart, onTurnEnd, onComplete, onError, signal, fetchImpl }`
+ * @param {object} [opts] - `{ rate, pauseMs, ttsProxyUrl, disableDefaultProxy, onTurnStart, onTurnEnd, onComplete, onError, signal, fetchImpl }`
  */
 export async function speakChineseDialogue(turns = [], opts = {}) {
   const list = Array.isArray(turns) ? turns : [];
@@ -627,14 +1003,18 @@ export async function speakChineseDialogue(turns = [], opts = {}) {
   const prefs = getVoicePrefs();
   const baseRate = clampRate(opts.rate, prefs.rate);
   const pauseMs = Math.max(0, Math.min(3000, Number(opts.pauseMs ?? 320) || 0));
-  const ttsProxyUrl = opts.ttsProxyUrl !== undefined
+  const rawProxyUrl = opts.ttsProxyUrl !== undefined
     ? normalizeProxyUrl(opts.ttsProxyUrl)
     : prefs.ttsProxyUrl;
+  const effectiveProxyUrl = resolveEffectiveTtsProxyUrl(rawProxyUrl, {
+    disableDefault: Boolean(opts.disableDefaultProxy),
+  });
 
-  if (!isBrowserSpeechAvailable() && !(ttsProxyUrl && isBrowserAudioAvailable())) {
+  if (!isBrowserSpeechAvailable() && !(effectiveProxyUrl && isBrowserAudioAvailable())) {
     return { ok: false, error: 'Trình duyệt không hỗ trợ đọc giọng nói.', spokenCount: 0, cancelled: false };
   }
 
+  unlockMobileAudio();
   stopChineseSpeech();
   const myRunId = activeRunId;
 
@@ -659,7 +1039,7 @@ export async function speakChineseDialogue(turns = [], opts = {}) {
       const voiceId = NEURAL_VOICES[turn.gender];
       opts.onTurnStart?.(i, { ...turn, voiceId, rate: turnRate });
 
-      const res = await speakSingleTurnInternal(turn.text, turn.gender, turnRate, ttsProxyUrl, myRunId, opts);
+      const res = await speakSingleTurnInternal(turn.text, turn.gender, turnRate, effectiveProxyUrl, myRunId, opts);
       if (activeRunId !== myRunId || opts.signal?.aborted) {
         return { ok: false, spokenCount, cancelled: true };
       }
@@ -738,6 +1118,8 @@ export function _resetVoicePrefsForTests() {
   stopChineseSpeech();
   clearTtsBlobCache();
   cachedBrowserVoices = null;
+  sharedAudioEl = null;
+  mobileAudioUnlocked = false;
   memoryStorage.delete(VOICE_PREFS_STORAGE_KEY);
   try {
     if (typeof globalThis.localStorage !== 'undefined') {
