@@ -433,13 +433,16 @@ export function renderIdiomsExplorer(mountEl, hostAdapter = {}) {
       }
     });
 
-    // R2 WebP thumbnail frame
+    // R2 WebP thumbnail frame (keep unobstructed so baked-in WebP tags stay crisp)
     const thumbWrap = createEl(doc, 'div', 'v8-lex-thumb-wrap');
     const img = doc.createElement('img');
     img.className = 'v8-lex-thumb';
     attachExplorerR2Image(img, item, workerUrl, 'Thành ngữ 成语', '#D97706');
     thumbWrap.appendChild(img);
+    card.appendChild(thumbWrap);
 
+    // Body
+    const body = createEl(doc, 'div', 'v8-lex-card-body');
     const toneMeta = getToneMeta(item.tone);
     const badgeRow = createEl(doc, 'div', 'v8-lex-thumb-badges');
     badgeRow.appendChild(createEl(doc, 'span', `v8-tone-badge ${toneMeta.cls}`, toneMeta.label));
@@ -447,11 +450,7 @@ export function renderIdiomsExplorer(mountEl, hostAdapter = {}) {
     if (catLabel) {
       badgeRow.appendChild(createEl(doc, 'span', 'v8-cat-badge', catLabel));
     }
-    thumbWrap.appendChild(badgeRow);
-    card.appendChild(thumbWrap);
-
-    // Body
-    const body = createEl(doc, 'div', 'v8-lex-card-body');
+    body.appendChild(badgeRow);
     const headRow = createEl(doc, 'div', 'v8-lex-head-row');
 
     const headwordWrap = createEl(doc, 'div', 'v8-lex-headword-wrap');
@@ -873,14 +872,17 @@ export function renderColloquial2027Explorer(mountEl, hostAdapter = {}) {
       }
     });
 
-    // R2 WebP thumbnail frame
+    // R2 WebP thumbnail frame (keep unobstructed so baked-in WebP tags stay crisp)
     const thumbWrap = createEl(doc, 'div', 'v8-lex-thumb-wrap');
     const img = doc.createElement('img');
     img.className = 'v8-lex-thumb';
     const is2027 = String(item.year_tag || '').includes('2027');
     attachExplorerR2Image(img, item, workerUrl, is2027 ? 'Khẩu ngữ 2027' : 'Khẩu ngữ', '#0D9488');
     thumbWrap.appendChild(img);
+    card.appendChild(thumbWrap);
 
+    // Body
+    const body = createEl(doc, 'div', 'v8-lex-card-body');
     const badgeRow = createEl(doc, 'div', 'v8-lex-thumb-badges');
     badgeRow.appendChild(
       createEl(
@@ -893,11 +895,7 @@ export function renderColloquial2027Explorer(mountEl, hostAdapter = {}) {
     if (item.register) {
       badgeRow.appendChild(createEl(doc, 'span', 'v8-register-badge', String(item.register)));
     }
-    thumbWrap.appendChild(badgeRow);
-    card.appendChild(thumbWrap);
-
-    // Body
-    const body = createEl(doc, 'div', 'v8-lex-card-body');
+    body.appendChild(badgeRow);
     const headRow = createEl(doc, 'div', 'v8-lex-head-row');
 
     const headwordWrap = createEl(doc, 'div', 'v8-lex-headword-wrap');

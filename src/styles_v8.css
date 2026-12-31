@@ -666,16 +666,12 @@ html[data-theme="light"] .v8-lex-thumb-wrap,
 }
 
 .v8-lex-thumb-badges {
-  position: absolute;
-  top: 7px;
-  left: 7px;
-  right: 7px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: wrap;
-  pointer-events: none;
+  margin-bottom: 2px;
 }
 
 .v8-tone-badge,
