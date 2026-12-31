@@ -27,6 +27,11 @@ export const EXERCISE_V3_COUNTS = Object.freeze({
 export const QUESTIONS_PER_WORD_V7 = 100;
 export const TOTAL_PROCEDURAL_QUESTIONS = 7_200_000;
 
+// Additive HanCidian v8.0.0 constants (R2 WebP Vault & 10+ examples/sense)
+export const V8_VOCAB_IMAGE_PATH = '/api/vocab-image';
+export const V8_VOCAB_IMAGE_DIMENSIONS = Object.freeze({ width: 320, height: 200 });
+export const V8_MIN_EXAMPLES_PER_SENSE = 10;
+
 export const V3_STORAGE_KEYS = Object.freeze({
   DISPLAY_PREFS: 'alibaba_display_prefs_v3',
   WEB_IMAGE_CACHE: 'alibaba_web_image_cache_v3',

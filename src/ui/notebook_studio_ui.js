@@ -53,6 +53,7 @@ import {
   cancelSpeech as cancelEngineSpeech,
 } from '../services/speech_engine.js';
 import {
+  buildR2VocabImageUrl,
   fetchWebImagesForWord,
   isAllowedWebImageUrl,
 } from '../services/web_image_loader.js';
@@ -1170,18 +1171,52 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     }
   }
 
+  function resolveWorkerUrlForImages() {
+    const settings = getSettingsSafe();
+    return String(hostAdapter?.workerUrl || settings?.ttsProxyUrl || '').trim();
+  }
+
   /**
-   * Lazy-loads a verified real photo onto an Image-view `<img>` while keeping
-   * the 0ms SVG data URI immediately visible and safe on error / offline.
+   * Attaches the live Cloudflare R2 WebP vocabulary image (`buildR2VocabImageUrl`)
+   * with instant 0ms SVG fallback on error / offline so all 3 Notebook Studio view
+   * modes (Image / Grid / List) show crisp visuals without broken icons.
    */
-  function scheduleWebImageUpgrade(imgEl, item, fallbackUri, signal) {
+  function attachR2VocabImage(imgEl, item, fallbackUri) {
+    const workerUrl = resolveWorkerUrlForImages();
+    const r2Url = buildR2VocabImageUrl(item.w, workerUrl);
+    imgEl.alt = `${item.w}${item.vi ? ` - ${cleanShortVi(item.vi)}` : ''}`;
+    imgEl.loading = 'lazy';
+    imgEl.decoding = 'async';
+    imgEl.referrerPolicy = 'no-referrer';
+
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (r2Url && !isOffline) {
+      imgEl.onerror = () => {
+        imgEl.onerror = null;
+        imgEl.classList.remove('nb-card-img-r2', 'nb-card-img-real');
+        imgEl.src = fallbackUri;
+      };
+      imgEl.classList.add('nb-card-img-r2');
+      imgEl.src = r2Url;
+      return r2Url;
+    }
+
+    imgEl.src = fallbackUri;
+    return '';
+  }
+
+  /**
+   * Optionally upgrades an Image-view `<img>` to a verified Wikimedia/Commons photo
+   * while keeping Cloudflare R2 WebP -> 0ms SVG fallback intact on error / offline.
+   */
+  function scheduleWebImageUpgrade(imgEl, item, fallbackUri, r2Url, signal) {
     if (!imgEl || !item?.w) return;
     if (typeof window === 'undefined' || typeof fetch !== 'function') return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     fetchWebImagesForWord(
       { w: item.w, tr: item.tr, py: item.py, vi: item.vi, hsk: item.hsk },
-      { signal, maxImages: 1 },
+      { signal, maxImages: 1, workerUrl: resolveWorkerUrlForImages() },
     )
       .then((res) => {
         if (destroyed || signal?.aborted) return;
@@ -1192,26 +1227,34 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
 
         imgEl.referrerPolicy = 'no-referrer';
         let triedProxy = primaryUrl === proxyUrl;
+        let triedR2Fallback = !r2Url;
         imgEl.onerror = () => {
           if (!triedProxy && proxyUrl && isAllowedWebImageUrl(proxyUrl)) {
             triedProxy = true;
             imgEl.src = proxyUrl;
             return;
           }
+          if (!triedR2Fallback && r2Url) {
+            triedR2Fallback = true;
+            imgEl.classList.remove('nb-card-img-real');
+            imgEl.classList.add('nb-card-img-r2');
+            imgEl.src = r2Url;
+            return;
+          }
           imgEl.onerror = null;
-          imgEl.classList.remove('nb-card-img-real');
+          imgEl.classList.remove('nb-card-img-real', 'nb-card-img-r2');
           imgEl.src = fallbackUri;
         };
         imgEl.src = primaryUrl;
         imgEl.classList.add('nb-card-img-real');
       })
       .catch(() => {
-        // Silently keep 0ms SVG illustration
+        // Silently keep Cloudflare R2 WebP / 0ms SVG illustration
       });
   }
 
   // ===========================================================================
-  // CARD RENDERERS (3 VIEW MODES: IMAGE / GRID / LIST)
+  // CARD RENDERERS (3 VIEW MODES: IMAGE / GRID / LIST — ALL WITH R2 WEBP IMAGES)
   // ===========================================================================
   function buildImageCard(item, seqNum, signal) {
     const card = createEl(doc, 'article', 'nb-card nb-card-image');
@@ -1222,11 +1265,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     const fallbackUri = buildSvgVisualCardDataUri(item);
     const img = doc.createElement('img');
     img.className = 'nb-card-img';
-    img.alt = `${item.w}${item.vi ? ` - ${cleanShortVi(item.vi)}` : ''}`;
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    img.referrerPolicy = 'no-referrer';
-    img.src = fallbackUri;
+    const r2Url = attachR2VocabImage(img, item, fallbackUri);
     imgBox.appendChild(img);
 
     if (item.levelBadge) {
@@ -1275,7 +1314,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     }
 
     card.appendChild(body);
-    scheduleWebImageUpgrade(img, item, fallbackUri, signal);
+    scheduleWebImageUpgrade(img, item, fallbackUri, r2Url, signal);
     return card;
   }
 
@@ -1284,6 +1323,16 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     const card = createEl(doc, 'article', 'nb-card nb-card-grid');
     card.dataset.word = item.w;
     if (activeSpeakingKey === item.hanzi_key) card.classList.add('is-speaking');
+
+    // Crisp Cloudflare R2 WebP thumbnail at top of every Grid card
+    const thumbWrap = createEl(doc, 'div', 'nb-grid-thumb-wrap');
+    const fallbackUri = buildSvgVisualCardDataUri(item);
+    const thumbImg = doc.createElement('img');
+    thumbImg.className = 'nb-grid-thumb';
+    attachR2VocabImage(thumbImg, item, fallbackUri);
+    thumbWrap.appendChild(thumbImg);
+    thumbWrap.addEventListener('click', () => hostAdapter?.openWordDetail?.(item.w));
+    card.appendChild(thumbWrap);
 
     const topRow = createEl(doc, 'div', 'nb-card-top');
     const leftTop = createEl(doc, 'div', 'nb-card-title-row');
@@ -1365,6 +1414,16 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     const card = createEl(doc, 'article', 'nb-card nb-card-list');
     card.dataset.word = item.w;
     if (activeSpeakingKey === item.hanzi_key) card.classList.add('is-speaking');
+
+    // Compact Cloudflare R2 WebP thumbnail (72px x 45px) on the left of every List item
+    const thumbWrap = createEl(doc, 'div', 'nb-list-thumb-wrap');
+    const fallbackUri = buildSvgVisualCardDataUri(item);
+    const thumbImg = doc.createElement('img');
+    thumbImg.className = 'nb-list-thumb';
+    attachR2VocabImage(thumbImg, item, fallbackUri);
+    thumbWrap.appendChild(thumbImg);
+    thumbWrap.addEventListener('click', () => hostAdapter?.openWordDetail?.(item.w));
+    card.appendChild(thumbWrap);
 
     const mainCol = createEl(doc, 'div', 'nb-list-main');
     const headLine = createEl(doc, 'div', 'nb-list-head');

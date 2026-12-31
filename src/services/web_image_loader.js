@@ -32,6 +32,7 @@ import {
 import {
   resolveEffectiveImageProxyUrl,
   resolveEffectiveImageSearchUrl,
+  resolveEffectiveVocabImageUrl,
 } from '../core/runtime_config.js';
 
 export const WEB_IMAGE_CACHE_KEY = V3_STORAGE_KEYS.WEB_IMAGE_CACHE;
@@ -320,15 +321,69 @@ export function isAllowedWebImageUrl(url) {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
-    if (!ALLOWED_HOST_SET.has(host)) return false;
+    const isWorkersHost = host.endsWith('.workers.dev');
+    if (!ALLOWED_HOST_SET.has(host) && !isWorkersHost) return false;
     if (!parsed.pathname || parsed.pathname.length < 4) return false;
-    if (host.endsWith('.workers.dev')) {
-      return parsed.pathname === '/api/image-proxy' && Boolean(parsed.searchParams.get('url'));
+    if (isWorkersHost) {
+      if (parsed.pathname === '/api/image-proxy') {
+        return Boolean(parsed.searchParams.get('url'));
+      }
+      if (parsed.pathname === '/api/vocab-image') {
+        return Boolean(parsed.searchParams.get('w'));
+      }
+      return false;
     }
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Builds the live Cloudflare R2 WebP vocabulary image URL (`/api/vocab-image?w=...`)
+ * covering 78,333 / 78,333 words across base lexicon, idioms, and 2027 colloquialisms.
+ * @param {string} hanzi
+ * @param {string|object} [workerUrl]
+ * @param {string} [simplified]
+ * @returns {string}
+ */
+export function buildR2VocabImageUrl(hanzi, workerUrl = '', simplified = '') {
+  const url = resolveEffectiveVocabImageUrl(hanzi, workerUrl, simplified);
+  return url && isAllowedWebImageUrl(url) ? url : '';
+}
+
+/**
+ * Builds the instant primary Cloudflare R2 WebP candidate object for any vocabulary item.
+ * @param {object|string} wordObj
+ * @param {string|object} [workerUrl]
+ * @returns {object|null}
+ */
+export function buildR2VocabImageCandidate(wordObj, workerUrl = '') {
+  const isStr = typeof wordObj === 'string';
+  const obj = isStr ? { w: wordObj } : (wordObj && typeof wordObj === 'object' ? wordObj : {});
+  const hanzi = String(obj.w || obj.hanzi || obj.word || '').trim();
+  if (!hanzi) return null;
+  const simplified = String(obj.simplified || obj.simp || '').trim();
+  const url = buildR2VocabImageUrl(hanzi, workerUrl, simplified);
+  if (!url) return null;
+
+  const cleanVi = stripHtmlToText(obj.vi || obj.meaning_vi || '', 96);
+  const caption = cleanVi ? `${hanzi} — ${cleanVi}` : `Minh họa WebP cho "${hanzi}"`;
+
+  return {
+    url,
+    thumb_url: url,
+    proxy_url: '',
+    width: 320,
+    height: 200,
+    title: hanzi,
+    caption,
+    attribution: 'HanCidian R2 WebP Vault',
+    source_url: '',
+    page_url: '',
+    source: 'r2_webp_pack',
+    is_r2_webp: true,
+  };
 }
 
 function buildProxyUrlFor(rawImageUrl, workerUrl = '') {

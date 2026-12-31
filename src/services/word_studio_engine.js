@@ -24,6 +24,14 @@ import {
   toTraditional,
 } from './dict_engine.js';
 import { cleanDictGlossNatural } from '../core/van_phong_tu_nhien.js';
+import {
+  ensureTenExamplesPerSense,
+  getAllSenseExamplesFlat,
+} from './sense_example_engine.js';
+import { buildRealisticGrammarGuide } from './grammar_realism_engine.js';
+import {
+  buildWordPracticePackV3 as _baseBuildWordPracticePackV3,
+} from './procedural_exercise_engine.js';
 
 const SVG_FONT_FAMILY = "Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif";
 const STUDIO_RADICAL_SEMANTICS = Object.freeze({
@@ -2320,6 +2328,83 @@ export function buildVisualCard(wordObj, breakdown, existingBlindSvg = '') {
   };
 }
 
+function formatCommonMistakesVi(grammarGuide) {
+  if (Array.isArray(grammarGuide?.common_mistakes_vi) && grammarGuide.common_mistakes_vi.length > 0) {
+    return grammarGuide.common_mistakes_vi.slice();
+  }
+  const raw = Array.isArray(grammarGuide?.common_mistakes) ? grammarGuide.common_mistakes : [];
+  return raw
+    .map((m) => {
+      if (!m) return '';
+      if (typeof m === 'string') return m.trim();
+      const parts = [];
+      if (m.wrong) parts.push(`Sai: ${m.wrong}`);
+      if (m.right) parts.push(`Đúng: ${m.right}`);
+      if (m.why_vi) parts.push(m.why_vi);
+      return parts.join(' — ').trim();
+    })
+    .filter(Boolean);
+}
+
+function selectMultiSenseExamples(allSenseExamples, fallbackExamples, targetCount = 10) {
+  const bySense = new Map();
+  for (let i = 0; i < allSenseExamples.length; i += 1) {
+    const ex = allSenseExamples[i];
+    const sid = Number.isFinite(ex?.sense_idx) ? ex.sense_idx : 0;
+    let bucket = bySense.get(sid);
+    if (!bucket) {
+      bucket = [];
+      bySense.set(sid, bucket);
+    }
+    bucket.push(ex);
+  }
+
+  const picked = [];
+  const seenCn = new Set();
+  const buckets = Array.from(bySense.values());
+  let round = 0;
+  while (picked.length < targetCount) {
+    let progressed = false;
+    for (let bi = 0; bi < buckets.length && picked.length < targetCount; bi += 1) {
+      const ex = buckets[bi][round];
+      if (!ex || !ex.cn || seenCn.has(ex.cn)) continue;
+      seenCn.add(ex.cn);
+      picked.push(ex);
+      progressed = true;
+    }
+    if (!progressed) break;
+    round += 1;
+  }
+
+  for (let i = 0; i < fallbackExamples.length && picked.length < targetCount; i += 1) {
+    const ex = fallbackExamples[i];
+    if (!ex || !ex.cn || seenCn.has(ex.cn)) continue;
+    seenCn.add(ex.cn);
+    picked.push(ex);
+  }
+
+  return picked;
+}
+
+function attachRealisticGrammar(wordObj, enrichedPosDefs, flatExamples, breakdown) {
+  const guide = buildRealisticGrammarGuide(wordObj, enrichedPosDefs, flatExamples, { breakdown });
+  const usage_notes = Array.isArray(guide?.usage_notes) ? guide.usage_notes.slice() : [];
+  const common_mistakes = Array.isArray(guide?.common_mistakes) ? guide.common_mistakes.slice() : [];
+  const common_mistakes_vi = formatCommonMistakesVi(guide);
+  const enrichedGuide = {
+    ...guide,
+    usage_notes,
+    common_mistakes,
+    common_mistakes_vi,
+  };
+  return {
+    grammar_guide: enrichedGuide,
+    usage_notes,
+    common_mistakes,
+    common_mistakes_vi,
+  };
+}
+
 /**
  * Builds a complete, deterministic 0ms A-Z study pack for ANY dictionary word.
  */
@@ -2336,14 +2421,25 @@ export function buildWordPracticePack(wordObj, options = {}) {
 
   const posInfo = detectPrimaryPos(safeWord);
   const breakdown = buildEffectiveBreakdown(safeWord);
-  const examples = buildExamplesForWord(safeWord, posInfo);
+  safeWord.char_breakdown = breakdown;
+
+  const enrichedPosDefs = ensureTenExamplesPerSense(safeWord, safeWord.pos_defs);
+  const allSenseExamples = getAllSenseExamplesFlat(enrichedPosDefs);
+  const baseExamples = allSenseExamples.length < 10 ? buildExamplesForWord(safeWord, posInfo) : [];
+  const examples = selectMultiSenseExamples(allSenseExamples, baseExamples, 10);
+
   const pool = Array.isArray(options?.samplePool) && options.samplePool.length > 0
     ? options.samplePool
     : getCombinedSamplePool();
   const mcQuizzes = buildMcQuizzesForWord(safeWord, examples, pool);
   const wordOrderPuzzles = buildWordOrderPuzzles(safeWord, examples);
   const translationDrills = buildTranslationDrills(safeWord, examples, posInfo);
-  const grammarGuide = buildGrammarGuide(safeWord, examples, posInfo);
+  const grammarBundle = attachRealisticGrammar(
+    safeWord,
+    enrichedPosDefs,
+    allSenseExamples.length > 0 ? allSenseExamples : examples,
+    breakdown,
+  );
   const visualCard = buildVisualCard(safeWord, breakdown);
 
   return {
@@ -2353,18 +2449,71 @@ export function buildWordPracticePack(wordObj, options = {}) {
     vi: cleanMeaningVi(safeWord.vi) || synthesizeStudioFallbackVi(safeWord.w, safeWord.hv),
     hsk: safeWord.hsk,
     rad: safeWord.rad || breakdown[0]?.rad || '',
+    pos_defs: enrichedPosDefs,
+    all_sense_examples: allSenseExamples,
     examples,
     mc_quizzes: mcQuizzes,
     word_order_puzzles: wordOrderPuzzles,
     translation_drills: translationDrills,
-    grammar_guide: grammarGuide,
+    grammar_guide: grammarBundle.grammar_guide,
+    usage_notes: grammarBundle.usage_notes,
+    common_mistakes: grammarBundle.common_mistakes,
+    common_mistakes_vi: grammarBundle.common_mistakes_vi,
     visual_card: visualCard,
   };
 }
 
+/**
+ * v8.0.0-upgraded buildWordPracticePackV3:
+ * Preserves 100% of v3/v7 procedural drills (10 MC, 10 translation, 4 word-order, 5 extra drills,
+ * visual_card, related_chain) while enriching `pos_defs` (>= 10 examples per sense),
+ * `all_sense_examples`, and bespoke `grammar_guide` (`usage_notes`, `common_mistakes`, `common_mistakes_vi`).
+ */
+export function buildWordPracticePackV3(wordObj, options = {}) {
+  const basePack = _baseBuildWordPracticePackV3(wordObj, options);
+  const norm = normalizeWordInput(wordObj);
+  const w = basePack.w || norm.w || '学习';
+  const safeWord = {
+    ...norm,
+    w,
+    py: basePack.py || norm.py,
+    pys: Array.isArray(basePack.pys) && basePack.pys.length > 0 ? basePack.pys : norm.pys,
+    hv: basePack.hv || norm.hv,
+    vi: basePack.vi || norm.vi,
+    hsk: basePack.hsk || norm.hsk,
+    rad: basePack.rad || norm.rad,
+  };
+  const breakdown = buildEffectiveBreakdown(safeWord);
+  safeWord.char_breakdown = breakdown;
+
+  const enrichedPosDefs = ensureTenExamplesPerSense(safeWord, safeWord.pos_defs);
+  const allSenseExamples = getAllSenseExamplesFlat(enrichedPosDefs);
+  const examples = Array.isArray(basePack.examples) && basePack.examples.length >= 10
+    ? basePack.examples
+    : selectMultiSenseExamples(allSenseExamples, basePack.examples || [], 10);
+
+  const grammarBundle = attachRealisticGrammar(
+    safeWord,
+    enrichedPosDefs,
+    allSenseExamples.length > 0 ? allSenseExamples : examples,
+    breakdown,
+  );
+
+  return {
+    ...basePack,
+    pos_defs: enrichedPosDefs,
+    all_sense_examples: allSenseExamples,
+    examples,
+    grammar_guide: grammarBundle.grammar_guide,
+    usage_notes: grammarBundle.usage_notes,
+    common_mistakes: grammarBundle.common_mistakes,
+    common_mistakes_vi: grammarBundle.common_mistakes_vi,
+  };
+}
+
+export const generateWordPracticePackV3 = buildWordPracticePackV3;
+
 export {
-  buildWordPracticePackV3,
-  generateWordPracticePackV3,
   assertZeroSpoilerQuiz,
   generateRandomExerciseVariant,
   buildRelatedWordsPack,

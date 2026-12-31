@@ -17,6 +17,7 @@
 
 import {
   buildImageSearchKeywords,
+  buildR2VocabImageCandidate,
   fetchWebImagesForWord,
   isAllowedWebImageUrl,
 } from '../services/web_image_loader.js';
@@ -273,6 +274,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   const workerUrl = String(hostAdapter.workerUrl || '').trim();
 
   const kwInfo = buildImageSearchKeywords(wordObj);
+  const r2Candidate = buildR2VocabImageCandidate(wordObj, workerUrl);
   const initialMode =
     hostAdapter.initialMode === 'decomp' || hostAdapter.initialMode === 'illustration'
       ? hostAdapter.initialMode
@@ -281,7 +283,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   const cardState = {
     mode: initialMode,
     collapsed: false,
-    webImages: [],
+    webImages: r2Candidate ? [r2Candidate] : [],
     failedKeys: new Set(),
     currentIdx: 0,
     fetchDone: false,
@@ -314,7 +316,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   controlsWrap.setAttribute('role', 'group');
   controlsWrap.setAttribute('aria-label', 'Chế độ hình ảnh');
 
-  const btnWeb = createEl(doc, 'button', 'visual-mode-btn', '📷 Ảnh thật (Web)');
+  const btnWeb = createEl(doc, 'button', 'visual-mode-btn', '📷 Ảnh WebP / Ảnh thật');
   btnWeb.type = 'button';
   btnWeb.dataset.vmode = 'web';
 
@@ -470,9 +472,9 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     const working = getWorkingImages();
     if (working.length === 0) {
       const note =
-        cardState.fetchReason === 'abstract_word'
-          ? 'Từ trừu tượng — hiển thị minh họa SVG trực quan'
-          : 'Đang hiển thị minh họa SVG (không tải được ảnh web)';
+        cardState.fetchReason === 'network_error'
+          ? 'Ngoại tuyến — hiển thị minh họa SVG sắc nét'
+          : 'Đang hiển thị minh họa SVG sắc nét';
       showSvgLayer('illustration', note);
       return;
     }
@@ -480,9 +482,28 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     mountVerifiedWebPhoto(working[cardState.currentIdx], cardState.currentIdx, working.length);
   }
 
+  function appendUniqueWebCandidates(extras) {
+    if (!Array.isArray(extras) || extras.length === 0) return 0;
+    const existingKeys = new Set(cardState.webImages.map((img) => getItemKey(img)));
+    let added = 0;
+    for (const img of extras) {
+      if (!hasAnyValidUrl(img)) continue;
+      const key = getItemKey(img);
+      if (!key || existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      cardState.webImages.push(img);
+      added += 1;
+    }
+    return added;
+  }
+
   async function triggerWebFetchIfNeeded() {
     if (cardState.fetchDone) {
-      if (cardState.mode === 'web') tryRenderCurrentWebImage();
+      if (cardState.mode === 'web' && !cardState.showingRealPhoto) {
+        tryRenderCurrentWebImage();
+      } else {
+        updateNextImageButton();
+      }
       return;
     }
 
@@ -490,12 +511,16 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
       cardState.fetchDone = true;
       cardState.fetchReason = kwInfo.reason || 'abstract_word';
       if (cardState.mode === 'web') {
-        showSvgLayer('illustration', 'Từ trừu tượng — hiển thị minh họa SVG trực quan');
+        if (!cardState.showingRealPhoto && getWorkingImages().length === 0) {
+          showSvgLayer('illustration', 'Đang hiển thị minh họa SVG trực quan');
+        } else {
+          updateNextImageButton();
+        }
       }
       return;
     }
 
-    if (cardState.mode === 'web') {
+    if (cardState.mode === 'web' && !r2Candidate) {
       setStatusMessage('Đang tìm ảnh thực tế (đang hiển thị minh họa SVG 0ms)...');
     }
 
@@ -508,17 +533,19 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
       const valid = Array.isArray(res?.images)
         ? res.images.filter((img) => hasAnyValidUrl(img))
         : [];
-      cardState.webImages = valid;
-      cardState.currentIdx = 0;
+      appendUniqueWebCandidates(valid);
 
       if (cardState.mode === 'web') {
-        if (valid.length > 0) {
+        if (cardState.showingRealPhoto) {
+          // Keep already-mounted instant R2 WebP visible without flicker; unlock 🔄 Đổi ảnh!
+          updateNextImageButton();
+        } else if (getWorkingImages().length > 0) {
           tryRenderCurrentWebImage();
         } else {
           const fallbackNote =
             res?.reason === 'circuit_open' || res?.reason === 'rate_limited'
               ? 'Tạm nghỉ gọi ảnh web (giới hạn tần suất) — dùng minh họa SVG'
-              : 'Dùng minh họa SVG sắc nét (chưa có ảnh web phù hợp)';
+              : 'Đang hiển thị minh họa SVG sắc nét';
           showSvgLayer('illustration', fallbackNote);
         }
       }
@@ -526,7 +553,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
       if (!isSessionActive(containerEl, session)) return;
       cardState.fetchDone = true;
       cardState.fetchReason = 'network_error';
-      if (cardState.mode === 'web') {
+      if (cardState.mode === 'web' && !cardState.showingRealPhoto && getWorkingImages().length === 0) {
         showSvgLayer('illustration', 'Ngoại tuyến — hiển thị minh họa SVG');
       }
     }
@@ -546,7 +573,11 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     } else if (validMode === 'decomp') {
       showSvgLayer('decomp', '');
     } else {
-      showSvgLayer('illustration', cardState.fetchDone ? '' : 'Đang tìm ảnh thực tế...');
+      const working = getWorkingImages();
+      showSvgLayer('illustration', working.length > 0 || cardState.fetchDone ? '' : 'Đang tìm ảnh thực tế...');
+      if (working.length > 0) {
+        tryRenderCurrentWebImage();
+      }
       triggerWebFetchIfNeeded();
     }
 

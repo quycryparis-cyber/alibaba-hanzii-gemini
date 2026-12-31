@@ -36,7 +36,7 @@ function normalizeBaseUrl(raw) {
 export function resolveEffectiveWorkerUrl(opts = {}) {
   const explicit = normalizeBaseUrl(opts?.workerUrl ?? opts?.ttsProxyUrl);
   if (explicit) {
-    return explicit.replace(/\/api\/(?:tts|translate|image-search|image-proxy|traffic\/.*)$/i, '');
+    return explicit.replace(/\/api\/(?:tts|translate|image-search|image-proxy|vocab-image|traffic\/.*)$/i, '');
   }
   if (opts?.disableDefault) return '';
   return DEFAULT_CLOUDFLARE_WORKER_URL;
@@ -49,7 +49,7 @@ export function resolveEffectiveTtsProxyUrl(rawProxyUrl = '', opts = {}) {
   const clean = normalizeBaseUrl(rawProxyUrl);
   if (clean) {
     if (/\/api\/tts(?:\?|$)/i.test(clean)) return clean;
-    const base = clean.replace(/\/api\/(?:translate|image-search|image-proxy|traffic\/.*)$/i, '');
+    const base = clean.replace(/\/api\/(?:translate|image-search|image-proxy|vocab-image|traffic\/.*)$/i, '');
     return `${base}/api/tts`;
   }
   if (opts?.disableDefault) return '';
@@ -69,4 +69,22 @@ export function resolveEffectiveImageSearchUrl(rawWorkerUrl = '', opts = {}) {
 export function resolveEffectiveImageProxyUrl(rawWorkerUrl = '', opts = {}) {
   const base = resolveEffectiveWorkerUrl({ workerUrl: rawWorkerUrl, disableDefault: opts?.disableDefault });
   return base ? `${base}/api/image-proxy` : '';
+}
+
+/**
+ * Pure resolver for Cloudflare R2 100% WebP vocabulary image endpoint (`/api/vocab-image`).
+ * Serves crisp 320x200 `image/webp` for all 78,333 words (base 72k + 5,808 idioms + 2,034 colloquial 2027).
+ */
+export function resolveEffectiveVocabImageUrl(word, workerUrl = '', simplified = '') {
+  const w = String(word ?? '').trim();
+  if (!w) return '';
+  const opts =
+    workerUrl && typeof workerUrl === 'object'
+      ? workerUrl
+      : { workerUrl: String(workerUrl ?? '') };
+  const base = resolveEffectiveWorkerUrl(opts);
+  if (!base) return '';
+  const simp = String(simplified ?? '').trim();
+  const extra = simp && simp !== w ? `&s=${encodeURIComponent(simp)}` : '';
+  return `${base}/api/vocab-image?w=${encodeURIComponent(w)}${extra}`;
 }

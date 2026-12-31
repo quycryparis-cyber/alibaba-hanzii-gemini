@@ -9,6 +9,8 @@
 import { extractJsonFromAiText } from '../core/gemini_guard.js';
 import { SCRIPT_MODES, normalizeScriptMode } from '../core/v3_contracts.js';
 import { loadLocalVocab } from './cloud_sync.js';
+import { ensureTenExamplesPerSense, hydrateCorpusExIndex } from './sense_example_engine.js';
+import { hydrateGrammarCurated } from './grammar_realism_engine.js';
 
 const STORAGE_KEYS = {
   AI_CACHE: 'alibaba_dict_ai_cache_v1',
@@ -621,6 +623,20 @@ function resolveTopics1600Url(baseUrl) {
   return `${clean}/data/study/topics_1600.json`;
 }
 
+function resolveDictV8Base(baseUrl) {
+  const clean = cleanBaseUrl(baseUrl || state.baseUrl);
+  if (clean.endsWith('/data/dict_v8') || clean === 'data/dict_v8') return clean;
+  if (clean.endsWith('/data/dict')) {
+    return `${clean.slice(0, -'/data/dict'.length)}/data/dict_v8`;
+  }
+  if (clean === 'data/dict') return 'data/dict_v8';
+  if (clean.endsWith('/dict')) {
+    return `${clean.slice(0, -'/dict'.length)}/dict_v8`;
+  }
+  if (clean === 'dict') return 'dict_v8';
+  return `${clean}_v8`;
+}
+
 // Built-in minimal fallback data so the app never looks empty if offline before first load
 const BUILTIN_FALLBACK_RADICALS = [
   { r: '人', py: 'rén', hv: 'NHÂN', vi: 'người', strokes: 2 },
@@ -717,6 +733,22 @@ const state = {
   synAntLoaded: false,
   synAntMap: null,
   viPrimaryToWordsIndex: null,
+  // v8.0 Deep Polysemy, 5,808 Idioms, 2,034 Colloquial 2027, Curated Grammar & Corpus Examples
+  polysemyDeepMap: {},
+  idiomsMap: {},
+  idiomsList: [],
+  idiomsMeta: null,
+  colloquialCuratedMap: {},
+  colloquialMinedMap: {},
+  colloquialList: [],
+  colloquialCategories: [],
+  colloquialMeta: null,
+  v8Loaded: false,
+  v8Promise: null,
+  v8BaseUrl: null,
+  grammarCuratedCount: 0,
+  corpusExIndexedWords: 0,
+  corpusExUniqueSentences: 0,
 };
 
 function computeMaxPhraseLen(phraseObj, minCap = 4) {
@@ -1093,6 +1125,561 @@ function mergeExtSearchRecords(extList) {
   return added;
 }
 
+const ASCII_ALNUM_RE = /[a-zA-Z0-9]/;
+
+function buildSearchRecordFromV8Entry(w, entry, kind, idx) {
+  const word = String(entry?.w || w || '').trim();
+  if (!word) return null;
+  const py = String(entry?.py || (Array.isArray(entry?.pys) ? entry.pys[0] : '') || '').trim();
+  const hv = String(entry?.hv || '').trim();
+  const vi = String(entry?.vi || entry?.fig_vi || entry?.literal_vi || entry?.pos_defs?.[0]?.items?.[0]?.vi || '').trim();
+  const viClean = cleanViForSearch(vi);
+  const isIdiom = kind === 'idiom';
+  const isColloquial = kind === 'colloquial_curated' || kind === 'colloquial_mined';
+  const rank = kind === 'colloquial_curated'
+    ? 6000 + idx
+    : isIdiom
+      ? (entry?.origin_hint ? 12000 + idx : 18000 + idx)
+      : 22000 + idx;
+
+  return {
+    w: word,
+    wNorm: ASCII_ALNUM_RE.test(word) ? normalizeVi(word) : '',
+    tr: String(entry?.tr || '').trim(),
+    py,
+    pyCompact: normalizePinyinCompact(py),
+    pySpaced: normalizePinyinSpaced(py),
+    hv,
+    hvNorm: normalizeVi(hv),
+    vi,
+    viNorm: viClean.fullNorm,
+    viPrimary: viClean.primary,
+    viPrimaryNorm: viClean.primaryNorm,
+    viSecondaryNorm: viClean.secondaryNorm,
+    viSegmentsNorm: viClean.segmentsNorm,
+    hsk: '',
+    hskLevel: '',
+    hskBonus: 0,
+    rank,
+    rankBonus: computeRankBonus(rank),
+    isCurated: false,
+    isIdiom,
+    isColloquial,
+    yearTag: isColloquial ? String(entry?.year_tag || '2027') : '',
+    register: isColloquial ? String(entry?.register || '') : '',
+    cat: String(entry?.cat || ''),
+    tone: isIdiom ? String(entry?.tone || 'neutral') : '',
+  };
+}
+
+function mergeV8EntriesIntoSearchIndex() {
+  let added = 0;
+
+  const mergeEntry = (w, entry, kind, idx) => {
+    const word = String(entry?.w || w || '').trim();
+    if (!word) return;
+    const isIdiom = kind === 'idiom';
+    const isColloquial = kind === 'colloquial_curated' || kind === 'colloquial_mined';
+    const existing = state.exactRecordMap.get(word);
+
+    if (existing) {
+      if (isIdiom) {
+        existing.isIdiom = true;
+        if (!existing.tone && entry?.tone) existing.tone = String(entry.tone);
+        if (!existing.cat && entry?.cat) existing.cat = String(entry.cat);
+      }
+      if (isColloquial) {
+        existing.isColloquial = true;
+        existing.yearTag = String(entry?.year_tag || existing.yearTag || '2027');
+        if (entry?.register) existing.register = String(entry.register);
+        if (entry?.cat && !existing.cat) existing.cat = String(entry.cat);
+      }
+      if (!existing.py && entry?.py) {
+        existing.py = String(entry.py);
+        existing.pyCompact = normalizePinyinCompact(existing.py);
+        existing.pySpaced = normalizePinyinSpaced(existing.py);
+      }
+      if (!existing.hv && entry?.hv) {
+        existing.hv = String(entry.hv);
+        existing.hvNorm = normalizeVi(existing.hv);
+      }
+      if (!existing.vi && entry?.vi) {
+        existing.vi = String(entry.vi);
+        const viClean = cleanViForSearch(existing.vi);
+        existing.viNorm = viClean.fullNorm;
+        existing.viPrimary = viClean.primary;
+        existing.viPrimaryNorm = viClean.primaryNorm;
+        existing.viSecondaryNorm = viClean.secondaryNorm;
+        existing.viSegmentsNorm = viClean.segmentsNorm;
+      }
+      if (!existing.wNorm && ASCII_ALNUM_RE.test(word)) {
+        existing.wNorm = normalizeVi(word);
+      }
+      return;
+    }
+
+    const rec = buildSearchRecordFromV8Entry(word, entry, kind, idx);
+    if (!rec) return;
+    state.searchRecords.push(rec);
+    state.exactRecordMap.set(rec.w, rec);
+    if (rec.w.length === 1 && !state.singleCharIndex.has(rec.w)) {
+      state.singleCharIndex.set(rec.w, rec);
+    }
+    added += 1;
+  };
+
+  let idx = 0;
+  for (const [k, v] of Object.entries(state.idiomsMap)) {
+    mergeEntry(k, v, 'idiom', idx);
+    idx += 1;
+  }
+  idx = 0;
+  for (const [k, v] of Object.entries(state.colloquialCuratedMap)) {
+    mergeEntry(k, v, 'colloquial_curated', idx);
+    idx += 1;
+  }
+  idx = 0;
+  for (const [k, v] of Object.entries(state.colloquialMinedMap)) {
+    mergeEntry(k, v, 'colloquial_mined', idx);
+    idx += 1;
+  }
+
+  if (added > 0) {
+    invalidateDerivedCaches();
+  }
+  return added;
+}
+
+function buildIdiomsListFromMap(idiomsMap) {
+  const out = [];
+  for (const [k, entry] of Object.entries(idiomsMap || {})) {
+    if (!entry || typeof entry !== 'object') continue;
+    const w = String(entry.w || k || '').trim();
+    if (!w) continue;
+    const tr = String(entry.tr || '').trim() || toTraditional(w);
+    const py = String(entry.py || '').trim();
+    const hv = String(entry.hv || '').trim();
+    const vi = String(entry.vi || '').trim();
+    const literal_vi = String(entry.literal_vi || '').trim();
+    const fig_vi = String(entry.fig_vi || '').trim();
+    const tone = String(entry.tone || 'neutral').trim().toLowerCase();
+    const cat = String(entry.cat || 'cuoc_song').trim().toLowerCase();
+    const origin_hint = String(entry.origin_hint || '').trim();
+    out.push({
+      w,
+      tr,
+      py,
+      hv,
+      vi,
+      literal_vi,
+      fig_vi,
+      tone,
+      cat,
+      origin_hint,
+      _pyCompact: normalizePinyinCompact(py),
+      _pySpaced: normalizePinyinSpaced(py),
+      _hvNorm: normalizeVi(hv),
+      _viNorm: normalizeVi(`${vi} ${literal_vi} ${fig_vi}`),
+    });
+  }
+  return out;
+}
+
+function buildColloquialListFromMaps(curatedMap, minedMap) {
+  const out = [];
+  const seen = new Set();
+  const pushOne = (k, entry, isCurated) => {
+    if (!entry || typeof entry !== 'object') return;
+    const w = String(entry.w || k || '').trim();
+    if (!w || seen.has(w)) return;
+    seen.add(w);
+    const tr = String(entry.tr || '').trim() || toTraditional(w);
+    const py = String(entry.py || '').trim();
+    const hv = String(entry.hv || '').trim();
+    const vi = String(entry.vi || '').trim();
+    const cat = String(entry.cat || 'doi_song').trim().toLowerCase();
+    const year_tag = String(entry.year_tag || '2027').trim();
+    const register = String(entry.register || '').trim();
+    const formal_equiv = String(entry.formal_equiv || '').trim();
+    const usage_tip_vi = String(entry.usage_tip_vi || '').trim();
+    const tag = String(entry.tag || '').trim();
+    out.push({
+      w,
+      tr,
+      py,
+      hv,
+      vi,
+      cat,
+      year_tag,
+      register,
+      formal_equiv,
+      usage_tip_vi,
+      tag,
+      is_curated: isCurated,
+      _wNorm: ASCII_ALNUM_RE.test(w) ? normalizeVi(w) : '',
+      _pyCompact: normalizePinyinCompact(py),
+      _pySpaced: normalizePinyinSpaced(py),
+      _hvNorm: normalizeVi(hv),
+      _viNorm: normalizeVi(`${vi} ${register} ${tag} ${formal_equiv} ${usage_tip_vi}`),
+    });
+  };
+  for (const [k, v] of Object.entries(curatedMap || {})) pushOne(k, v, true);
+  for (const [k, v] of Object.entries(minedMap || {})) pushOne(k, v, false);
+  return out;
+}
+
+/**
+ * Hydrates HanCidian v8.0.0 Lexicon datasets directly in memory (Node tests, 78k auditor & browser loader):
+ * - polysemy_deep.json (26,288 deep polysemy entries)
+ * - idioms_dict.json (5,808 idioms)
+ * - colloquial_2027.json (2,034 colloquial 2027 entries)
+ * - grammar_curated.json (272 bespoke grammar guides)
+ * - corpus_ex_index.json (26,822 real corpus example sentences)
+ */
+export function _hydrateV8LexiconData({
+  polysemyDeep,
+  idiomsDict,
+  colloquial2027,
+  grammarCurated,
+  corpusExIndex,
+} = {}) {
+  let hydratedAny = false;
+
+  if (polysemyDeep && typeof polysemyDeep === 'object') {
+    const entries = polysemyDeep.entries && typeof polysemyDeep.entries === 'object'
+      ? polysemyDeep.entries
+      : polysemyDeep;
+    state.polysemyDeepMap = entries;
+    if (Object.keys(entries).length > 0) hydratedAny = true;
+  }
+
+  if (idiomsDict && typeof idiomsDict === 'object') {
+    const entries = idiomsDict.entries && typeof idiomsDict.entries === 'object'
+      ? idiomsDict.entries
+      : idiomsDict;
+    state.idiomsMap = entries;
+    state.idiomsMeta = idiomsDict.meta && typeof idiomsDict.meta === 'object' ? idiomsDict.meta : null;
+    state.idiomsList = buildIdiomsListFromMap(entries);
+    if (state.idiomsList.length > 0) hydratedAny = true;
+  }
+
+  if (colloquial2027 && typeof colloquial2027 === 'object') {
+    state.colloquialCuratedMap = colloquial2027.curated && typeof colloquial2027.curated === 'object'
+      ? colloquial2027.curated
+      : {};
+    state.colloquialMinedMap = colloquial2027.mined_colloquial && typeof colloquial2027.mined_colloquial === 'object'
+      ? colloquial2027.mined_colloquial
+      : {};
+    state.colloquialCategories = Array.isArray(colloquial2027.categories) ? colloquial2027.categories.slice() : [];
+    state.colloquialMeta = colloquial2027.meta && typeof colloquial2027.meta === 'object' ? colloquial2027.meta : null;
+    state.colloquialList = buildColloquialListFromMaps(state.colloquialCuratedMap, state.colloquialMinedMap);
+    if (state.colloquialList.length > 0) hydratedAny = true;
+  }
+
+  if (grammarCurated && typeof grammarCurated === 'object') {
+    const okG = hydrateGrammarCurated(grammarCurated);
+    const entries = grammarCurated.entries && typeof grammarCurated.entries === 'object'
+      ? grammarCurated.entries
+      : grammarCurated;
+    state.grammarCuratedCount = okG ? Object.keys(entries).length : 0;
+    if (okG) hydratedAny = true;
+  }
+
+  if (corpusExIndex && typeof corpusExIndex === 'object') {
+    const okC = hydrateCorpusExIndex(corpusExIndex);
+    state.corpusExIndexedWords = okC && corpusExIndex.index ? Object.keys(corpusExIndex.index).length : 0;
+    state.corpusExUniqueSentences = okC && Array.isArray(corpusExIndex.pool) ? corpusExIndex.pool.length : 0;
+    if (okC) hydratedAny = true;
+  }
+
+  const addedToSearch = mergeV8EntriesIntoSearchIndex();
+  if (hydratedAny) {
+    state.v8Loaded = true;
+  }
+
+  return {
+    ok: hydratedAny,
+    added_to_search: addedToSearch,
+    stats: getV8LexiconStats(),
+  };
+}
+
+/**
+ * Loads all 5 `data/dict_v8/*.json` files in parallel (fail-soft) and hydrates v8 engines.
+ */
+export async function ensureV8LexiconLoaded(baseUrl = state.baseUrl) {
+  const v8Base = resolveDictV8Base(baseUrl);
+  if (state.v8Loaded && state.v8BaseUrl === v8Base) {
+    return { ok: true, cached: true, stats: getV8LexiconStats() };
+  }
+  if (state.v8Promise && state.v8BaseUrl === v8Base) {
+    return state.v8Promise;
+  }
+
+  state.v8BaseUrl = v8Base;
+  state.v8Promise = (async () => {
+    const [polyRes, idiomsRes, colloqRes, gramRes, corpusRes] = await Promise.allSettled([
+      safeFetchJson(`${v8Base}/polysemy_deep.json`),
+      safeFetchJson(`${v8Base}/idioms_dict.json`),
+      safeFetchJson(`${v8Base}/colloquial_2027.json`),
+      safeFetchJson(`${v8Base}/grammar_curated.json`),
+      safeFetchJson(`${v8Base}/corpus_ex_index.json`),
+    ]);
+
+    const res = _hydrateV8LexiconData({
+      polysemyDeep: polyRes.status === 'fulfilled' ? polyRes.value : null,
+      idiomsDict: idiomsRes.status === 'fulfilled' ? idiomsRes.value : null,
+      colloquial2027: colloqRes.status === 'fulfilled' ? colloqRes.value : null,
+      grammarCurated: gramRes.status === 'fulfilled' ? gramRes.value : null,
+      corpusExIndex: corpusRes.status === 'fulfilled' ? corpusRes.value : null,
+    });
+    state.v8Promise = null;
+    return { ...res, cached: false };
+  })();
+
+  return state.v8Promise;
+}
+
+/**
+ * Returns statistics for HanCidian v8.0.0 Lexicon datasets.
+ */
+export function getV8LexiconStats() {
+  return {
+    v8_loaded: state.v8Loaded,
+    total_indexed_words: state.searchRecords.length,
+    polysemy_deep_words: Object.keys(state.polysemyDeepMap).length,
+    idioms_count: state.idiomsList.length,
+    colloquial_total: state.colloquialList.length,
+    colloquial_curated: Object.keys(state.colloquialCuratedMap).length,
+    colloquial_mined: Object.keys(state.colloquialMinedMap).length,
+    grammar_curated_count: state.grammarCuratedCount,
+    corpus_ex_indexed_words: state.corpusExIndexedWords,
+    corpus_ex_unique_sentences: state.corpusExUniqueSentences,
+  };
+}
+
+/**
+ * Paginated filter/search over the 5,808-entry Idioms Catalog (`idioms_dict.json`).
+ */
+export function getIdiomsCatalog({ query = '', cat = 'all', tone = 'all', page = 1, pageSize = 24 } = {}) {
+  const safePageSize = Math.max(1, Math.min(200, Number(pageSize) || 24));
+  const safePage = Math.max(1, Math.floor(Number(page) || 1));
+  const catFilter = String(cat || 'all').trim().toLowerCase();
+  const toneFilter = String(tone || 'all').trim().toLowerCase();
+  const qRaw = String(query || '').trim();
+  const hasHanzi = HANZI_CHAR_RE.test(qRaw);
+  const qSimp = hasHanzi ? toSimplified(qRaw) : qRaw;
+  const qNorm = normalizeVi(qRaw);
+  const qCompact = normalizePinyinCompact(qRaw);
+
+  const filtered = [];
+  for (let i = 0; i < state.idiomsList.length; i += 1) {
+    const it = state.idiomsList[i];
+    if (catFilter && catFilter !== 'all' && it.cat !== catFilter) continue;
+    if (toneFilter && toneFilter !== 'all' && it.tone !== toneFilter) continue;
+    if (qRaw) {
+      if (hasHanzi) {
+        if (!it.w.includes(qSimp) && !it.w.includes(qRaw) && !it.tr.includes(qRaw)) continue;
+      } else {
+        const hit =
+          (qCompact && it._pyCompact.includes(qCompact)) ||
+          (qNorm && (it._pySpaced.includes(qNorm) || it._hvNorm.includes(qNorm) || it._viNorm.includes(qNorm)));
+        if (!hit) continue;
+      }
+    }
+    filtered.push(it);
+  }
+
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+  const clampedPage = Math.min(safePage, totalPages);
+  const start = (clampedPage - 1) * safePageSize;
+  const slice = filtered.slice(start, start + safePageSize).map((it) => ({
+    w: it.w,
+    tr: it.tr,
+    py: it.py,
+    hv: it.hv,
+    vi: it.vi,
+    literal_vi: it.literal_vi,
+    fig_vi: it.fig_vi,
+    tone: it.tone,
+    cat: it.cat,
+    origin_hint: it.origin_hint,
+  }));
+
+  return {
+    total,
+    page: clampedPage,
+    pageSize: safePageSize,
+    totalPages,
+    categories: state.idiomsMeta?.categories ? { ...state.idiomsMeta.categories } : {},
+    tones: state.idiomsMeta?.tones ? { ...state.idiomsMeta.tones } : {},
+    items: slice,
+  };
+}
+
+/**
+ * Paginated filter/search over the 2,034-entry Colloquial 2027 Catalog (`colloquial_2027.json`).
+ */
+export function getColloquial2027Catalog({ query = '', cat = 'all', curatedOnly = false, page = 1, pageSize = 24 } = {}) {
+  const safePageSize = Math.max(1, Math.min(200, Number(pageSize) || 24));
+  const safePage = Math.max(1, Math.floor(Number(page) || 1));
+  const catFilter = String(cat || 'all').trim().toLowerCase();
+  const qRaw = String(query || '').trim();
+  const hasHanzi = HANZI_CHAR_RE.test(qRaw);
+  const qSimp = hasHanzi ? toSimplified(qRaw) : qRaw;
+  const qNorm = normalizeVi(qRaw);
+  const qCompact = normalizePinyinCompact(qRaw);
+
+  const filtered = [];
+  for (let i = 0; i < state.colloquialList.length; i += 1) {
+    const it = state.colloquialList[i];
+    if (curatedOnly && !it.is_curated) continue;
+    if (catFilter && catFilter !== 'all' && it.cat !== catFilter) continue;
+    if (qRaw) {
+      if (hasHanzi) {
+        if (!it.w.includes(qSimp) && !it.w.includes(qRaw) && !it.tr.includes(qRaw) && !it.formal_equiv.includes(qSimp)) {
+          continue;
+        }
+      } else {
+        const hit =
+          (qNorm && it._wNorm && it._wNorm.includes(qNorm)) ||
+          (qCompact && it._pyCompact.includes(qCompact)) ||
+          (qNorm && (it._pySpaced.includes(qNorm) || it._hvNorm.includes(qNorm) || it._viNorm.includes(qNorm)));
+        if (!hit) continue;
+      }
+    }
+    filtered.push(it);
+  }
+
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+  const clampedPage = Math.min(safePage, totalPages);
+  const start = (clampedPage - 1) * safePageSize;
+  const slice = filtered.slice(start, start + safePageSize).map((it) => ({
+    w: it.w,
+    tr: it.tr,
+    py: it.py,
+    hv: it.hv,
+    vi: it.vi,
+    cat: it.cat,
+    year_tag: it.year_tag,
+    register: it.register,
+    formal_equiv: it.formal_equiv,
+    usage_tip_vi: it.usage_tip_vi,
+    tag: it.tag,
+    is_curated: it.is_curated,
+  }));
+
+  return {
+    total,
+    page: clampedPage,
+    pageSize: safePageSize,
+    totalPages,
+    categories: state.colloquialCategories.slice(),
+    items: slice,
+  };
+}
+
+/**
+ * Expands `basePosDefs` with ALL senses from a `polysemy_deep.json` entry (and optional extra POS defs),
+ * grouped cleanly by `pos` while preserving existing curated/shard examples & glosses without loss.
+ */
+export function expandPosDefsWithPolysemy(basePosDefs, polyEntry, fallbackPos = '') {
+  const groups = [];
+  const groupByPosKey = new Map();
+  const itemKeySet = new Set();
+
+  const ensureGroup = (posRaw) => {
+    const pos = String(posRaw || fallbackPos || 'Từ vựng thông dụng').trim();
+    const posKey = pos.toLowerCase();
+    let g = groupByPosKey.get(posKey);
+    if (!g) {
+      g = { pos, items: [] };
+      groupByPosKey.set(posKey, g);
+      groups.push(g);
+    }
+    return g;
+  };
+
+  const makeSenseDedupeKey = (vi, py) => `${normalizeVi(vi)}||${normalizePinyinCompact(py)}`;
+
+  // 1. Deep-copy existing basePosDefs first so curated/shard glosses & examples are 100% preserved
+  const existingItemByKey = new Map();
+  if (Array.isArray(basePosDefs)) {
+    for (let gi = 0; gi < basePosDefs.length; gi += 1) {
+      const srcG = basePosDefs[gi];
+      if (!srcG || typeof srcG !== 'object') continue;
+      const g = ensureGroup(srcG.pos);
+      const srcItems = Array.isArray(srcG.items) ? srcG.items : [];
+      for (let ii = 0; ii < srcItems.length; ii += 1) {
+        const it = srcItems[ii];
+        if (!it || typeof it !== 'object') continue;
+        const cloned = {
+          ...it,
+          examples: Array.isArray(it.examples) ? it.examples.map((e) => (e && typeof e === 'object' ? { ...e } : e)) : [],
+        };
+        const dKey = makeSenseDedupeKey(cloned.vi, cloned.py || '');
+        const viOnlyKey = normalizeVi(cloned.vi);
+        if (viOnlyKey && !existingItemByKey.has(viOnlyKey)) {
+          existingItemByKey.set(viOnlyKey, cloned);
+        }
+        if (dKey) itemKeySet.add(dKey);
+        g.items.push(cloned);
+      }
+    }
+  }
+
+  // 2. Merge ALL senses from polysemy_deep entry
+  if (polyEntry && Array.isArray(polyEntry.senses) && polyEntry.senses.length > 0) {
+    const defaultPolyPos = String(polyEntry.pos || fallbackPos || 'Nghĩa mở rộng').trim();
+    for (let si = 0; si < polyEntry.senses.length; si += 1) {
+      const s = polyEntry.senses[si];
+      if (!s || typeof s !== 'object') continue;
+      const sVi = String(s.vi || '').trim();
+      if (!sVi) continue;
+      const sPos = String(s.pos || defaultPolyPos).trim();
+      const sPy = String(s.py || '').trim();
+      const sDom = String(s.dom || '').trim();
+      const sPhrases = Array.isArray(s.phrases) ? s.phrases.slice() : [];
+
+      const viOnlyKey = normalizeVi(sVi);
+      const dKey = makeSenseDedupeKey(sVi, sPy);
+
+      // If an existing curated/shard item already carries the exact same gloss (and compatible reading), enrich it in-place
+      const matchedExisting = viOnlyKey ? existingItemByKey.get(viOnlyKey) : null;
+      if (matchedExisting && (!sPy || !matchedExisting.py || normalizePinyinCompact(matchedExisting.py) === normalizePinyinCompact(sPy))) {
+        if (sPy && !matchedExisting.py) matchedExisting.py = sPy;
+        if (sDom && !matchedExisting.dom) matchedExisting.dom = sDom;
+        if (sPhrases.length > 0 && (!Array.isArray(matchedExisting.phrases) || matchedExisting.phrases.length === 0)) {
+          matchedExisting.phrases = sPhrases;
+        }
+        continue;
+      }
+
+      if (dKey && itemKeySet.has(dKey)) continue;
+      if (dKey) itemKeySet.add(dKey);
+
+      const g = ensureGroup(sPos);
+      const newItem = {
+        vi: sVi,
+        pos: sPos,
+        py: sPy,
+        dom: sDom,
+        phrases: sPhrases,
+        cn_gloss: '',
+        examples: [],
+      };
+      if (viOnlyKey && !existingItemByKey.has(viOnlyKey)) {
+        existingItemByKey.set(viOnlyKey, newItem);
+      }
+      g.items.push(newItem);
+    }
+  }
+
+  return groups.filter((g) => g.items.length > 0);
+}
+
 async function safeFetchJson(url) {
   if (typeof globalThis.fetch !== 'function') return null;
   try {
@@ -1335,8 +1922,24 @@ export async function initDictionary(baseUrl = './data/dict') {
   cancelIdleExtLoad();
   state.baseUrl = cleanBase;
   state.extPromise = null;
+  const v8Base = resolveDictV8Base(cleanBase);
+  state.v8BaseUrl = v8Base;
+  state.v8Promise = null;
   state.initPromise = (async () => {
-    const [metaRes, indexRes, curatedRes, radRes, s2tRes, hsk3Res, synAntRes] = await Promise.allSettled([
+    const [
+      metaRes,
+      indexRes,
+      curatedRes,
+      radRes,
+      s2tRes,
+      hsk3Res,
+      synAntRes,
+      polyRes,
+      idiomsRes,
+      colloqRes,
+      gramRes,
+      corpusRes,
+    ] = await Promise.allSettled([
       safeFetchJson(`${cleanBase}/meta.json`),
       safeFetchJson(`${cleanBase}/search_index.json`),
       safeFetchJson(`${cleanBase}/curated_rich.json`),
@@ -1344,6 +1947,11 @@ export async function initDictionary(baseUrl = './data/dict') {
       safeFetchJson(`${cleanBase}/s2t_map.json`),
       safeFetchJson(`${cleanBase}/hsk3_levels.json`),
       safeFetchJson(`${cleanBase}/syn_ant.json`),
+      safeFetchJson(`${v8Base}/polysemy_deep.json`),
+      safeFetchJson(`${v8Base}/idioms_dict.json`),
+      safeFetchJson(`${v8Base}/colloquial_2027.json`),
+      safeFetchJson(`${v8Base}/grammar_curated.json`),
+      safeFetchJson(`${v8Base}/corpus_ex_index.json`),
     ]);
 
     const meta = metaRes.status === 'fulfilled' ? metaRes.value : null;
@@ -1353,6 +1961,11 @@ export async function initDictionary(baseUrl = './data/dict') {
     const s2tMap = s2tRes.status === 'fulfilled' ? s2tRes.value : null;
     const hsk3Levels = hsk3Res.status === 'fulfilled' ? hsk3Res.value : null;
     const synAntMap = synAntRes.status === 'fulfilled' ? synAntRes.value : null;
+    const polysemyDeep = polyRes.status === 'fulfilled' ? polyRes.value : null;
+    const idiomsDict = idiomsRes.status === 'fulfilled' ? idiomsRes.value : null;
+    const colloquial2027 = colloqRes.status === 'fulfilled' ? colloqRes.value : null;
+    const grammarCurated = gramRes.status === 'fulfilled' ? gramRes.value : null;
+    const corpusExIndex = corpusRes.status === 'fulfilled' ? corpusRes.value : null;
 
     if (meta && typeof meta === 'object') state.meta = meta;
     if (radicals && typeof radicals === 'object') rebuildRadicalMaps(radicals);
@@ -1369,11 +1982,22 @@ export async function initDictionary(baseUrl = './data/dict') {
     if (synAntMap && typeof synAntMap === 'object') {
       hydrateSynAntMap(synAntMap);
     }
+    if (polysemyDeep || idiomsDict || colloquial2027 || grammarCurated || corpusExIndex) {
+      _hydrateV8LexiconData({
+        polysemyDeep,
+        idiomsDict,
+        colloquial2027,
+        grammarCurated,
+        corpusExIndex,
+      });
+    }
 
     state.initialized = true;
     state.initPromise = null;
 
-    const ok = Boolean(meta || searchIndex || curated || radicals || s2tMap || hsk3Levels || synAntMap);
+    const ok = Boolean(
+      meta || searchIndex || curated || radicals || s2tMap || hsk3Levels || synAntMap || state.v8Loaded
+    );
     if (ok && !state.extLoaded) {
       scheduleIdleExtLoad(cleanBase);
     }
@@ -1405,6 +2029,11 @@ export function _hydrateDictionaryData({
   hsk3Levels,
   studyTopics1600,
   synAntMap,
+  polysemyDeep,
+  idiomsDict,
+  colloquial2027,
+  grammarCurated,
+  corpusExIndex,
 } = {}) {
   cancelIdleExtLoad();
   if (meta !== undefined) state.meta = meta;
@@ -1436,6 +2065,15 @@ export function _hydrateDictionaryData({
     for (const [hex, obj] of Object.entries(shards)) {
       state.shardCache.set(`${state.baseUrl}::${hex}`, obj);
     }
+  }
+  if (polysemyDeep || idiomsDict || colloquial2027 || grammarCurated || corpusExIndex) {
+    _hydrateV8LexiconData({
+      polysemyDeep,
+      idiomsDict,
+      colloquial2027,
+      grammarCurated,
+      corpusExIndex,
+    });
   }
   state.initialized = true;
 }
@@ -1483,6 +2121,23 @@ export function _resetDictionaryForTests() {
   state.synAntLoaded = false;
   state.synAntMap = null;
   state.viPrimaryToWordsIndex = null;
+  state.polysemyDeepMap = {};
+  state.idiomsMap = {};
+  state.idiomsList = [];
+  state.idiomsMeta = null;
+  state.colloquialCuratedMap = {};
+  state.colloquialMinedMap = {};
+  state.colloquialList = [];
+  state.colloquialCategories = [];
+  state.colloquialMeta = null;
+  state.v8Loaded = false;
+  state.v8Promise = null;
+  state.v8BaseUrl = null;
+  state.grammarCuratedCount = 0;
+  state.corpusExIndexedWords = 0;
+  state.corpusExUniqueSentences = 0;
+  hydrateCorpusExIndex(null);
+  hydrateGrammarCurated(null);
   memoryStorage.clear();
 }
 
@@ -1500,6 +2155,10 @@ export function getDictMeta() {
       s2t_loaded: state.s2tLoaded,
       hsk3_loaded: state.hsk3Loaded,
       syn_ant_loaded: state.synAntLoaded,
+      v8_loaded: state.v8Loaded,
+      idioms_count: state.idiomsList.length,
+      colloquial_2027_count: state.colloquialList.length,
+      polysemy_deep_count: Object.keys(state.polysemyDeepMap).length,
       curated_entries: state.curatedRecords.length,
       radicals_count: state.radicalsList.length,
       notebook_entries: localVocabCount,
@@ -1518,6 +2177,10 @@ export function getDictMeta() {
     s2t_loaded: state.s2tLoaded,
     hsk3_loaded: state.hsk3Loaded,
     syn_ant_loaded: state.synAntLoaded,
+    v8_loaded: state.v8Loaded,
+    idioms_count: state.idiomsList.length,
+    colloquial_2027_count: state.colloquialList.length,
+    polysemy_deep_count: Object.keys(state.polysemyDeepMap).length,
     curated_entries: state.curatedRecords.length,
     radicals_count: state.radicalsList.length,
     notebook_entries: localVocabCount,
@@ -1978,13 +2641,13 @@ function scoreRecord(rec, ctx) {
   let matchType = '';
 
   if (hasHanzi) {
-    if (rec.w === qSimp || (qSimp !== qRaw && rec.w === qRaw)) {
+    if (rec.w === qSimp || (qSimp !== qRaw && rec.w === qRaw) || (rec.tr && rec.tr === qRaw)) {
       score = 12000;
       matchType = 'hanzi_exact';
-    } else if (rec.w.startsWith(qSimp) || (qSimp !== qRaw && rec.w.startsWith(qRaw))) {
+    } else if (rec.w.startsWith(qSimp) || (qSimp !== qRaw && rec.w.startsWith(qRaw)) || (rec.tr && rec.tr.startsWith(qRaw))) {
       score = 7200;
       matchType = 'hanzi_prefix';
-    } else if (rec.w.indexOf(qSimp) !== -1 || (qSimp !== qRaw && rec.w.indexOf(qRaw) !== -1)) {
+    } else if (rec.w.indexOf(qSimp) !== -1 || (qSimp !== qRaw && rec.w.indexOf(qRaw) !== -1) || (rec.tr && rec.tr.indexOf(qRaw) !== -1)) {
       score = 4200;
       matchType = 'hanzi_contains';
     } else {
@@ -1993,6 +2656,17 @@ function scoreRecord(rec, ctx) {
   } else {
     const cnBias = mode === 'cn' ? 1800 : mode === 'vi' ? -1800 : 0;
     const viBias = mode === 'vi' ? 2000 : mode === 'cn' ? -1200 : hasViDiacritics ? 900 : 0;
+
+    // 0. Exact/prefix match for alphanumeric headwords (e.g. "996", "88", "OOTD", "AI", "PUA")
+    if (qNorm && rec.wNorm) {
+      if (rec.wNorm === qNorm) {
+        score = 12000;
+        matchType = 'headword_exact';
+      } else if (rec.wNorm.startsWith(qNorm)) {
+        score = 7200;
+        matchType = 'headword_prefix';
+      }
+    }
 
     // 1. Pinyin check
     if (qCompact && rec.pyCompact) {
@@ -2422,11 +3096,23 @@ export function searchBilingual(query, mode = 'auto', limit = 16) {
     ensureFullIndexLoaded(state.baseUrl).catch(() => {});
   }
 
-  return ranked.map(({ _score, ...clean }) => ({
-    ...clean,
-    tr: toTraditional(clean.w),
-  }));
+  return ranked.map(({ _score, ...clean }) => {
+    const recRef = state.exactRecordMap.get(clean.w);
+    const out = {
+      ...clean,
+      tr: toTraditional(clean.w, recRef?.tr || ''),
+    };
+    if (recRef?.isIdiom) out.is_idiom = true;
+    if (recRef?.isColloquial) {
+      out.is_colloquial = true;
+      if (recRef.yearTag) out.year_tag = recRef.yearTag;
+      if (recRef.register) out.register = recRef.register;
+    }
+    return out;
+  });
 }
+
+export const searchDictionary = searchBilingual;
 
 /**
  * Local user lookup counter & personal notes helpers.
@@ -2555,22 +3241,35 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
   let shard = await fetchShard(shardHex, cleanBase);
   let shardEntry = shard && typeof shard === 'object' ? shard[key] || null : null;
   let curatedEntry = state.curatedRich[key] || null;
+  let idiomEntry = state.idiomsMap[key] || null;
+  let colloqCuratedEntry = state.colloquialCuratedMap[key] || null;
+  let colloqMinedEntry = state.colloquialMinedMap[key] || null;
+  let polyEntry = state.polysemyDeepMap[key] || null;
 
   // Fallback to rawKey if it exists verbatim while simplified form does not
-  if (!shardEntry && !curatedEntry && rawKey !== simpKey) {
+  if (!shardEntry && !curatedEntry && !idiomEntry && !colloqCuratedEntry && !colloqMinedEntry && !polyEntry && rawKey !== simpKey) {
     const rawCurated = state.curatedRich[rawKey] || null;
+    const rawIdiom = state.idiomsMap[rawKey] || null;
+    const rawColloqCurated = state.colloquialCuratedMap[rawKey] || null;
+    const rawColloqMined = state.colloquialMinedMap[rawKey] || null;
+    const rawPoly = state.polysemyDeepMap[rawKey] || null;
     const rawShardHex = fnv1aShardHex(rawKey);
     const rawShard = rawShardHex === shardHex ? shard : await fetchShard(rawShardHex, cleanBase);
     const rawShardEntry = rawShard && typeof rawShard === 'object' ? rawShard[rawKey] || null : null;
-    if (rawCurated || rawShardEntry) {
+    if (rawCurated || rawShardEntry || rawIdiom || rawColloqCurated || rawColloqMined || rawPoly) {
       key = rawKey;
       shardHex = rawShardHex;
       shard = rawShard;
       shardEntry = rawShardEntry;
       curatedEntry = rawCurated;
+      idiomEntry = rawIdiom;
+      colloqCuratedEntry = rawColloqCurated;
+      colloqMinedEntry = rawColloqMined;
+      polyEntry = rawPoly;
     }
   }
 
+  const colloqEntry = colloqCuratedEntry || colloqMinedEntry || null;
   const indexedEntry = state.exactRecordMap.get(key) || null;
   const aiCached = getCachedAiEnrichment(key);
 
@@ -2583,21 +3282,61 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
   const syntheticRad = charBreakdown.find((c) => c.rad)?.rad || '';
   const syntheticPy = charBreakdown.map((c) => c.py).filter(Boolean).join(' ');
 
-  const foundInAnySource = Boolean(shardEntry || curatedEntry || notebookEntry || aiCached || indexedEntry);
+  const foundInAnySource = Boolean(
+    shardEntry || curatedEntry || idiomEntry || colloqEntry || polyEntry || notebookEntry || aiCached || indexedEntry
+  );
 
-  // Merge base -> index -> notebook -> curated -> AI cache (curated wins over shard; AI fills missing sections)
-  const rawTr = curatedEntry?.tr || shardEntry?.tr || notebookEntry?.traditional || '';
+  // Merge base -> index -> notebook -> v8 -> curated -> AI cache
+  const rawTr =
+    curatedEntry?.tr ||
+    colloqCuratedEntry?.tr ||
+    idiomEntry?.tr ||
+    shardEntry?.tr ||
+    colloqMinedEntry?.tr ||
+    notebookEntry?.traditional ||
+    '';
   const merged = {
     w: key,
     tr: toTraditional(key, rawTr),
-    py: curatedEntry?.py || shardEntry?.py || indexedEntry?.py || notebookEntry?.pinyin || aiCached?.py || syntheticPy || '',
+    py:
+      curatedEntry?.py ||
+      colloqCuratedEntry?.py ||
+      idiomEntry?.py ||
+      shardEntry?.py ||
+      colloqMinedEntry?.py ||
+      indexedEntry?.py ||
+      notebookEntry?.pinyin ||
+      aiCached?.py ||
+      (Array.isArray(polyEntry?.pys) ? polyEntry.pys[0] : '') ||
+      syntheticPy ||
+      '',
     pys: [],
-    hv: curatedEntry?.hv || shardEntry?.hv || indexedEntry?.hv || notebookEntry?.sino_vi || aiCached?.hv || syntheticHv || '',
+    hv:
+      curatedEntry?.hv ||
+      colloqCuratedEntry?.hv ||
+      idiomEntry?.hv ||
+      shardEntry?.hv ||
+      colloqMinedEntry?.hv ||
+      indexedEntry?.hv ||
+      notebookEntry?.sino_vi ||
+      aiCached?.hv ||
+      syntheticHv ||
+      '',
     rad: curatedEntry?.rad || shardEntry?.rad || syntheticRad || '',
     hsk: curatedEntry?.hsk || shardEntry?.hsk || indexedEntry?.hsk || aiCached?.hsk || '',
     tocfl: curatedEntry?.tocfl || shardEntry?.tocfl || aiCached?.tocfl || '',
     rank: curatedEntry?.rank || shardEntry?.rank || indexedEntry?.rank || 0,
-    vi: curatedEntry?.vi || shardEntry?.vi || indexedEntry?.vi || notebookEntry?.meaning_vi || aiCached?.vi || '',
+    vi:
+      curatedEntry?.vi ||
+      colloqCuratedEntry?.vi ||
+      idiomEntry?.vi ||
+      shardEntry?.vi ||
+      colloqMinedEntry?.vi ||
+      indexedEntry?.vi ||
+      notebookEntry?.meaning_vi ||
+      aiCached?.vi ||
+      (Array.isArray(polyEntry?.senses) ? polyEntry.senses[0]?.vi : '') ||
+      '',
     pos_defs: [],
     mw: [],
     syn: [],
@@ -2610,25 +3349,81 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
     ai_enriched: Boolean(aiCached),
     synthetic: !foundInAnySource,
     shard: shardHex,
+    // v8.0.0 rich metadata
+    is_idiom: Boolean(idiomEntry),
+    idiom_meta: idiomEntry
+      ? {
+        literal_vi: String(idiomEntry.literal_vi || ''),
+        fig_vi: String(idiomEntry.fig_vi || ''),
+        tone: String(idiomEntry.tone || 'neutral'),
+        cat: String(idiomEntry.cat || ''),
+        origin_hint: String(idiomEntry.origin_hint || ''),
+      }
+      : null,
+    is_colloquial: Boolean(colloqEntry),
+    colloquial_meta: colloqEntry
+      ? {
+        cat: String(colloqEntry.cat || ''),
+        year_tag: String(colloqEntry.year_tag || '2027'),
+        register: String(colloqEntry.register || ''),
+        formal_equiv: String(colloqEntry.formal_equiv || ''),
+        usage_tip_vi: String(colloqEntry.usage_tip_vi || ''),
+        tag: String(colloqEntry.tag || ''),
+        is_curated: Boolean(colloqCuratedEntry),
+      }
+      : null,
+    year_tag: colloqEntry ? String(colloqEntry.year_tag || '2027') : '',
+    register: colloqEntry ? String(colloqEntry.register || '') : '',
   };
+
+  if (idiomEntry) {
+    merged.literal_vi = String(idiomEntry.literal_vi || '');
+    merged.fig_vi = String(idiomEntry.fig_vi || '');
+    merged.tone = String(idiomEntry.tone || 'neutral');
+    merged.origin_hint = String(idiomEntry.origin_hint || '');
+    if (!merged.cat && idiomEntry.cat) merged.cat = String(idiomEntry.cat);
+  }
+  if (colloqEntry) {
+    if (colloqEntry.formal_equiv) merged.formal_equiv = String(colloqEntry.formal_equiv);
+    if (colloqEntry.usage_tip_vi) merged.usage_tip_vi = String(colloqEntry.usage_tip_vi);
+    if (colloqEntry.cat) merged.cat = String(colloqEntry.cat);
+  }
 
   // Polyphones list
   const pySet = new Set();
   if (merged.py) pySet.add(merged.py);
-  for (const list of [curatedEntry?.pys, shardEntry?.pys, aiCached?.pys]) {
+  for (const list of [curatedEntry?.pys, polyEntry?.pys, shardEntry?.pys, aiCached?.pys]) {
     if (Array.isArray(list)) list.filter(Boolean).forEach((p) => pySet.add(String(p)));
+  }
+  if (Array.isArray(polyEntry?.senses)) {
+    for (let i = 0; i < polyEntry.senses.length; i += 1) {
+      const sp = polyEntry.senses[i]?.py;
+      if (sp) pySet.add(String(sp));
+    }
   }
   merged.pys = Array.from(pySet);
 
-  // POS definitions
+  // Base POS definitions (preserving curated -> AI -> colloquial curated -> idiom -> shard -> notebook -> synthetic)
+  let basePosDefs = [];
   if (Array.isArray(curatedEntry?.pos_defs) && curatedEntry.pos_defs.length > 0) {
-    merged.pos_defs = curatedEntry.pos_defs;
+    basePosDefs = curatedEntry.pos_defs;
   } else if (Array.isArray(aiCached?.pos_defs) && aiCached.pos_defs.length > 0) {
-    merged.pos_defs = aiCached.pos_defs;
+    basePosDefs = aiCached.pos_defs;
+  } else if (Array.isArray(colloqCuratedEntry?.pos_defs) && colloqCuratedEntry.pos_defs.length > 0) {
+    basePosDefs = colloqCuratedEntry.pos_defs;
+  } else if (Array.isArray(idiomEntry?.pos_defs) && idiomEntry.pos_defs.length > 0) {
+    basePosDefs = idiomEntry.pos_defs;
   } else if (Array.isArray(shardEntry?.pos_defs) && shardEntry.pos_defs.length > 0) {
-    merged.pos_defs = shardEntry.pos_defs;
+    basePosDefs = shardEntry.pos_defs;
+  } else if (colloqMinedEntry?.vi) {
+    basePosDefs = [
+      {
+        pos: colloqMinedEntry.register || 'Khẩu ngữ 2027',
+        items: [{ vi: colloqMinedEntry.vi, cn_gloss: '', examples: [] }],
+      },
+    ];
   } else if (notebookEntry && (notebookEntry.meaning_vi || notebookEntry.example_cn)) {
-    merged.pos_defs = [
+    basePosDefs = [
       {
         pos: notebookEntry.pos && !/^\[.*\]$/.test(notebookEntry.pos) ? notebookEntry.pos : 'Sổ tay alibaba',
         items: [
@@ -2651,12 +3446,21 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
         examples: [],
       }));
     if (charItems.length > 0) {
-      merged.pos_defs = [{ pos: 'Phân tích từng chữ Hán', items: charItems }];
+      basePosDefs = [{ pos: 'Phân tích từng chữ Hán', items: charItems }];
       if (!merged.vi) {
         merged.vi = charBreakdown.map((c) => c.vi || c.hv || c.ch).filter(Boolean).join(' · ');
       }
     }
   }
+
+  // Expand ALL senses from polysemy_deep (preserving curated/shard glosses & examples)
+  const fallbackPos = idiomEntry
+    ? 'Thành ngữ (成语)'
+    : colloqEntry
+      ? (colloqEntry.register || 'Khẩu ngữ 2027')
+      : (polyEntry?.pos || '');
+  const expandedPosDefs = expandPosDefsWithPolysemy(basePosDefs, polyEntry, fallbackPos);
+  merged.pos_defs = expandedPosDefs;
 
   // Measure words, synonyms, antonyms, compounds, confusable distinctions
   merged.mw =
@@ -2724,6 +3528,9 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
     (Array.isArray(curatedEntry?.diff) && curatedEntry.diff.length > 0 && curatedEntry.diff) ||
     (Array.isArray(aiCached?.diff) && aiCached.diff.length > 0 && aiCached.diff) ||
     (Array.isArray(shardEntry?.diff) ? shardEntry.diff : []);
+
+  // Guarantee EVERY SINGLE SENSE has >= 10 distinct, sense-specific bilingual examples!
+  merged.pos_defs = ensureTenExamplesPerSense(merged, merged.pos_defs);
 
   merged.lookup_count = incrementLookupCount(key);
   merged.user_notes = getUserNotes(key);
