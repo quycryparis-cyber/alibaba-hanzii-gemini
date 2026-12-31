@@ -1,4 +1,4 @@
-# HanCidian v7.0.0 — Cloudflare Edge Worker Configuration
+# HanCidian v8.0.0 — Cloudflare Edge Worker Configuration
 # Live URL: https://hancidian-edge.quycryparis.workers.dev
 
 name = "hancidian-edge"
@@ -17,3 +17,7 @@ id = "8f328f84f0524267a2cd6c540c7a312a"
 [[r2_buckets]]
 binding = "TTS_R2"
 bucket_name = "hancidian-audio"
+
+[[r2_buckets]]
+binding = "IMG_R2"
+bucket_name = "hancidian-images"

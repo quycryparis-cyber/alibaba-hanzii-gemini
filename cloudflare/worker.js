@@ -1,18 +1,21 @@
 /**
- * HanCidian v7.0.0 — Cloudflare Edge Worker
+ * HanCidian v8.0.0 — Cloudflare Edge Worker
  * Pure ES Module · 0 external dependencies
  * Bindings:
  *   - `TRAFFIC_KV` : KV Namespace (`HANCIDIAN_TRAFFIC_KV`) with 5-min write throttle & try/catch quota guard
  *   - `TTS_R2`     : R2 Bucket (`hancidian-audio`) read-through & write-through MP3 cache
+ *   - `IMG_R2`     : R2 Bucket (`hancidian-images`) 256-pack 100% WebP vocabulary image vault (~78k+ entries)
  *
  * Endpoints:
- *   - GET/POST /api/tts          : True Microsoft Edge Neural TTS (`zh-CN-XiaoxiaoNeural` & `zh-CN-YunxiNeural`)
- *                                  via WebSocket (`Sec-MS-GEC v2`), backed by Edge Cache + R2 `TTS_R2`
- *   - GET/POST /api/translate    : CORS-safe Google Translate (`single text` OR batched `items[] <= 12` 1:1)
- *   - GET      /api/image-search : Multi-source web image resolver (Wikidata P18 -> Wikipedia zh/en/vi -> Commons -> Openverse)
- *   - GET      /api/image-proxy  : SSRF-proof HTTPS allowlisted image proxy (7d Edge Cache, <= 5 MB, image/* only)
+ *   - GET/POST /api/tts              : True Microsoft Edge Neural TTS (`zh-CN-XiaoxiaoNeural` & `zh-CN-YunxiNeural`)
+ *                                      via WebSocket (`Sec-MS-GEC v2`), backed by Edge Cache + R2 `TTS_R2`
+ *   - GET/POST /api/translate        : CORS-safe Google Translate (`single text` OR batched `items[] <= 12` 1:1)
+ *   - GET      /api/vocab-image      : Instant 320x200 WebP vocabulary card via R2 range-read (`IMG_R2`) + Edge Cache
+ *   - GET      /api/vocab-image/stats: Vault manifest statistics (`manifest.json` from `IMG_R2`)
+ *   - GET      /api/image-search     : Multi-source web image resolver (Wikidata P18 -> Wikipedia zh/en/vi -> Commons -> Openverse)
+ *   - GET      /api/image-proxy      : SSRF-proof HTTPS allowlisted image proxy (7d Edge Cache, <= 5 MB, image/* only)
  *   - POST     /api/traffic/enter|heartbeat, GET /api/traffic/status : KV-safe hourly traffic guard
- *   - GET      /health           : Service diagnostics & binding status
+ *   - GET      /health               : Service diagnostics & binding status
  */
 
 const DEFAULT_HOURLY_CAP = 300;
@@ -1212,6 +1215,206 @@ async function handleImageProxyRoute(request, url, ctx, corsHeaders) {
 }
 
 // =============================================================================
+// Route 4: 100% WebP Vocabulary Vault via Cloudflare R2 256-Pack Range Reads
+// =============================================================================
+const _isolateImgIdxCache = new Map();
+const IMG_IDX_LRU_MAX = 256;
+const IMG_IDX_TTL_MS = 6 * 3600 * 1000;
+
+/**
+ * Bit-exact 32-bit FNV-1a pack shard function matching `scripts/build_all_vocab_webp_r2.py`.
+ * Iterates Unicode code points (`for...of`) so BMP and Ext-B+ CJK characters match Python `ord(ch)` bit-for-bit.
+ */
+export function fnv1aPackHex(hanzi) {
+  let h = 0x811c9dc5;
+  for (const ch of String(hanzi || '')) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return (h & 255).toString(16).padStart(2, '0');
+}
+
+function setIsolateImgIdx(packHex, data) {
+  if (_isolateImgIdxCache.has(packHex)) {
+    _isolateImgIdxCache.delete(packHex);
+  } else if (_isolateImgIdxCache.size >= IMG_IDX_LRU_MAX) {
+    const oldestKey = _isolateImgIdxCache.keys().next().value;
+    if (oldestKey !== undefined) _isolateImgIdxCache.delete(oldestKey);
+  }
+  _isolateImgIdxCache.set(packHex, { data, expiresAt: Date.now() + IMG_IDX_TTL_MS });
+}
+
+async function loadVocabPackIndex(packHex, env, ctx) {
+  const now = Date.now();
+  const cached = _isolateImgIdxCache.get(packHex);
+  if (cached && cached.expiresAt > now) {
+    // Refresh LRU order
+    _isolateImgIdxCache.delete(packHex);
+    _isolateImgIdxCache.set(packHex, cached);
+    return cached.data;
+  }
+
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const idxCacheReq = new Request(`https://hancidian-vocab-idx.internal/v8/idx/${packHex}.json`, { method: 'GET' });
+  if (edgeCache) {
+    try {
+      const hit = await edgeCache.match(idxCacheReq);
+      if (hit) {
+        const parsed = await hit.json();
+        if (parsed && typeof parsed === 'object') {
+          setIsolateImgIdx(packHex, parsed);
+          return parsed;
+        }
+      }
+    } catch { /* fall through to R2 */ }
+  }
+
+  if (!env?.IMG_R2 || typeof env.IMG_R2.get !== 'function') {
+    return null;
+  }
+
+  const obj = await env.IMG_R2.get(`idx/${packHex}.json`);
+  if (!obj) return null;
+  const rawText = await obj.text();
+  const parsed = JSON.parse(rawText);
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  setIsolateImgIdx(packHex, parsed);
+  if (edgeCache && ctx?.waitUntil) {
+    const cacheResp = new Response(rawText, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=86400',
+      },
+    });
+    ctx.waitUntil(edgeCache.put(idxCacheReq, cacheResp).catch(() => {}));
+  }
+  return parsed;
+}
+
+async function resolveVocabPackEntry(word, env, ctx) {
+  const cleaned = String(word || '').trim();
+  if (!cleaned) return null;
+  const packHex = fnv1aPackHex(cleaned);
+  const idxMap = await loadVocabPackIndex(packHex, env, ctx);
+  if (!idxMap) return null;
+  const entry = idxMap[cleaned];
+  if (!Array.isArray(entry) || entry.length < 2) return null;
+  const offset = Number(entry[0]);
+  const length = Number(entry[1]);
+  if (!Number.isFinite(offset) || !Number.isFinite(length) || offset < 0 || length <= 0) {
+    return null;
+  }
+  return { packHex, offset, length, matchedWord: cleaned };
+}
+
+async function handleVocabImageRoute(request, url, env, ctx, corsHeaders) {
+  const w = String(url.searchParams.get('w') || '').trim().slice(0, 64);
+  const s = String(url.searchParams.get('s') || '').trim().slice(0, 64);
+  if (!w) {
+    return jsonResponse({ ok: false, error: 'MISSING_WORD' }, 400, corsHeaders);
+  }
+  if (!env?.IMG_R2 || typeof env.IMG_R2.get !== 'function') {
+    return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND', w }, 503, corsHeaders);
+  }
+
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const cacheReq = new Request(
+    `https://hancidian-vocab-img.internal/v8?w=${encodeURIComponent(w)}${s && s !== w ? `&s=${encodeURIComponent(s)}` : ''}`,
+    { method: 'GET' },
+  );
+  if (edgeCache) {
+    try {
+      const hit = await edgeCache.match(cacheReq);
+      if (hit) {
+        const hitBuf = await hit.arrayBuffer();
+        return new Response(hitBuf, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'image/webp',
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            'X-Vocab-Image': 'r2_webp_pack',
+            'X-Vocab-Cache': 'edge_hit',
+            'X-Vocab-Pack': hit.headers.get('X-Vocab-Pack') || fnv1aPackHex(w),
+          },
+        });
+      }
+    } catch { /* ignore edge cache read error */ }
+  }
+
+  let match = await resolveVocabPackEntry(w, env, ctx);
+  if (!match && s && s !== w) {
+    match = await resolveVocabPackEntry(s, env, ctx);
+  }
+  if (!match) {
+    return jsonResponse({ ok: false, error: 'IMAGE_NOT_IN_PACK', w }, 404, corsHeaders);
+  }
+
+  const obj = await env.IMG_R2.get(`packs/${match.packHex}.bin`, {
+    range: { offset: match.offset, length: match.length },
+  });
+  if (!obj) {
+    return jsonResponse({ ok: false, error: 'PACK_OBJECT_MISSING', w, pack: match.packHex }, 404, corsHeaders);
+  }
+
+  const buf = await obj.arrayBuffer();
+  const resp = new Response(buf, {
+    status: 200,
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'image/webp',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Vocab-Image': 'r2_webp_pack',
+      'X-Vocab-Cache': 'r2_range',
+      'X-Vocab-Pack': match.packHex,
+    },
+  });
+
+  if (edgeCache && ctx?.waitUntil) {
+    ctx.waitUntil(edgeCache.put(cacheReq, resp.clone()).catch(() => {}));
+  }
+  return resp;
+}
+
+async function handleVocabImageStatsRoute(request, env, ctx, corsHeaders) {
+  if (!env?.IMG_R2 || typeof env.IMG_R2.get !== 'function') {
+    return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND' }, 503, corsHeaders);
+  }
+
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const statsCacheReq = new Request('https://hancidian-vocab-img.internal/v8/manifest.json', { method: 'GET' });
+  if (edgeCache) {
+    try {
+      const hit = await edgeCache.match(statsCacheReq);
+      if (hit) {
+        const txt = await hit.text();
+        return new Response(txt, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=300',
+            ...corsHeaders,
+          },
+        });
+      }
+    } catch { /* ignore */ }
+  }
+
+  const obj = await env.IMG_R2.get('manifest.json');
+  if (!obj) {
+    return jsonResponse({ ok: false, error: 'MANIFEST_NOT_FOUND' }, 404, corsHeaders);
+  }
+  const manifest = await obj.json();
+  const resp = jsonResponse({ ok: true, ...manifest }, 200, corsHeaders, 'public, max-age=300');
+  if (edgeCache && ctx?.waitUntil) {
+    ctx.waitUntil(edgeCache.put(statsCacheReq, resp.clone()).catch(() => {}));
+  }
+  return resp;
+}
+
+// =============================================================================
 // Main Worker Router
 // =============================================================================
 export default {
@@ -1357,6 +1560,14 @@ export default {
         return await handleTtsRoute(request, url, env, ctx, corsHeaders);
       }
 
+      if (pathname === '/api/vocab-image' && request.method === 'GET') {
+        return await handleVocabImageRoute(request, url, env, ctx, corsHeaders);
+      }
+
+      if (pathname === '/api/vocab-image/stats' && request.method === 'GET') {
+        return await handleVocabImageStatsRoute(request, env, ctx, corsHeaders);
+      }
+
       if (pathname === '/api/image-search' && request.method === 'GET') {
         return await handleImageSearchRoute(request, url, ctx, corsHeaders);
       }
@@ -1370,13 +1581,14 @@ export default {
           {
             ok: true,
             service: 'hancidian-edge',
-            version: '7.0.0',
+            version: '8.0.0',
             hourly_cap: hourlyCap,
             hour_slot: slot.key,
             hour_label: slot.label,
             bindings: {
               kv: Boolean(env?.TRAFFIC_KV),
               r2: Boolean(env?.TTS_R2),
+              img_r2: Boolean(env?.IMG_R2),
             },
             voices: NEURAL_VOICE_MAP,
             endpoints: [
@@ -1385,6 +1597,8 @@ export default {
               'GET /api/traffic/status',
               'GET/POST /api/translate',
               'GET/POST /api/tts',
+              'GET /api/vocab-image',
+              'GET /api/vocab-image/stats',
               'GET /api/image-search',
               'GET /api/image-proxy',
             ],
