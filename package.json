@@ -1,9 +1,9 @@
 {
   "name": "alibaba-hanzii-gemini",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
-  "description": "HanCidian — Tu dien Trung-Viet 72.000 tu, 600 de thi thu HSK 3.0 Doc-Viet, 1.600 chu de hoc tap va bai tap 0-AI dong bo so tay alibaba",
+  "description": "HanCidian — Tu dien Trung-Viet 72.000 tu, 600 de thi thu HSK 3.0 Nghe-Doc-Viet thuan Trung, 1.600 chu de hoc tap, So tay HSK/TOCFL & Google Sheet tab rieng",
   "scripts": {
     "test": "node --test tests/*.test.js",
     "verify": "node --test tests/*.test.js"

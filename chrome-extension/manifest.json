@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "HanCidian Sync — Đồng bộ Sổ tay alibaba",
-  "version": "4.0.0",
-  "description": "Đồng bộ 1 chạm sổ tay từ vựng 'alibaba' từ hanzii.net lên HanCidian 汉典 & Gemini Doc (0 lưu mật khẩu).",
+  "name": "HanCidian Sync — Đồng bộ Sổ tay Từ vựng",
+  "version": "5.0.0",
+  "description": "Đồng bộ 1 chạm Sổ tay của tôi từ hanzii.net lên HanCidian 汉典 & Gemini Doc (0 lưu mật khẩu).",
   "permissions": [
     "activeTab",
     "storage",
@@ -16,7 +16,7 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "HanCidian Sync — Đồng bộ sổ tay alibaba từ Hanzii"
+    "default_title": "HanCidian Sync — Đồng bộ Sổ tay của tôi từ Hanzii"
   },
   "content_scripts": [
     {

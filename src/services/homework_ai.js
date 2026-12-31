@@ -3,7 +3,7 @@
  * Zero external npm packages; works cleanly in Browser ES Modules & Node 20+.
  *
  * Includes a 100% rich Tier-1 Offline Fallback (authentic cultural readings,
- * Vietnamese->Chinese translation exercises using user's `alibaba` vocab,
+ * Vietnamese->Chinese translation exercises using user's saved notebook, topic, or HSK vocab,
  * MC quizzes, and deterministic translation grading) when no Gemini API key is set.
  */
 
@@ -97,18 +97,26 @@ function shortViHw(rawVi, maxLen = 40) {
 function resolveDifficultyToHsk(difficulty) {
   const raw = String(difficulty || 'HSK 3-4').trim();
   const low = raw.toLowerCase().replace(/[–—]/g, '-');
-  if (/alibaba|thương\s*mại|thuong\s*mai|b2b/.test(low)) {
-    return { poolKey: '5-6', label: 'Thương mại Alibaba', isAlibaba: true };
+  if (/alibaba|thương\s*mại|thuong\s*mai|kinh\s*doanh|công\s*sở|cong\s*so|b2b/.test(low)) {
+    return { poolKey: '5-6', label: 'Kinh doanh & Công sở', isBusiness: true, isAlibaba: true };
   }
   const m = low.match(/^(?:hsk\s*)?(1-2|3-4|5-6|7-9|[1-6])$/);
   if (m) {
     const key = m[1];
-    return { poolKey: key, label: `HSK ${key}`, isAlibaba: false };
+    return { poolKey: key, label: `HSK ${key}`, isBusiness: false, isAlibaba: false };
   }
   if (low.includes('7') || low.includes('8') || low.includes('9')) {
-    return { poolKey: '7-9', label: 'HSK 7-9', isAlibaba: false };
+    return { poolKey: '7-9', label: 'HSK 7-9', isBusiness: false, isAlibaba: false };
   }
-  return { poolKey: '3-4', label: raw || 'HSK 3-4', isAlibaba: false };
+  return { poolKey: '3-4', label: raw || 'HSK 3-4', isBusiness: false, isAlibaba: false };
+}
+
+function normalizeSourceMode(sourceMode) {
+  const low = String(sourceMode || 'auto').trim().toLowerCase();
+  if (low === 'notebook' || low === 'sotay' || low === 'saved' || low === 'my_notebook') return 'notebook';
+  if (low === 'topic' || low === 'chude' || low === 'cultural') return 'topic';
+  if (low === 'hsk' || low === 'level' || low === 'hsk_only') return 'hsk';
+  return 'auto';
 }
 
 // Built-in HSK 1..7-9 & Alibaba fallback pools used when dict_engine hsk3_levels.json is not hydrated
@@ -287,8 +295,8 @@ const BUILTIN_HSK_FALLBACK_BANK = Object.freeze({
     { hanzi: '精益求精', pinyin: 'jīngyì qiújīng', meaning_vi: 'tỉ mỉ hướng tới hoàn hảo' },
     { hanzi: '循序渐进', pinyin: 'xúnxù jiànjìn', meaning_vi: 'tiến từng bước vững chắc' },
   ],
-  alibaba: [
-    { hanzi: '阿里巴巴', pinyin: 'Ālǐbābā', meaning_vi: 'Alibaba (sàn thương mại điện tử)' },
+  business: [
+    { hanzi: '电子商务', pinyin: 'diànzǐ shāngwù', meaning_vi: 'thương mại điện tử' },
     { hanzi: '供应商', pinyin: 'gōngyìngshāng', meaning_vi: 'nhà cung cấp' },
     { hanzi: '采购', pinyin: 'cǎigòu', meaning_vi: 'thu mua hàng sỉ' },
     { hanzi: '报价', pinyin: 'bàojià', meaning_vi: 'báo giá' },
@@ -308,6 +316,108 @@ const BUILTIN_HSK_FALLBACK_BANK = Object.freeze({
     { hanzi: '发票', pinyin: 'fāpiào', meaning_vi: 'hóa đơn chứng từ' },
     { hanzi: '退换货', pinyin: 'tuìhuànhuò', meaning_vi: 'đổi trả hàng hóa' },
     { hanzi: '定制', pinyin: 'dìngzhì', meaning_vi: 'gia công theo yêu cầu (OEM)' },
+  ],
+});
+
+// Topic-specific vocabulary pools for `sourceMode: 'topic'`
+const TOPIC_VOCAB_BANK = Object.freeze({
+  unique_china: [
+    { hanzi: '重庆', pinyin: 'Chóngqìng', meaning_vi: 'thành phố Trùng Khánh' },
+    { hanzi: '轻轨', pinyin: 'qīngguǐ', meaning_vi: 'tàu điện trên cao' },
+    { hanzi: '特色', pinyin: 'tèsè', meaning_vi: 'nét đặc sắc' },
+    { hanzi: '文化', pinyin: 'wénhuà', meaning_vi: 'văn hóa' },
+    { hanzi: '习惯', pinyin: 'xíguàn', meaning_vi: 'thói quen' },
+    { hanzi: '居民楼', pinyin: 'jūmínlóu', meaning_vi: 'tòa nhà chung cư' },
+    { hanzi: '神奇', pinyin: 'shénqí', meaning_vi: 'kỳ diệu, thần kỳ' },
+    { hanzi: '技术', pinyin: 'jìshù', meaning_vi: 'công nghệ, kỹ thuật' },
+    { hanzi: '广场舞', pinyin: 'guǎngchǎngwǔ', meaning_vi: 'vũ điệu quảng trường' },
+    { hanzi: '发现', pinyin: 'fāxiàn', meaning_vi: 'phát hiện, nhận ra' },
+    { hanzi: '交流', pinyin: 'jiāoliú', meaning_vi: 'giao lưu, trao đổi' },
+    { hanzi: '城市', pinyin: 'chéngshì', meaning_vi: 'thành phố, đô thị' },
+  ],
+  street_food_tea: [
+    { hanzi: '火锅', pinyin: 'huǒguō', meaning_vi: 'món lẩu' },
+    { hanzi: '功夫茶', pinyin: 'gōngfuchá', meaning_vi: 'trà Công Phu' },
+    { hanzi: '美食', pinyin: 'měishí', meaning_vi: 'ẩm thực, món ngon' },
+    { hanzi: '味道', pinyin: 'wèidao', meaning_vi: 'hương vị, mùi vị' },
+    { hanzi: '餐厅', pinyin: 'cāntīng', meaning_vi: 'nhà hàng, quán ăn' },
+    { hanzi: '礼貌', pinyin: 'lǐmào', meaning_vi: 'lễ phép, lịch sự' },
+    { hanzi: '感谢', pinyin: 'gǎnxiè', meaning_vi: 'cảm ơn, biết ơn' },
+    { hanzi: '香油', pinyin: 'xiāngyóu', meaning_vi: 'dầu mè thơm' },
+    { hanzi: '花椒', pinyin: 'huājiāo', meaning_vi: 'hoa tiêu, hạt tê' },
+    { hanzi: '细节', pinyin: 'xìjié', meaning_vi: 'chi tiết tinh tế' },
+    { hanzi: '茶馆', pinyin: 'cháguǎn', meaning_vi: 'quán trà truyền thống' },
+    { hanzi: '点心', pinyin: 'diǎnxin', meaning_vi: 'điểm tâm, dimsum' },
+  ],
+  world_festivals: [
+    { hanzi: '节日', pinyin: 'jiérì', meaning_vi: 'ngày lễ, lễ hội' },
+    { hanzi: '热闹', pinyin: 'rènao', meaning_vi: 'náo nhiệt, sôi động' },
+    { hanzi: '传统', pinyin: 'chuántǒng', meaning_vi: 'truyền thống' },
+    { hanzi: '庆祝', pinyin: 'qìngzhù', meaning_vi: 'chào mừng, ăn mừng' },
+    { hanzi: '游客', pinyin: 'yóukè', meaning_vi: 'du khách' },
+    { hanzi: '祝福', pinyin: 'zhùfú', meaning_vi: 'lời chúc phúc' },
+    { hanzi: '元宵节', pinyin: 'Yuánxiāojié', meaning_vi: 'Tết Nguyên Tiêu' },
+    { hanzi: '灯笼', pinyin: 'dēnglong', meaning_vi: 'đèn lồng' },
+    { hanzi: '汤圆', pinyin: 'tāngyuán', meaning_vi: 'bánh trôi nước' },
+    { hanzi: '团圆', pinyin: 'tuányuán', meaning_vi: 'đoàn viên, sum họp' },
+    { hanzi: '代表', pinyin: 'dàibiǎo', meaning_vi: 'đại diện, tượng trưng' },
+    { hanzi: '心愿', pinyin: 'xīnyuàn', meaning_vi: 'ước nguyện, mong muốn' },
+  ],
+  alibaba_hangzhou: [
+    { hanzi: '电子商务', pinyin: 'diànzǐ shāngwù', meaning_vi: 'thương mại điện tử' },
+    { hanzi: '供应商', pinyin: 'gōngyìngshāng', meaning_vi: 'nhà cung cấp' },
+    { hanzi: '采购', pinyin: 'cǎigòu', meaning_vi: 'thu mua hàng sỉ' },
+    { hanzi: '报价', pinyin: 'bàojià', meaning_vi: 'báo giá' },
+    { hanzi: '样品', pinyin: 'yàngpǐn', meaning_vi: 'hàng mẫu' },
+    { hanzi: '发货', pinyin: 'fāhuò', meaning_vi: 'giao hàng, xuất kho' },
+    { hanzi: '物流', pinyin: 'wùliú', meaning_vi: 'vận chuyển, logistics' },
+    { hanzi: '清关', pinyin: 'qīngguān', meaning_vi: 'thông quan hải quan' },
+    { hanzi: '工厂', pinyin: 'gōngchǎng', meaning_vi: 'nhà máy sản xuất' },
+    { hanzi: '包装', pinyin: 'bāozhuāng', meaning_vi: 'đóng gói bao bì' },
+    { hanzi: '合作', pinyin: 'hézuò', meaning_vi: 'hợp tác kinh doanh' },
+    { hanzi: '跨境电商', pinyin: 'kuàjìng diànshāng', meaning_vi: 'thương mại điện tử xuyên biên giới' },
+  ],
+  chinese_etiquette: [
+    { hanzi: '礼貌', pinyin: 'lǐmào', meaning_vi: 'lịch sự, lễ độ' },
+    { hanzi: '面子', pinyin: 'miànzi', meaning_vi: 'thể diện, danh dự' },
+    { hanzi: '数字', pinyin: 'shùzì', meaning_vi: 'con số' },
+    { hanzi: '祝福', pinyin: 'zhùfú', meaning_vi: 'lời chúc tốt đẹp' },
+    { hanzi: '朋友', pinyin: 'péngyou', meaning_vi: 'bạn bè' },
+    { hanzi: '尊重', pinyin: 'zūnzhòng', meaning_vi: 'tôn trọng' },
+    { hanzi: '称呼', pinyin: 'chēnghu', meaning_vi: 'cách xưng hô' },
+    { hanzi: '名片', pinyin: 'míngpiàn', meaning_vi: 'danh thiếp' },
+    { hanzi: '礼物', pinyin: 'lǐwù', meaning_vi: 'quà tặng' },
+    { hanzi: '信任', pinyin: 'xìnrèn', meaning_vi: 'sự tin tưởng' },
+    { hanzi: '真诚', pinyin: 'zhēnchéng', meaning_vi: 'chân thành' },
+    { hanzi: '细节', pinyin: 'xìjié', meaning_vi: 'chi tiết nhỏ' },
+  ],
+  world_wonders_travel: [
+    { hanzi: '旅游', pinyin: 'lǚyóu', meaning_vi: 'du lịch' },
+    { hanzi: '风景', pinyin: 'fēngjǐng', meaning_vi: 'phong cảnh' },
+    { hanzi: '古镇', pinyin: 'gǔzhèn', meaning_vi: 'cổ trấn, thị trấn cổ' },
+    { hanzi: '历史', pinyin: 'lìshǐ', meaning_vi: 'lịch sử' },
+    { hanzi: '世界', pinyin: 'shìjiè', meaning_vi: 'thế giới' },
+    { hanzi: '游客', pinyin: 'yóukè', meaning_vi: 'du khách' },
+    { hanzi: '灵感', pinyin: 'línggǎn', meaning_vi: 'nguồn cảm hứng' },
+    { hanzi: '清澈', pinyin: 'qīngchè', meaning_vi: 'trong vắt, trong trẻo' },
+    { hanzi: '奇观', pinyin: 'qíguān', meaning_vi: 'kỳ quan thiên nhiên' },
+    { hanzi: '雪山', pinyin: 'xuěshān', meaning_vi: 'núi tuyết' },
+    { hanzi: '传统', pinyin: 'chuántǒng', meaning_vi: 'truyền thống' },
+    { hanzi: '清单', pinyin: 'qīngdān', meaning_vi: 'danh sách cần làm' },
+  ],
+  china_youth_life: [
+    { hanzi: '年轻人', pinyin: 'niánqīngrén', meaning_vi: 'giới trẻ, người trẻ' },
+    { hanzi: '奶茶', pinyin: 'nǎichá', meaning_vi: 'trà sữa' },
+    { hanzi: '生活', pinyin: 'shēnghuó', meaning_vi: 'cuộc sống, đời sống' },
+    { hanzi: '网络', pinyin: 'wǎngluò', meaning_vi: 'mạng Internet' },
+    { hanzi: '时尚', pinyin: 'shíshàng', meaning_vi: 'thời thượng, xu hướng' },
+    { hanzi: '手机', pinyin: 'shǒujī', meaning_vi: 'điện thoại di động' },
+    { hanzi: '效率', pinyin: 'xiàolǜ', meaning_vi: 'hiệu suất, tốc độ' },
+    { hanzi: '方便', pinyin: 'fāngbiàn', meaning_vi: 'thuận tiện, tiện lợi' },
+    { hanzi: '打卡', pinyin: 'dǎkǎ', meaning_vi: 'chụp ảnh check-in' },
+    { hanzi: '咖啡馆', pinyin: 'kāfēiguǎn', meaning_vi: 'quán cà phê' },
+    { hanzi: '扫码', pinyin: 'sǎomǎ', meaning_vi: 'quét mã QR' },
+    { hanzi: '轻松', pinyin: 'qīngsōng', meaning_vi: 'nhẹ nhàng, thư thái' },
   ],
 });
 
@@ -561,11 +671,12 @@ export const CULTURAL_TOPICS = Object.freeze([
   },
   {
     id: 'alibaba_hangzhou',
-    label: 'Thương mại điện tử Alibaba & Hàng Châu',
+    aliases: ['alibaba_ecommerce', 'ecommerce_business'],
+    label: 'Thương mại điện tử & Kinh doanh',
     region: 'Hàng Châu · Nghĩa Ô',
     icon: '📦',
     description_vi: 'Thủ phủ TMĐT Hàng Châu, chợ sỉ Nghĩa Ô, đàm phán nhà cung cấp, báo giá, hàng mẫu & logistics.',
-    sample_keywords: ['阿里巴巴', '供应商', '采购', '报价', '物流'],
+    sample_keywords: ['电子商务', '供应商', '采购', '报价', '物流'],
   },
   {
     id: 'chinese_etiquette',
@@ -602,7 +713,7 @@ export const CULTURAL_TOPICS = Object.freeze([
 ]);
 
 const DEFAULT_FALLBACK_WORDS = [
-  { hanzi: '阿里巴巴', pinyin: 'ālǐbābā', meaning_vi: 'Alibaba (sàn thương mại điện tử)' },
+  { hanzi: '电子商务', pinyin: 'diànzǐ shāngwù', meaning_vi: 'thương mại điện tử' },
   { hanzi: '供应商', pinyin: 'gōngyìngshāng', meaning_vi: 'nhà cung cấp' },
   { hanzi: '采购', pinyin: 'cǎigòu', meaning_vi: 'thu mua, mua hàng sỉ' },
   { hanzi: '报价', pinyin: 'bàojià', meaning_vi: 'báo giá' },
@@ -693,20 +804,20 @@ const CURATED_OFFLINE_READINGS = {
   },
 
   alibaba_hangzhou: {
-    title_cn: '杭州与阿里巴巴：从西湖边走向世界的电商之都',
-    title_vi: 'Hàng Châu và Alibaba: Từ bờ Tây Hồ vươn ra thủ phủ TMĐT toàn cầu',
+    title_cn: '杭州与跨境电商：从西湖边走向世界的商业之都',
+    title_vi: 'Hàng Châu & Thương mại điện tử: Từ bờ Tây Hồ vươn ra thủ phủ kinh doanh toàn cầu',
     region_tag: 'Hàng Châu · Chiết Giang',
     passage_cn:
-      '提到中国的电子商务，大家第一个想到的城市就是杭州。这里不仅有风景如画的西湖，还是阿里巴巴集团的总部所在地。如今，来自世界各地的买家每天都在阿里巴巴平台上寻找靠谱的供应商，比较报价、查看样品、确认发货时间并跟踪国际物流。有趣的是，在杭州和附近的义乌，很多年轻的创业者通过手机直播向全球客户介绍产品，从下单到清关发货，速度比十年前快了好几倍，让跨国采购变得越来越方便。',
+      '提到中国的电子商务，大家第一个想到的城市就是杭州。这里不仅有风景如画的西湖，还是众多跨境电商平台的总部所在地。如今，来自世界各地的买家每天都在电商平台上寻找靠谱的供应商，比较报价、查看样品、确认发货时间并跟踪国际物流。有趣的是，在杭州和附近的义乌，很多年轻的创业者通过手机直播向全球客户介绍产品，从下单到清关发货，速度比十年前快了好几倍，让跨国采购变得越来越方便。',
     passage_pinyin:
-      'Tídào Zhōngguó de diànzǐ shāngwù, dàjiā dì yī gè xiǎngdào de chéngshì jiùshì Hángzhōu. Zhèlǐ bùjǐn yǒu fēngjǐng rúhuà de Xīhú, hái shì Ālǐbābā jítuán de zǒngbù suǒzàidì. Rújīn, láizì shìjiè gèdì de mǎijiā měitiān dōu zài Ālǐbābā píngtái shàng xúnzhǎo kàopǔ de gōngyìngshāng, bǐjiào bàojià, chákàn yàngpǐn, quèrèn fāhuò shíjiān bìng gēnzōng guójì wùliú. Yǒuqù de shì, zài Hángzhōu hé fùjìn de Yìwū, hěn duō niánqīng de chuàngyèzhě tōngguò shǒujī zhíbō xiàng quánqiú kèhù jièshào chǎnpǐn, cóng xiàdān dào qīngguān fāhuò, sùdù bǐ shí nián qián kuài le hǎo jǐ bèi, ràng kuàguó cǎigòu biànde yuèláiyuè fāngbiàn.',
+      'Tídào Zhōngguó de diànzǐ shāngwù, dàjiā dì yī gè xiǎngdào de chéngshì jiùshì Hángzhōu. Zhèlǐ bùjǐn yǒu fēngjǐng rúhuà de Xīhú, hái shì zhòngduō kuàjìng diànshāng píngtái de zǒngbù suǒzàidì. Rújīn, láizì shìjiè gèdì de mǎijiā měitiān dōu zài diànshāng píngtái shàng xúnzhǎo kàopǔ de gōngyìngshāng, bǐjiào bàojià, chákàn yàngpǐn, quèrèn fāhuò shíjiān bìng gēnzōng guójì wùliú. Yǒuqù de shì, zài Hángzhōu hé fùjìn de Yìwū, hěn duō niánqīng de chuàngyèzhě tōngguò shǒujī zhíbō xiàng quánqiú kèhù jièshào chǎnpǐn, cóng xiàdān dào qīngguān fāhuò, sùdù bǐ shí nián qián kuài le hǎo jǐ bèi, ràng kuàguó cǎigòu biànde yuèláiyuè fāngbiàn.',
     passage_vi:
-      'Nhắc đến thương mại điện tử Trung Quốc, thành phố đầu tiên mọi người nghĩ đến chính là Hàng Châu. Nơi đây không chỉ có Tây Hồ đẹp như tranh mà còn là trụ sở tập đoàn Alibaba. Ngày nay, người mua từ khắp nơi trên thế giới mỗi ngày đều lên nền tảng Alibaba tìm nhà cung cấp uy tín, so sánh báo giá, xem hàng mẫu, chốt lịch giao hàng và theo dõi vận chuyển quốc tế. Điều thú vị là ở Hàng Châu và Nghĩa Ô lân cận, nhiều nhà khởi nghiệp trẻ livestream bằng điện thoại giới thiệu sản phẩm tới khách toàn cầu; từ lúc đặt đơn đến thông quan xuất hàng nhanh gấp nhiều lần so với 10 năm trước, giúp việc thu mua xuyên biên giới ngày càng thuận tiện.',
-    highlighted_words: ['阿里巴巴', '供应商', '报价', '样品', '发货', '物流', '清关', '采购'],
+      'Nhắc đến thương mại điện tử Trung Quốc, thành phố đầu tiên mọi người nghĩ đến chính là Hàng Châu. Nơi đây không chỉ có Tây Hồ đẹp như tranh mà còn là trụ sở của nhiều nền tảng thương mại điện tử xuyên biên giới hàng đầu. Ngày nay, người mua từ khắp nơi trên thế giới mỗi ngày đều lên các sàn giao dịch tìm nhà cung cấp uy tín, so sánh báo giá, xem hàng mẫu, chốt lịch giao hàng và theo dõi vận chuyển quốc tế. Điều thú vị là ở Hàng Châu và Nghĩa Ô lân cận, nhiều nhà khởi nghiệp trẻ livestream bằng điện thoại giới thiệu sản phẩm tới khách toàn cầu; từ lúc đặt đơn đến thông quan xuất hàng nhanh gấp nhiều lần so với 10 năm trước, giúp việc thu mua xuyên biên giới ngày càng thuận tiện.',
+    highlighted_words: ['电子商务', '供应商', '报价', '样品', '发货', '物流', '清关', '采购'],
     mc_questions: [
       {
         id: 'cr_mc_1',
-        question_vi: 'Người mua toàn cầu thường làm những bước nào trên nền tảng Alibaba theo đoạn văn?',
+        question_vi: 'Người mua toàn cầu thường làm những bước nào trên các nền tảng thương mại điện tử theo đoạn văn?',
         options: [
           'Tìm nhà cung cấp, so sánh báo giá, xem hàng mẫu, chốt giao hàng và theo dõi vận chuyển',
           'Chỉ xem cảnh đẹp Tây Hồ qua mạng',
@@ -730,7 +841,7 @@ const CURATED_OFFLINE_READINGS = {
       },
     ],
     essay_question_vi:
-      'Khi đặt hàng từ nhà cung cấp Trung Quốc trên Alibaba, bước nào bạn thấy quan trọng nhất (xem mẫu, chốt giá hay vận chuyển)? Viết 2–3 câu tiếng Trung nhé!',
+      'Khi đặt hàng từ nhà cung cấp Trung Quốc qua thương mại điện tử, bước nào bạn thấy quan trọng nhất (xem mẫu, chốt giá hay vận chuyển)? Viết 2–3 câu tiếng Trung nhé!',
     essay_hint_vi: 'Gợi ý: 我觉得下单前先看样品非常重要，这样可以保证产品质量，也能和供应商建立长期合作。',
   },
 
@@ -987,12 +1098,12 @@ const ALT_OFFLINE_READINGS = {
     title_vi: 'Chợ thương mại quốc tế Nghĩa Ô: “Siêu thị thế giới” kết nối nhà mua hàng toàn cầu',
     region_tag: 'Nghĩa Ô · Chiết Giang',
     passage_cn:
-      '如果说杭州是阿里巴巴的互联网大脑，那么距离杭州不远的义乌就是名副其实的“世界超市”。义乌国际商贸城拥有七万多个商铺，哪怕你在每个摊位只停留三分钟，每天逛八个小时，也要走上好几个月才能看完！来自亚洲、欧洲和非洲的采购商在这里直接与工厂面对面看样品、谈起订量、确认包装和交期。如今，许多义乌商家不仅会说流利的英语和阿拉伯语，还借助AI工具翻译产品介绍、在阿里巴巴国际站接单发货，把小商品做成了大生意。',
+      '如果说杭州是数字经济的互联网大脑，那么距离杭州不远的义乌就是名副其实的“世界超市”。义乌国际商贸城拥有七万多个商铺，哪怕你在每个摊位只停留三分钟，每天逛八个小时，也要走上好几个月才能看完！来自亚洲、欧洲和非洲的采购商在这里直接与工厂面对面看样品、谈起订量、确认包装和交期。如今，许多义乌商家不仅会说流利的英语和阿拉伯语，还借助AI工具翻译产品介绍、在跨境电商国际站接单发货，把小商品做成了大生意。',
     passage_pinyin:
-      'Rúguǒ shuō Hángzhōu shì Ālǐbābā de hùliánwǎng dànǎo, nàme jùlí Hángzhōu bù yuǎn de Yìwū jiùshì míngfùqíshí de "shìjiè chāoshì". Yìwū Guójì Shāngmàochéng yōngyǒu qīwàn duō gè shāngpù, nǎpà nǐ zài měi gè tānwèi zhǐ tíngliú sān fēnzhōng, měitiān guàng bā gè xiǎoshí, yě yào zǒu shàng hǎo jǐ gè yuè cái néng kànwán! Láizì Yàzhōu, Ōuzhōu hé Fēizhōu de cǎigòushāng zài zhèlǐ zhíjiē yǔ gōngchǎng miànduìmiàn kàn yàngpǐn, tán qǐdìngliàng, quèrèn bāozhuāng hé jiāoqī. Rújīn, xǔduō Yìwū shāngjiā bùjǐn huì shuō liúlì de Yīngyǔ hé Ālābóyǔ, hái jièzhù AI gōngjù fānyì chǎnpǐn jièshào, zài Ālǐbābā Guójìzhàn jiēdān fāhuò, bǎ xiǎo shāngpǐn zuòchéng le dà shēngyi.',
+      'Rúguǒ shuō Hángzhōu shì shùzì jīngjì de hùliánwǎng dànǎo, nàme jùlí Hángzhōu bù yuǎn de Yìwū jiùshì míngfùqíshí de "shìjiè chāoshì". Yìwū Guójì Shāngmàochéng yōngyǒu qīwàn duō gè shāngpù, nǎpà nǐ zài měi gè tānwèi zhǐ tíngliú sān fēnzhōng, měitiān guàng bā gè xiǎoshí, yě yào zǒu shàng hǎo jǐ gè yuè cái néng kànwán! Láizì Yàzhōu, Ōuzhōu hé Fēizhōu de cǎigòushāng zài zhèlǐ zhíjiē yǔ gōngchǎng miànduìmiàn kàn yàngpǐn, tán qǐdìngliàng, quèrèn bāozhuāng hé jiāoqī. Rújīn, xǔduō Yìwū shāngjiā bùjǐn huì shuō liúlì de Yīngyǔ hé Ālābóyǔ, hái jièzhù AI gōngjù fānyì chǎnpǐn jièshào, zài kuàjìng diànshāng guójìzhàn jiēdān fāhuò, bǎ xiǎo shāngpǐn zuòchéng le dà shēngyi.',
     passage_vi:
-      'Nếu Hàng Châu là bộ não Internet của Alibaba, thì Nghĩa Ô ngay gần đó chính là “siêu thị thế giới” đúng nghĩa. Chợ thương mại quốc tế Nghĩa Ô có hơn 70.000 gian hàng; dù chỉ dừng 3 phút mỗi quầy, đi 8 tiếng mỗi ngày cũng mất nhiều tháng mới xem hết! Nhà thu mua từ khắp châu Á, Âu, Phi trực tiếp gặp xưởng xem hàng mẫu, thương lượng MOQ, chốt bao bì và ngày giao hàng. Ngày nay nhiều tiểu thương Nghĩa Ô còn tận dụng AI dịch giới thiệu sản phẩm và chốt đơn xuất hàng trên Alibaba.com.',
-    highlighted_words: ['阿里巴巴', '样品', '发货', '工厂', '采购'],
+      'Nếu Hàng Châu là bộ não Internet của kinh tế số, thì Nghĩa Ô ngay gần đó chính là “siêu thị thế giới” đúng nghĩa. Chợ thương mại quốc tế Nghĩa Ô có hơn 70.000 gian hàng; dù chỉ dừng 3 phút mỗi quầy, đi 8 tiếng mỗi ngày cũng mất nhiều tháng mới xem hết! Nhà thu mua từ khắp châu Á, Âu, Phi trực tiếp gặp xưởng xem hàng mẫu, thương lượng MOQ, chốt bao bì và ngày giao hàng. Ngày nay nhiều tiểu thương Nghĩa Ô còn tận dụng AI dịch giới thiệu sản phẩm và chốt đơn xuất hàng trên các sàn thương mại điện tử quốc tế.',
+    highlighted_words: ['跨境电商', '样品', '发货', '工厂', '采购'],
     mc_questions: [
       {
         id: 'cr_alt_1',
@@ -1010,13 +1121,13 @@ const ALT_OFFLINE_READINGS = {
         id: 'cr_alt_2',
         question_vi: 'Nhiều chủ gian hàng Nghĩa Ô hiện nay tận dụng công cụ gì để mở rộng đơn hàng quốc tế?',
         options: [
-          'Ngoại ngữ, công cụ dịch AI và nền tảng Alibaba.com để nhận đơn xuất hàng',
+          'Ngoại ngữ, công cụ dịch AI và nền tảng thương mại điện tử quốc tế để nhận đơn xuất hàng',
           'Chỉ viết thư tay gửi đường biển',
           'Chỉ bán lẻ trong phạm vi một con phố',
           'Tạm dừng kinh doanh trực tuyến',
         ],
-        answer: 'Ngoại ngữ, công cụ dịch AI và nền tảng Alibaba.com để nhận đơn xuất hàng',
-        explanation_vi: 'Câu gốc: 借助AI工具翻译产品介绍、在阿里巴巴国际站接单发货.',
+        answer: 'Ngoại ngữ, công cụ dịch AI và nền tảng thương mại điện tử quốc tế để nhận đơn xuất hàng',
+        explanation_vi: 'Câu gốc: 借助AI工具翻译产品介绍、在跨境电商国际站接单发货.',
       },
     ],
     essay_question_vi: 'Nếu được sang Nghĩa Ô hoặc Hàng Châu tìm nguồn hàng, bạn muốn tìm mặt hàng nào? Viết 2–3 câu tiếng Trung nhé!',
@@ -1205,7 +1316,24 @@ function resolveTopic(topicId, customTopic) {
       description_vi: `Chủ đề tùy chọn: ${cleanCustom}`,
     };
   }
-  const found = CULTURAL_TOPICS.find((t) => t.id === topicId || t.label === topicId);
+  const raw = String(topicId || '').trim();
+  const low = raw.toLowerCase();
+  if (
+    low === 'alibaba_ecommerce' ||
+    low === 'alibaba_hangzhou' ||
+    low === 'ecommerce_business' ||
+    low === 'thương mại điện tử & kinh doanh' ||
+    low === 'thương mại điện tử alibaba & hàng châu'
+  ) {
+    const biz = CULTURAL_TOPICS.find((t) => t.id === 'alibaba_hangzhou');
+    if (biz) return biz;
+  }
+  const found = CULTURAL_TOPICS.find(
+    (t) =>
+      t.id === raw ||
+      t.label === raw ||
+      (Array.isArray(t.aliases) && t.aliases.includes(low))
+  );
   return found || CULTURAL_TOPICS[0];
 }
 
@@ -1304,8 +1432,8 @@ function getHskCandidateWords(diffInfo) {
     });
   };
 
-  if (diffInfo.isAlibaba) {
-    for (const w of BUILTIN_HSK_FALLBACK_BANK.alibaba) pushEntry(w);
+  if (diffInfo.isBusiness || diffInfo.isAlibaba) {
+    for (const w of BUILTIN_HSK_FALLBACK_BANK.business) pushEntry(w);
   }
 
   // Primary source: live HSK 3.0 pool from dict_engine.js
@@ -1335,16 +1463,68 @@ function getHskCandidateWords(diffInfo) {
   return out;
 }
 
+function getTopicCandidateWords(topicObj, diffInfo) {
+  const seen = new Set();
+  const out = [];
+
+  const pushEntry = (raw) => {
+    const norm = normalizeWordInput(raw);
+    if (!norm || !norm.hanzi || seen.has(norm.hanzi)) return;
+    if (!HANZI_RE.test(norm.hanzi)) return;
+    const idx = (!norm.pinyin || !norm.meaning_vi) ? getIndexEntrySync(norm.hanzi) : null;
+    const py = norm.pinyin || idx?.py || '';
+    const vi = shortViHw(norm.meaning_vi || idx?.vi || '', 40);
+    if (!py || !vi || vi === 'từ vựng tiếng Trung') return;
+    seen.add(norm.hanzi);
+    out.push({
+      hanzi: norm.hanzi,
+      pinyin: py,
+      meaning_vi: vi,
+      example_cn: norm.example_cn || '',
+      example_vi: norm.example_vi || '',
+      _fromTopic: true,
+    });
+  };
+
+  if (topicObj?.id === 'custom' && topicObj.label) {
+    try {
+      const hits = searchBilingual(topicObj.label, 'auto', 14);
+      for (const h of hits) pushEntry(h);
+    } catch {
+      // safe fallback when dictionary is not hydrated
+    }
+  }
+
+  const bank = TOPIC_VOCAB_BANK[topicObj?.id] || TOPIC_VOCAB_BANK.unique_china;
+  for (const item of bank) pushEntry(item);
+
+  const primaryReading = CURATED_OFFLINE_READINGS[topicObj?.id];
+  const altReading = ALT_OFFLINE_READINGS[topicObj?.id];
+  for (const hw of [...(primaryReading?.highlighted_words || []), ...(altReading?.highlighted_words || [])]) {
+    pushEntry(hw);
+  }
+
+  if (out.length < 10) {
+    for (const item of getHskCandidateWords(diffInfo)) {
+      if (out.length >= 14) break;
+      pushEntry(item);
+    }
+  }
+  return out;
+}
+
 /**
- * Notebook-Anchored Dynamic Blending:
- *  - 0 notebook words -> draws 10-12 fresh HSK words from disjoint seed window
- *  - 1..3 notebook words -> keeps 100% of notebook words + tops up to 10 with HSK words by seed
- *  - >= 4 notebook words -> keeps anchor notebook subset (first 4..6 at seed=0; seed-rotated 3..5 at seed>0)
- *    and blends fresh HSK words up to 10-12.
+ * Multi-Source Dynamic Word Selection:
+ *  - `sourceMode === 'notebook'`: prioritizes saved user notebook words (up to 10; tops up with HSK only if < 10)
+ *  - `sourceMode === 'topic'`: strictly draws from selected cultural/custom topic vocabulary & reading
+ *  - `sourceMode === 'hsk'`: strictly 100% standard HSK words for selected difficulty level
+ *  - `sourceMode === 'auto'`: backward-compatible Notebook-Anchored Dynamic Blending
  */
-function blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng) {
+function blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng, sourceMode = 'auto', topicObj = null) {
   const TARGET_TOTAL = 10;
+  const mode = normalizeSourceMode(sourceMode);
   const hskCandidates = getHskCandidateWords(diffInfo);
+  const seedCode = formatSeedCode(resolvedSeed);
 
   // Clean & enrich user notebook words
   const cleanNotebook = [];
@@ -1362,63 +1542,119 @@ function blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng) {
     });
   }
 
+  const drawFromPool = (pool, needed, usedSet) => {
+    const drawn = [];
+    if (needed <= 0 || !pool.length) return drawn;
+    const n = pool.length;
+    const primes = [1, 7, 11, 13, 17, 19, 23, 29, 31];
+    const windowStride = primes[(resolvedSeed + 1) % primes.length];
+    const startOffset = ((resolvedSeed * 13) + Math.floor(prng() * Math.min(7, n))) % n;
+    for (let k = 0; k < n && drawn.length < needed; k += 1) {
+      const cand = pool[(startOffset + k * windowStride) % n];
+      if (!cand || usedSet.has(cand.hanzi)) continue;
+      usedSet.add(cand.hanzi);
+      drawn.push({ ...cand, _fromNotebook: false });
+    }
+    if (drawn.length < needed) {
+      for (let k = 0; k < n && drawn.length < needed; k += 1) {
+        const cand = pool[(startOffset + k) % n];
+        if (!cand || usedSet.has(cand.hanzi)) continue;
+        usedSet.add(cand.hanzi);
+        drawn.push({ ...cand, _fromNotebook: false });
+      }
+    }
+    return drawn;
+  };
+
+  if (mode === 'hsk') {
+    const usedHanzi = new Set();
+    const hskOnly = drawFromPool(hskCandidates, TARGET_TOTAL, usedHanzi);
+    const finalWords = hskOnly.length > 0 ? hskOnly : DEFAULT_FALLBACK_WORDS.slice();
+    return {
+      sourceMode: 'hsk',
+      activeWords: finalWords,
+      anchorWords: [],
+      hskSupplements: finalWords,
+      hskCandidates,
+      notebookCount: 0,
+      hskCount: finalWords.length,
+      seedCode,
+      sourceMixLabel: `Đề ${seedCode} · ${diffInfo.label} (100% ${finalWords.length} từ ${diffInfo.label})`,
+    };
+  }
+
+  if (mode === 'topic') {
+    const topicPool = getTopicCandidateWords(topicObj || CULTURAL_TOPICS[0], diffInfo);
+    const usedHanzi = new Set();
+    const topicWords = drawFromPool(topicPool, TARGET_TOTAL, usedHanzi);
+    const supHsk = drawFromPool(hskCandidates, Math.max(0, TARGET_TOTAL - topicWords.length), usedHanzi);
+    const finalWords = [...topicWords, ...supHsk];
+    const safeWords = finalWords.length > 0 ? finalWords : DEFAULT_FALLBACK_WORDS.slice();
+    const topicName = topicObj?.label || 'Chủ đề';
+    return {
+      sourceMode: 'topic',
+      activeWords: safeWords,
+      anchorWords: topicWords,
+      hskSupplements: supHsk,
+      hskCandidates,
+      notebookCount: 0,
+      hskCount: supHsk.length,
+      seedCode,
+      sourceMixLabel: `Đề ${seedCode} · Chủ đề "${topicName}" (${safeWords.length} từ · ${diffInfo.label})`,
+    };
+  }
+
   let anchorWords = [];
-  if (cleanNotebook.length >= 1 && cleanNotebook.length <= 3) {
-    // Keep 100% of 1..3 notebook words as immutable anchor
-    anchorWords = cleanNotebook.slice();
-  } else if (cleanNotebook.length >= 4) {
-    if (resolvedSeed === 0) {
-      // Preserve first 4..6 notebook words deterministically for backward compatibility
-      anchorWords = cleanNotebook.slice(0, Math.min(cleanNotebook.length, 6));
+  if (mode === 'notebook') {
+    if (cleanNotebook.length >= 4) {
+      const poolNb = resolvedSeed === 0 ? cleanNotebook.slice() : shuffleArrPrng(cleanNotebook, prng);
+      anchorWords = poolNb.slice(0, Math.min(poolNb.length, TARGET_TOTAL));
     } else {
-      const shuffledNb = shuffleArrPrng(cleanNotebook, prng);
-      const keepCount = Math.min(cleanNotebook.length, 4);
-      anchorWords = shuffledNb.slice(0, keepCount);
+      anchorWords = cleanNotebook.slice();
+    }
+  } else {
+    // 'auto' mode (backward-compatible)
+    if (cleanNotebook.length >= 1 && cleanNotebook.length <= 3) {
+      anchorWords = cleanNotebook.slice();
+    } else if (cleanNotebook.length >= 4) {
+      if (resolvedSeed === 0) {
+        anchorWords = cleanNotebook.slice(0, Math.min(cleanNotebook.length, 6));
+      } else {
+        const shuffledNb = shuffleArrPrng(cleanNotebook, prng);
+        const keepCount = Math.min(cleanNotebook.length, 4);
+        anchorWords = shuffledNb.slice(0, keepCount);
+      }
     }
   }
 
   const usedHanzi = new Set(anchorWords.map((w) => w.hanzi));
   const hskNeeded = Math.max(0, TARGET_TOTAL - anchorWords.length);
-  const hskSupplements = [];
-
-  if (hskNeeded > 0 && hskCandidates.length > 0) {
-    const n = hskCandidates.length;
-    // Disjoint window offset per consecutive seed guarantees fresh HSK vocabulary on every click
-    const primes = [1, 7, 11, 13, 17, 19, 23, 29, 31];
-    const windowStride = primes[(resolvedSeed + 1) % primes.length];
-    const startOffset = ((resolvedSeed * 13) + Math.floor(prng() * Math.min(7, n))) % n;
-    for (let k = 0; k < n && hskSupplements.length < hskNeeded; k += 1) {
-      const cand = hskCandidates[(startOffset + k * windowStride) % n];
-      if (!cand || usedHanzi.has(cand.hanzi)) continue;
-      usedHanzi.add(cand.hanzi);
-      hskSupplements.push({ ...cand, _fromNotebook: false });
-    }
-    if (hskSupplements.length < hskNeeded) {
-      for (let k = 0; k < n && hskSupplements.length < hskNeeded; k += 1) {
-        const cand = hskCandidates[(startOffset + k) % n];
-        if (!cand || usedHanzi.has(cand.hanzi)) continue;
-        usedHanzi.add(cand.hanzi);
-        hskSupplements.push({ ...cand, _fromNotebook: false });
-      }
-    }
-  }
+  const hskSupplements = drawFromPool(hskCandidates, hskNeeded, usedHanzi);
 
   const blended = [...anchorWords, ...hskSupplements];
   const finalWords = blended.length > 0 ? blended : DEFAULT_FALLBACK_WORDS.slice();
   const nbCount = anchorWords.length;
   const hskCount = hskSupplements.length;
-  const seedCode = formatSeedCode(resolvedSeed);
 
   let sourceMixLabel;
-  if (nbCount > 0 && hskCount > 0) {
-    sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (${nbCount} từ sổ tay + ${hskCount} từ ${diffInfo.label})`;
+  if (mode === 'notebook') {
+    if (nbCount > 0 && hskCount > 0) {
+      sourceMixLabel = `Đề ${seedCode} · Sổ tay của tôi (${nbCount} từ Sổ tay của tôi + ${hskCount} từ ${diffInfo.label})`;
+    } else if (nbCount > 0) {
+      sourceMixLabel = `Đề ${seedCode} · Sổ tay của tôi (${nbCount} từ Sổ tay của tôi · ${diffInfo.label})`;
+    } else {
+      sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (Sổ tay của tôi chưa có từ, dùng ${finalWords.length} từ ${diffInfo.label})`;
+    }
+  } else if (nbCount > 0 && hskCount > 0) {
+    sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (${nbCount} từ Sổ tay của tôi + ${hskCount} từ ${diffInfo.label})`;
   } else if (nbCount > 0) {
-    sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (${nbCount} từ sổ tay)`;
+    sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (${nbCount} từ Sổ tay của tôi)`;
   } else {
     sourceMixLabel = `Đề ${seedCode} · ${diffInfo.label} (${finalWords.length} từ ${diffInfo.label})`;
   }
 
   return {
+    sourceMode: mode,
     activeWords: finalWords,
     anchorWords,
     hskSupplements,
@@ -1430,10 +1666,11 @@ function blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng) {
   };
 }
 
-function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0 }) {
+function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0, sourceMode = 'auto' }) {
   const resolvedSeed = normalizeHwSeed(seed);
+  const resolvedSourceMode = normalizeSourceMode(sourceMode);
   const diffInfo = resolveDifficultyToHsk(difficulty);
-  const prng = createMulberry32(hashSeedStr(`hw:${topicObj.id}:${diffInfo.label}:${resolvedSeed}`) || 1337);
+  const prng = createMulberry32(hashSeedStr(`hw:${resolvedSourceMode}:${topicObj.id}:${diffInfo.label}:${resolvedSeed}`) || 1337);
 
   const {
     activeWords,
@@ -1442,7 +1679,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0 }) 
     hskCandidates,
     seedCode,
     sourceMixLabel,
-  } = blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng);
+  } = blendHomeworkWords(wordList, diffInfo, resolvedSeed, prng, resolvedSourceMode, topicObj);
 
   const distractorPool = [...activeWords, ...hskCandidates.slice(0, 48), ...DEFAULT_FALLBACK_WORDS];
   const backupDistractors = [
@@ -1477,9 +1714,9 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0 }) 
     return shuffleArrPrng(list, prng);
   };
 
-  // Word ordering for MC quizzes: prioritize fresh HSK words + rotated anchors on seed > 0
-  const mcWordSource = resolvedSeed === 0
-    ? activeWords
+  // Word ordering for MC quizzes: honor explicit sourceMode (`notebook` & `topic` prioritize anchors first)
+  const mcWordSource = resolvedSeed === 0 || resolvedSourceMode === 'notebook' || resolvedSourceMode === 'topic'
+    ? (resolvedSeed === 0 ? activeWords : [...shuffleArrPrng(anchorWords, prng), ...shuffleArrPrng(hskSupplements, prng)])
     : [...shuffleArrPrng(hskSupplements, prng), ...shuffleArrPrng(anchorWords, prng)];
   const safeMcWords = mcWordSource.length > 0 ? mcWordSource : activeWords;
 
@@ -1630,6 +1867,17 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0 }) 
   };
   if (resolvedSeed === 0) {
     for (let i = 0; i < activeWords.length && transWordPicks.length < 4; i += 1) pushTransWord(activeWords[i]);
+  } else if (resolvedSourceMode === 'notebook' || resolvedSourceMode === 'topic') {
+    const rotAnchors = shuffleArrPrng(anchorWords, prng);
+    for (const a of rotAnchors) {
+      if (transWordPicks.length >= 4) break;
+      pushTransWord(a);
+    }
+    const rotHsk = shuffleArrPrng(hskSupplements, prng);
+    for (const h of rotHsk) {
+      if (transWordPicks.length >= 4) break;
+      pushTransWord(h);
+    }
   } else {
     // Include anchor notebook words first (max 2) + fresh HSK words so consecutive seeds mix anchor + fresh vocab
     const rotAnchors = shuffleArrPrng(anchorWords, prng).slice(0, Math.min(2, anchorWords.length));
@@ -1737,6 +1985,7 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0 }) 
     title: `Bộ Bài Tập Về Nhà — ${topicObj.label} (${diffInfo.label})`,
     topic_label: topicObj.label,
     difficulty: diffInfo.label,
+    source_mode: resolvedSourceMode,
     seed: resolvedSeed,
     seed_code: seedCode,
     hsk_level_used: diffInfo.label,
@@ -1762,22 +2011,25 @@ function buildOfflineHomeworkPack({ wordList, topicObj, difficulty, seed = 0 }) 
  */
 export function getPrebuiltHomeworkPack({
   words = [],
+  sourceMode = 'auto',
   topic = 'unique_china',
+  customTopic = '',
   difficulty = 'HSK 3-4',
   seed = 0,
 } = {}) {
   const normalizedWords = (Array.isArray(words) ? words : [])
     .map(normalizeWordInput)
     .filter(Boolean)
-    .slice(0, 12);
+    .slice(0, 20);
 
-  const topicObj = resolveTopic(topic, '');
+  const topicObj = resolveTopic(topic, customTopic);
   const diffLabel = String(difficulty || 'HSK 3-4').trim();
   const prebuiltPack = buildOfflineHomeworkPack({
     wordList: normalizedWords,
     topicObj,
     difficulty: diffLabel,
     seed,
+    sourceMode,
   });
 
   return {
@@ -1867,6 +2119,7 @@ function sanitizeAiHomeworkPack(parsed, fallbackPack) {
  */
 export async function generateHomeworkPack({
   words = [],
+  sourceMode = 'auto',
   topic = 'unique_china',
   customTopic = '',
   difficulty = 'HSK 3-4',
@@ -1876,7 +2129,7 @@ export async function generateHomeworkPack({
   const normalizedWords = (Array.isArray(words) ? words : [])
     .map(normalizeWordInput)
     .filter(Boolean)
-    .slice(0, 12);
+    .slice(0, 20);
 
   const topicObj = resolveTopic(topic, customTopic);
   const diffLabel = String(difficulty || 'HSK 3-4').trim();
@@ -1885,6 +2138,7 @@ export async function generateHomeworkPack({
     topicObj,
     difficulty: diffLabel,
     seed,
+    sourceMode,
   });
   if (offlinePack.cultural_reading && !offlinePack.cultural_reading.van_phong_audit) {
     offlinePack.cultural_reading = {
@@ -1908,11 +2162,17 @@ export async function generateHomeworkPack({
     .map((w, i) => `${i + 1}. ${w.hanzi}${w.pinyin ? ` (${w.pinyin})` : ''} = ${w.meaning_vi || '?'}`)
     .join('\n');
 
+  const sourceHeaderLabel = offlinePack.source_mode === 'notebook'
+    ? 'TỪ VỰNG TỪ SỔ TAY CỦA TÔI CẦN LỒNG GHÉP:'
+    : offlinePack.source_mode === 'topic'
+      ? `TỪ VỰNG THEO CHỦ ĐỀ "${topicObj.label}" CẦN LỒNG GHÉP:`
+      : `TỪ VỰNG CHUẨN ${offlinePack.difficulty} CẦN LỒNG GHÉP:`;
+
   const prompt = [
-    'Bạn là Giáo sư Tiếng Trung sáng tạo, đang soạn Bộ Bài Tập Về Nhà trọn gói cho học viên Việt Nam (chị Hướng).',
+    'Bạn là Giáo sư Tiếng Trung sáng tạo, đang soạn Bộ Bài Tập Về Nhà trọn gói cho học viên Việt Nam.',
     `CHỦ ĐỀ VĂN HÓA: "${topicObj.label}" (${topicObj.region}) — ${topicObj.description_vi}`,
-    `TRÌNH ĐỘ: ${diffLabel}`,
-    'TỪ VỰNG SỔ TAY ALIBABA CẦN LỒNG GHÉP:',
+    `TRÌNH ĐỘ: ${offlinePack.difficulty}`,
+    sourceHeaderLabel,
     vocabLines,
     '',
     'YÊU CẦU ĐẦU RA — Trả về DUY NHẤT 1 đối tượng JSON hợp lệ (không giải thích ngoài JSON):',
@@ -1979,7 +2239,7 @@ function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn
   const usedTraditionalInput = rawAnswer.length > 0 && answer !== rawAnswer;
 
   if (!answer) {
-    const feedback = 'Chị chưa nhập câu dịch tiếng Trung. Hãy thử viết hoặc bấm micro để nói nhé!';
+    const feedback = 'Bạn chưa nhập câu dịch tiếng Trung. Hãy thử viết hoặc bấm micro để nói nhé!';
     return {
       source: 'offline_tier1',
       score_10: 0,
@@ -1998,7 +2258,7 @@ function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn
   const missingRequired = reqList.filter((w) => !answer.includes(toSimplified(w)));
 
   if (userChars.length === 0) {
-    const feedback = 'Câu trả lời hiện chưa có chữ Hán. Chị hãy gõ chữ Hán (Giản thể hoặc Phồn thể, hoặc dùng bàn phím Pinyin / Micro nói tiếng Trung).';
+    const feedback = 'Câu trả lời hiện chưa có chữ Hán. Bạn hãy gõ chữ Hán (Giản thể hoặc Phồn thể, hoặc dùng bàn phím Pinyin / Micro nói tiếng Trung).';
     return {
       source: 'offline_tier1',
       score_10: 1,
@@ -2007,7 +2267,7 @@ function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn
       natural_cn: rawRef || rawAnswer,
       natural_pinyin: '',
       grammar_feedback_vi: feedback,
-      encouragement_vi: 'Thử lại bằng chữ Hán nhé chị Hướng, chị làm được mà!',
+      encouragement_vi: 'Thử lại bằng chữ Hán nhé, bạn làm được mà!',
       van_phong_audit: auditVietnameseNaturalness(feedback),
     };
   }
@@ -2035,7 +2295,7 @@ function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn
 
   const feedbackParts = [];
   if (usedTraditionalInput) {
-    feedbackParts.push('Đã tự động nhận diện và chấm chuẩn chữ Phồn thể chị nhập.');
+    feedbackParts.push('Đã tự động nhận diện và chấm chuẩn chữ Phồn thể bạn nhập.');
   }
   if (usedRequired.length > 0) {
     feedbackParts.push(`Đã lồng đúng từ bắt buộc: ${usedRequired.join(', ')}.`);
@@ -2051,10 +2311,10 @@ function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn
 
   const encouragement =
     score10 >= 8
-      ? 'Xuất sắc quá chị Hướng ơi! Câu dịch rõ ý và đúng trọng tâm từ vựng!'
+      ? 'Xuất sắc quá! Câu dịch rõ ý và đúng trọng tâm từ vựng!'
       : score10 >= 6
-        ? 'Rất tốt! Chị đã nắm được khung câu, thử bổ sung thêm từ bắt buộc để đạt 9–10 điểm nhé!'
-        : `Cố lên chị ơi! Câu gốc "${vietnamesePrompt || ''}" hơi dài một chút — chị xem câu mẫu bên trên rồi viết lại 1 lần là thuộc ngay!`;
+        ? 'Rất tốt! Bạn đã nắm được khung câu, thử bổ sung thêm từ bắt buộc để đạt 9–10 điểm nhé!'
+        : `Cố lên nhé! Câu gốc "${vietnamesePrompt || ''}" hơi dài một chút — bạn xem câu mẫu bên trên rồi viết lại 1 lần là thuộc ngay!`;
 
   const grammarFeedback = naturalizeVietnameseText(feedbackParts.join(' '));
 
@@ -2072,7 +2332,7 @@ function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn
 }
 
 /**
- * Grades chị Hướng's Vietnamese->Chinese translation via Gemini with deterministic offline fallback.
+ * Grades user's Vietnamese->Chinese translation via Gemini with deterministic offline fallback.
  * Accepts both Simplified and Traditional Chinese seamlessly via `toSimplified()`.
  */
 export async function gradeTranslationWithGemini({
@@ -2093,11 +2353,11 @@ export async function gradeTranslationWithGemini({
   const normalizedRefCn = toSimplified(String(referenceCn || '').trim());
 
   const prompt = [
-    'Bạn là giáo viên tiếng Trung bản xứ chấm bài dịch Việt -> Trung cho học viên Việt Nam (chị Hướng). Chấp nhận cả chữ Giản thể lẫn chữ Phồn thể tương đương 100%.',
+    'Bạn là giáo viên tiếng Trung bản xứ chấm bài dịch Việt -> Trung cho học viên Việt Nam. Chấp nhận cả chữ Giản thể lẫn chữ Phồn thể tương đương 100%.',
     `Đề tiếng Việt: "${vietnamesePrompt}"`,
     `Từ bắt buộc nên dùng: ${(requiredWords || []).join(', ') || '(không bắt buộc)'}`,
     `Câu tham khảo: "${normalizedRefCn || referenceCn}"`,
-    `Bài dịch của chị Hướng: "${userAnswerCn}"${normalizedUserCn !== String(userAnswerCn || '').trim() ? ` (quy đổi Giản thể: "${normalizedUserCn}")` : ''}`,
+    `Bài dịch của học viên: "${userAnswerCn}"${normalizedUserCn !== String(userAnswerCn || '').trim() ? ` (quy đổi Giản thể: "${normalizedUserCn}")` : ''}`,
     'Hãy chấm điểm công tâm (0-10) và trả về DUY NHẤT 1 JSON:',
     '{',
     '  "score_10": 8,',
@@ -2259,8 +2519,8 @@ export async function askTutorOrTranslate({
 
     const answerVi =
       offlineKeyWords.length > 0
-        ? `Gia sư Offline tìm thấy ${offlineKeyWords.length} từ khóa liên quan trong từ điển/sổ tay alibaba. Hãy bấm vào từng thẻ từ bên dưới để xem chi tiết bộ thủ, lượng từ và ví dụ. Nhập Gemini API Key miễn phí trong ⚙️ Cài đặt để hỏi đáp ngữ pháp & sửa câu tự do!`
-        : 'Để hỏi đáp Gia sư AI (giải thích ngữ pháp, phân biệt từ gần nghĩa, sửa bài viết), chị hãy dán Gemini API Key miễn phí trong mục ⚙️ Cài đặt nhé!';
+        ? `Gia sư Offline tìm thấy ${offlineKeyWords.length} từ khóa liên quan trong từ điển và Sổ tay của tôi. Hãy bấm vào từng thẻ từ bên dưới để xem chi tiết bộ thủ, lượng từ và ví dụ. Nhập Gemini API Key miễn phí trong ⚙️ Cài đặt để hỏi đáp ngữ pháp & sửa câu tự do!`
+        : 'Để hỏi đáp Gia sư AI (giải thích ngữ pháp, phân biệt từ gần nghĩa, sửa bài viết), bạn hãy dán Gemini API Key miễn phí trong mục ⚙️ Cài đặt nhé!';
     return {
       source: 'offline_tier1',
       mode: 'ask',
@@ -2269,7 +2529,7 @@ export async function askTutorOrTranslate({
       summary_pinyin: offlineKeyWords.map((k) => k.py).filter(Boolean).join(', '),
       examples: [],
       key_words: offlineKeyWords,
-      tips_vi: 'Mẹo: Chị có thể bấm trực tiếp vào bất kỳ thẻ từ khóa nào để tra từ điển Hanzii đầy đủ ngay lập tức.',
+      tips_vi: 'Mẹo: Bạn có thể bấm trực tiếp vào bất kỳ thẻ từ khóa nào để tra từ điển HanCidian đầy đủ ngay lập tức.',
       van_phong_audit: auditVietnameseNaturalness(answerVi),
     };
   }
@@ -2349,8 +2609,8 @@ export async function askTutorOrTranslate({
 
   // mode === 'ask'
   const prompt = [
-    'Bạn là Gia sư Tiếng Trung tận tâm, giải thích ngắn gọn, dễ hiểu cho học viên Việt Nam (chị Hướng).',
-    vocabHint ? `Ngữ cảnh sổ tay alibaba: ${vocabHint}` : '',
+    'Bạn là Gia sư Tiếng Trung tận tâm, giải thích ngắn gọn, dễ hiểu cho học viên Việt Nam.',
+    vocabHint ? `Ngữ cảnh Sổ tay của tôi: ${vocabHint}` : '',
     `Câu hỏi / đoạn cần giải thích hoặc sửa lỗi: "${input}"`,
     'Trả về DUY NHẤT 1 JSON:',
     '{',

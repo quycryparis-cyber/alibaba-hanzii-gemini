@@ -1,23 +1,25 @@
 /**
- * Tier 1 (0-Token) — HanCidian v4.0.0 HSK 3.0 600-Exam Reading & Writing Studio UI
- * Pure ES Module · 0 external dependencies · decoupled via hostAdapter (no app bootstrap dependency).
+ * Tier 1 (0-Token) — HanCidian v5.0.0 HSK 3.0 Full 3-Skill Exam Studio UI
+ * (Pure-Chinese Listening + Reading + Writing Exam Room · 600 Exams · /300 Scale)
+ * Pure ES Module · 0 external dependencies · decoupled via hostAdapter (zero import of src/app.js).
  *
  * Exports:
  *  - `renderHskExamStudio(mountEl, hostAdapter = {})` -> `{ setLevel(lv), openExam(lv, no), destroy() }`
  *
- * Features:
- *  - 600-Exam Library (HSK 1..6 × 100 Reading & Writing exams, ZERO Listening sections)
- *    with 20/page pagination, status filters (Tất cả / Chưa làm / Đã làm / Đạt), and history stats.
- *  - Interactive Exam Room (`.hsk-exam-scope`) with countdown timer (pause/resume),
- *    dedicated `👁 Ẩn/Hiện Pinyin đề thi` toggle synced via `toggleHideExercisePinyin()`
- *    + `bindClickToPeek()`, `.question-nav-grid`, full Reading & Writing question types
- *    (MCQ, A-B-C ordering, Cloze, Gap-Sentence A-E, Bingju, Word-Order chips + direct input,
- *    Hanzi write, HSK 4 keyword sentence, HSK 5 80-char essay with live keyword hits,
- *    and HSK 6 2-phase 缩写: 10m Read source -> 35m Hidden-Source Write ~400 chars).
- *  - Graceful offline handling for `OFFLINE_CORPUS_NOT_CACHED` (HSK 4-6).
- *  - Instant offline anti-gaming grading via `gradeHsk3Exam()`, history persistence via
- *    `saveHskExamAttempt()`, 4-criteria writing breakdown, anti-gaming flags & sample essays.
- *  - 100% structured rendering via `appendStructuredText()` (0 raw `{{py:...}}`, 0-XSS).
+ * Key Guarantees:
+ *  - Catalog / Library view outside the exam room displays clean Vietnamese guidance for HSK 1..6,
+ *    3-skill counts (Nghe + Đọc + Viết), official speeds (0.75x / 0.90x / 1.00x), and /300 scores.
+ *  - Inside `.hsk-exam-scope` (Exam Room): 100% Pure Chinese UI & Paper (ZERO Vietnamese text),
+ *    ZERO passage titles, Pinyin strictly ON for HSK 1-2 (`exam.has_pinyin === true`) and strictly
+ *    OFF for HSK 3-6 (`exam.has_pinyin === false`, no Pinyin/Vietnamese toggle buttons).
+ *  - Authentic HSK 3.0 Listening Player (`.hsk-listening-player`) powered by `hsk_audio_engine.js`:
+ *    Prelude Music -> Official Level Intro -> Continuous Dual-Voice Male/Female AI Playback
+ *    (Xiaoxiao + Yunxi) with live clock, progress bar, phase indicator, auto-highlight & scroll.
+ *  - Listening Transcript (`原文`) strictly HIDDEN by default (`hidden`), with toggle button
+ *    `📄 显示原文 (Transcript)` / `📄 隐藏原文` + `🔊 重听本题` (`speakSingleListeningQuestion`).
+ *  - Exact 300-point Scorecard (`100 / section_question_count` per Listening/Reading item,
+ *    4-criteria Writing rubric + anti-gaming warnings, `>= 180/300` pass threshold) persisted via
+ *    `saveHskExamAttempt()`, with full audio & timer teardown on leave / reset / `destroy()`.
  */
 
 import {
@@ -29,12 +31,15 @@ import {
   saveHskExamAttempt,
 } from '../services/hsk3_exam_engine.js';
 import {
+  createHskListeningSession,
+  getHskListeningSpeed,
+  pickChineseNeuralVoices,
+  speakSingleListeningQuestion,
+} from '../services/hsk_audio_engine.js';
+import {
   appendStructuredText,
-  bindClickToPeek,
   formatHanziHtml,
   getDisplayPrefs,
-  subscribeDisplayPrefs,
-  toggleHideExercisePinyin,
 } from '../services/display_prefs.js';
 import {
   formatScriptText,
@@ -46,6 +51,7 @@ const HANZI_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const HANZI_GLOBAL_RE = /[\u4e00-\u9fff]/g;
 const STRUCTURED_PY_SPLIT_RE = /(\{\{py:[^}]+\}\})/g;
 const STRUCTURED_PY_SINGLE_RE = /^\{\{py:[^}]+\}\}$/;
+const VIET_DIACRITICS_RE = /[ăâđêôơưĂÂĐÊÔƠƯáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵÁÀẢÃẠẮẰẲẴẶẤẦẨẪẬÉÈẺẼẸẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌỐỒỔỖỘỚỜỞỠỢÚÙỦŨỤỨỪỬỮỰÝỲỶỸỴ]/g;
 const OPTION_LABELS = Object.freeze(['A', 'B', 'C', 'D']);
 const PAGE_SIZE = 20;
 
@@ -58,18 +64,167 @@ const FILTER_DEFS = Object.freeze([
   { id: 'passed', label: 'Đạt' },
 ]);
 
-const ANTI_GAMING_FLAG_LABELS = Object.freeze({
-  EMPTY: 'Chưa có nội dung bài viết.',
-  REPETITION_PASTE_CAP_25: 'Cảnh báo chống gian lận (Cổng A): Phát hiện dán lặp cụm câu bất thường — điểm viết bị áp trần tối đa 25/100.',
-  VERBATIM_COPY_CAP_40: 'Cảnh báo chống gian lận (Cổng B): Tỷ lệ chép nguyên văn bài gốc vượt 75% — điểm 缩写 bị áp trần tối đa 40/100.',
-  PARTIAL_COPY_PENALTY_20: 'Cảnh báo sao chép một phần (Cổng B): Chép nhiều đoạn dài từ bài gốc (50–75%) — bị trừ 20 điểm.',
+const ANTI_GAMING_FLAG_LABELS_CN = Object.freeze({
+  EMPTY: '未输入有效作答内容。',
+  REPETITION_PASTE_CAP_25: '防作弊检测（A项）：检测到异常重复粘贴片段，书写最高限分 25 / 100。',
+  VERBATIM_COPY_CAP_40: '防作弊检测（B项）：原文照抄率超过 75%，缩写最高限分 40 / 100。',
+  PARTIAL_COPY_PENALTY_20: '防作弊检测（B项）：原文照抄率处于 50%–75%，扣减 20 分。',
 });
+
+const V5_EXAM_STYLE_ID = 'hsk-v5-exam-styles';
+const V5_EXAM_STYLE_CSS = `
+.hsk-listening-player {
+  background: linear-gradient(135deg, rgba(13, 148, 136, 0.14) 0%, var(--hc-surface, #111827) 65%, rgba(245, 158, 11, 0.10) 100%);
+  border: 1.5px solid var(--hc-jade-border, rgba(20, 184, 166, 0.45));
+  border-radius: 16px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.12));
+}
+.hsk-listen-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hsk-listen-voice {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--hc-ink, #f8fafc);
+}
+.hsk-listen-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hsk-listen-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hsk-listen-clock {
+  font-size: 13.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--hc-jade-text, #5eead4);
+}
+.hsk-listen-phase {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--hc-gold-soft, #fbbf24);
+}
+.hsk-listen-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--hc-surface-2, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--hc-border, rgba(255, 255, 255, 0.12));
+  overflow: hidden;
+}
+.hsk-listen-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--hc-jade, #14b8a6), var(--hc-gold, #f59e0b));
+  transition: width 0.25s linear;
+}
+.hsk-q-card.is-playing-q {
+  border-color: var(--hc-gold, #f59e0b);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
+}
+.hsk-py-line {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--hc-ink-soft, #94a3b8);
+  margin-bottom: 2px;
+  font-weight: 500;
+}
+.hsk-opt-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.hsk-transcript-box {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: var(--hc-surface-2, rgba(15, 23, 42, 0.55));
+  border: 1px dashed var(--hc-jade-border, rgba(20, 184, 166, 0.45));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.hsk-transcript-box.hidden,
+.hsk-transcript-box[hidden] {
+  display: none !important;
+}
+.hsk-transcript-turn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.hsk-speaker-tag {
+  font-weight: 700;
+  color: var(--hc-jade-text, #5eead4);
+  white-space: nowrap;
+}
+.hsk-wo-chip-inner {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.25;
+}
+.hsk-result-split.is-four-col {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 720px) {
+  .hsk-result-split.is-four-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+`;
+
+function ensureV5ExamStyles(doc) {
+  if (!doc || !doc.head || typeof doc.createElement !== 'function') return;
+  try {
+    if (typeof doc.getElementById === 'function' && doc.getElementById(V5_EXAM_STYLE_ID)) return;
+    const styleEl = doc.createElement('style');
+    styleEl.id = V5_EXAM_STYLE_ID;
+    styleEl.textContent = V5_EXAM_STYLE_CSS;
+    doc.head.appendChild(styleEl);
+  } catch {
+    // Ignore in minimal mock DOMs without doc.head
+  }
+}
 
 function createEl(doc, tag, className = '', text = '') {
   const el = doc.createElement(tag);
   if (className) el.className = className;
   if (text) el.textContent = text;
   return el;
+}
+
+function setElementHidden(el, shouldHide) {
+  if (!el) return;
+  const hide = Boolean(shouldHide);
+  el.hidden = hide;
+  if (hide) {
+    if (typeof el.setAttribute === 'function') el.setAttribute('hidden', '');
+    el.classList?.add('hidden');
+  } else {
+    if (typeof el.removeAttribute === 'function') el.removeAttribute('hidden');
+    el.classList?.remove('hidden');
+  }
 }
 
 function countHanzi(text) {
@@ -84,12 +239,8 @@ function formatClock(totalSeconds) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function readCurrentPrefs(hostAdapter) {
-  if (typeof hostAdapter?.getDisplayPrefs === 'function') {
-    const p = hostAdapter.getDisplayPrefs();
-    if (p && typeof p === 'object') return p;
-  }
-  return getDisplayPrefs();
+function stripPinyinMarkup(rawText) {
+  return String(rawText ?? '').replace(STRUCTURED_PY_SPLIT_RE, '').replace(/\s+/g, ' ').trim();
 }
 
 function createCnSpan(doc, simpText, tradText = '', className = '') {
@@ -106,19 +257,20 @@ function createCnSpan(doc, simpText, tradText = '', className = '') {
 }
 
 /**
- * Safe structured renderer: parses `{{py:...}}` through `appendStructuredText()` (0-XSS)
- * and optionally marks Hanzi segments with `[data-cn-simp]` for live script switching.
+ * Safe structured text appender for exam content.
+ * - On HSK 3-6 (`allowPinyin === false`), strips any `{{py:...}}` tokens cleanly.
+ * - On HSK 1-2 (`allowPinyin === true`), renders Pinyin safely with `protectPinyin: true` (never blurred).
  */
 function appendExamText(doc, containerEl, rawText, opts = {}) {
-  const text = String(rawText ?? '');
+  const allowPinyin = Boolean(opts.allowPinyin);
+  const text = allowPinyin ? String(rawText ?? '') : stripPinyinMarkup(rawText);
   if (!text || !containerEl) return containerEl;
 
-  const protectPinyin = Boolean(opts.protectPinyin);
   const enableScriptSwitch = Boolean(opts.enableScriptSwitch);
-  const hasToken = text.includes('{{py:');
+  const hasToken = allowPinyin && text.includes('{{py:');
 
   if (!enableScriptSwitch) {
-    appendStructuredText(doc, containerEl, text, { protectPinyin });
+    appendStructuredText(doc, containerEl, text, { protectPinyin: true });
     return containerEl;
   }
 
@@ -126,7 +278,7 @@ function appendExamText(doc, containerEl, rawText, opts = {}) {
     if (HANZI_RE.test(text)) {
       containerEl.appendChild(createCnSpan(doc, text, '', opts.cnClass || ''));
     } else {
-      appendStructuredText(doc, containerEl, text, { protectPinyin });
+      appendStructuredText(doc, containerEl, text, { protectPinyin: true });
     }
     return containerEl;
   }
@@ -136,18 +288,85 @@ function appendExamText(doc, containerEl, rawText, opts = {}) {
     const part = parts[i];
     if (!part) continue;
     if (STRUCTURED_PY_SINGLE_RE.test(part)) {
-      appendStructuredText(doc, containerEl, part, { protectPinyin });
+      appendStructuredText(doc, containerEl, part, { protectPinyin: true });
     } else if (HANZI_RE.test(part)) {
       containerEl.appendChild(createCnSpan(doc, part, '', opts.cnClass || ''));
     } else {
-      appendStructuredText(doc, containerEl, part, { protectPinyin });
+      appendStructuredText(doc, containerEl, part, { protectPinyin: true });
     }
   }
   return containerEl;
 }
 
-function stripPinyinForSpeech(rawText) {
-  return String(rawText || '').replace(STRUCTURED_PY_SPLIT_RE, '').replace(/\s+/g, ' ').trim();
+function appendPinyinLine(doc, containerEl, pyText, allowPinyin) {
+  if (!allowPinyin) return;
+  const clean = String(pyText || '').trim();
+  if (!clean) return;
+  containerEl.appendChild(createEl(doc, 'span', 'hsk-py-line', clean));
+}
+
+function sanitizeVoiceShortName(rawName, fallback) {
+  const s = String(rawName || '').trim();
+  if (!s || VIET_DIACRITICS_RE.test(s)) return fallback;
+  if (/xiaoxiao/i.test(s)) return 'Xiaoxiao';
+  if (/yunxi/i.test(s)) return 'Yunxi';
+  if (/xiaoyi/i.test(s)) return 'Xiaoyi';
+  if (/yunjian/i.test(s)) return 'Yunjian';
+  if (/yunyang/i.test(s)) return 'Yunyang';
+  if (/kangkang/i.test(s)) return 'Kangkang';
+  if (/ting[-\s]?ting/i.test(s)) return 'Tingting';
+  if (/meijia/i.test(s)) return 'Meijia';
+  if (/普通话|mandarin/i.test(s)) return '普通话';
+  return fallback;
+}
+
+function formatPureChineseVoiceLabel(voices) {
+  if (voices && voices.hasDistinctPair && voices.female && voices.male) {
+    const fName = sanitizeVoiceShortName(voices.female.name, 'Xiaoxiao');
+    const mName = sanitizeVoiceShortName(voices.male.name, 'Yunxi');
+    return `🎙️ AI双人声（女声 ${fName} · 男声 ${mName}）`;
+  }
+  return '🎙️ AI双人声（女声 Xiaoxiao · 男声 Yunxi）';
+}
+
+function speakerLabelCn(speaker) {
+  if (speaker === 'F') return '女声';
+  if (speaker === 'M') return '男声';
+  if (speaker === 'N') return '播音员';
+  return '播放中';
+}
+
+function speakerTurnPrefixCn(speaker, isQuestionTurn) {
+  if (speaker === 'F') return '女：';
+  if (speaker === 'M') return '男：';
+  return isQuestionTurn ? '问：' : '播音：';
+}
+
+function sectionTitleShortCn(sectionKey) {
+  if (sectionKey === 'listening') return '听力';
+  if (sectionKey === 'reading') return '阅读';
+  if (sectionKey === 'writing') return '书写';
+  return '';
+}
+
+function phaseStatusCn(lState, readTimes) {
+  const phase = lState?.phase || 'idle';
+  if (phase === 'prelude') return '开场音乐';
+  if (phase === 'intro') return '考试说明';
+  if (phase === 'question') {
+    const qNo = lState.currentQuestionNum || 1;
+    const sp = speakerLabelCn(lState.currentSpeaker);
+    const passTag = readTimes > 1 ? ` · 第${lState.currentReadPass || 1}遍` : '';
+    return `第 ${qNo} 题 · ${sp}${passTag}`;
+  }
+  if (phase === 'pause') {
+    const qNo = lState.currentQuestionNum || 1;
+    const rem = Math.max(0, Math.ceil(Number(lState.pauseRemainingSec) || 0));
+    return `第 ${qNo} 题 · 答题停顿（${rem}秒）`;
+  }
+  if (phase === 'ending') return '听力结束提示';
+  if (phase === 'done') return '听力结束';
+  return '准备就绪 · 点击“开始听力考试”';
 }
 
 function computeGlobalHistoryStats() {
@@ -179,16 +398,35 @@ function computeGlobalHistoryStats() {
   };
 }
 
+function buildWritingFeedbackCn(fb) {
+  if (!fb || typeof fb !== 'object') return '';
+  if (Array.isArray(fb.flags) && fb.flags.includes('EMPTY')) {
+    return '未作答。';
+  }
+  const parts = [];
+  const hz = Number(fb.hanzi_count) || 0;
+  parts.push(`汉字数：${hz} 字`);
+  if (typeof fb.covered_points === 'number' && typeof fb.total_points === 'number' && fb.total_points > 0) {
+    parts.push(`要点/关键词覆盖：${fb.covered_points}/${fb.total_points}`);
+  }
+  if (typeof fb.copy_8gram_ratio === 'number') {
+    parts.push(`原文重合率：${(fb.copy_8gram_ratio * 100).toFixed(1)}%`);
+  }
+  parts.push(fb.passed ? '评价：达标 ✓' : '评价：建议继续完善结构与关键词覆盖。');
+  return parts.join(' · ');
+}
+
 /**
- * Mounts the 600-Exam HSK 3.0 Reading & Writing Studio inside `mountEl`.
+ * Mounts the 600-Exam HSK 3.0 3-Skill Studio (Listening + Reading + Writing) inside `mountEl`.
  *
  * @param {HTMLElement} mountEl
- * @param {object} [hostAdapter] - `{ speakChinese, openWordDetail, recordActivity, showToast, getDisplayPrefs }`
+ * @param {object} [hostAdapter] - `{ speakChinese, openWordDetail, recordActivity, showToast, getDisplayPrefs, getTtsProxyUrl }`
  * @returns {{ setLevel: (lv: number) => void, openExam: (lv: number, no: number) => Promise<void>, destroy: () => void } | null}
  */
 export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   if (!mountEl || typeof mountEl.ownerDocument === 'undefined') return null;
   const doc = mountEl.ownerDocument;
+  ensureV5ExamStyles(doc);
 
   // Clean up any previous instance on this mountEl
   const prevCtrl = mountedStudioMap.get(mountEl);
@@ -205,8 +443,9 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     filter: 'all', // 'all' | 'unattempted' | 'attempted' | 'passed'
     page: 1,
     exam: null,
-    activeSection: 'reading', // 'reading' | 'writing'
+    activeSection: 'listening', // 'listening' | 'reading' | 'writing'
     currentQuestionId: null,
+    playingQuestionId: null,
     answers: {}, // { [q.id]: string }
     graded: null,
     reviewFilter: 'all', // 'all' | 'wrong'
@@ -217,23 +456,45 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     suoxiePhase: 'read', // 'read' | 'write'
     suoxieReadRemainingSec: 600,
     suoxieSourcePeekOpen: false,
+    // Listening player state mirror
+    voiceLabelCn: '🎙️ AI双人声（女声 Xiaoxiao · 男声 Yunxi）',
+    listeningState: {
+      status: 'idle',
+      phase: 'idle',
+      elapsedSec: 0,
+      estimatedTotalSec: 1,
+      progressPct: 0,
+      currentQuestionIdx: -1,
+      currentQuestionNum: null,
+      currentReadPass: 0,
+      currentSpeaker: null,
+      pauseRemainingSec: 0,
+    },
     // Offline fallback payload
     offlineError: null,
     pendingOpen: null,
   };
 
   let timerIntervalId = null;
-  let unsubPrefs = null;
-  let unbindPeek = null;
-  let activeExamScopeEl = null;
-  let activePinyinBtn = null;
+  let listeningSession = null;
+  let singleReplayCtrl = null;
+
+  // Live DOM refs (cleared on each re-render)
   let clockEl = null;
   let pauseBtnEl = null;
   let suoxiePhaseTimerEl = null;
   let navButtonsById = new Map();
+  let listeningCardsById = new Map();
   let progressLabelEl = null;
+  let listeningTabBtnEl = null;
   let readingTabBtnEl = null;
   let writingTabBtnEl = null;
+  let playerVoiceEl = null;
+  let playerPlayBtnEl = null;
+  let playerStopBtnEl = null;
+  let playerClockEl = null;
+  let playerPhaseEl = null;
+  let playerProgressFillEl = null;
 
   function stopTimer() {
     if (timerIntervalId !== null) {
@@ -242,42 +503,51 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     }
   }
 
-  function clearExamScopeBindings() {
-    if (typeof unbindPeek === 'function') {
+  function stopSingleReplay() {
+    if (singleReplayCtrl) {
       try {
-        unbindPeek();
+        singleReplayCtrl.stop();
       } catch {
         // ignore
       }
-      unbindPeek = null;
+      singleReplayCtrl = null;
     }
-    activeExamScopeEl = null;
-    activePinyinBtn = null;
+  }
+
+  function stopListeningSession() {
+    if (listeningSession) {
+      try {
+        listeningSession.stop();
+      } catch {
+        // ignore
+      }
+      listeningSession = null;
+    }
+    state.playingQuestionId = null;
+  }
+
+  function stopAllAudio() {
+    stopSingleReplay();
+    stopListeningSession();
+  }
+
+  function clearExamDomRefs() {
     clockEl = null;
     pauseBtnEl = null;
     suoxiePhaseTimerEl = null;
     navButtonsById = new Map();
+    listeningCardsById = new Map();
     progressLabelEl = null;
+    listeningTabBtnEl = null;
     readingTabBtnEl = null;
     writingTabBtnEl = null;
+    playerVoiceEl = null;
+    playerPlayBtnEl = null;
+    playerStopBtnEl = null;
+    playerClockEl = null;
+    playerPhaseEl = null;
+    playerProgressFillEl = null;
   }
-
-  function syncExercisePinyinUi(prefs) {
-    const activePrefs = prefs || readCurrentPrefs(hostAdapter);
-    const hideEx = Boolean(activePrefs.hideExercisePinyin);
-    if (activeExamScopeEl) {
-      activeExamScopeEl.classList.toggle('exercise-hide-pinyin', hideEx);
-    }
-    if (activePinyinBtn) {
-      activePinyinBtn.classList.toggle('active', hideEx);
-      activePinyinBtn.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
-      activePinyinBtn.textContent = hideEx ? '👁 Hiện Pinyin đề thi' : '👁 Ẩn Pinyin đề thi';
-    }
-  }
-
-  unsubPrefs = subscribeDisplayPrefs((prefs) => {
-    syncExercisePinyinUi(prefs);
-  });
 
   function isQuestionAnswered(q) {
     const val = state.answers[q.id];
@@ -286,7 +556,12 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
   function countAnsweredBySection(sectionKey) {
     if (!state.exam) return 0;
-    const list = sectionKey === 'reading' ? state.exam.reading_questions : state.exam.writing_questions;
+    const list =
+      sectionKey === 'listening'
+        ? state.exam.listening_questions || []
+        : sectionKey === 'reading'
+          ? state.exam.reading_questions || []
+          : state.exam.writing_questions || [];
     let cnt = 0;
     for (let i = 0; i < list.length; i += 1) {
       if (isQuestionAnswered(list[i])) cnt += 1;
@@ -296,18 +571,22 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
   function updateNavAndProgress() {
     if (!state.exam) return;
+    const lAns = countAnsweredBySection('listening');
     const rAns = countAnsweredBySection('reading');
     const wAns = countAnsweredBySection('writing');
-    const totalAns = rAns + wAns;
+    const totalAns = lAns + rAns + wAns;
 
     if (progressLabelEl) {
-      progressLabelEl.textContent = `Đã làm: ${totalAns}/${state.exam.total_questions} câu`;
+      progressLabelEl.textContent = `已答：${totalAns}/${state.exam.total_questions}`;
+    }
+    if (listeningTabBtnEl) {
+      listeningTabBtnEl.textContent = `一、听力 (${lAns}/${state.exam.listening_count})`;
     }
     if (readingTabBtnEl) {
-      readingTabBtnEl.textContent = `📖 Phần 1: Đọc hiểu (${rAns}/${state.exam.reading_count})`;
+      readingTabBtnEl.textContent = `二、阅读 (${rAns}/${state.exam.reading_count})`;
     }
     if (writingTabBtnEl) {
-      writingTabBtnEl.textContent = `✍️ Phần 2: Viết (${wAns}/${state.exam.writing_count})`;
+      writingTabBtnEl.textContent = `三、书写 (${wAns}/${state.exam.writing_count})`;
     }
 
     const resultById = new Map();
@@ -335,16 +614,180 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
   function updateClockDom() {
     if (clockEl) {
-      clockEl.textContent = `⏱ ${formatClock(state.remainingSeconds)}${state.timerPaused ? ' (Tạm dừng)' : ''}`;
+      clockEl.textContent = `⏱ ${formatClock(state.remainingSeconds)}${state.timerPaused ? '（已暂停）' : ''}`;
       clockEl.classList.toggle('is-warn', state.remainingSeconds <= 600 && state.remainingSeconds > 180);
       clockEl.classList.toggle('is-danger', state.remainingSeconds <= 180);
     }
     if (pauseBtnEl) {
-      pauseBtnEl.textContent = state.timerPaused ? '▶ Tiếp tục' : '⏸ Tạm dừng';
+      pauseBtnEl.textContent = state.timerPaused ? '▶ 继续' : '⏸ 暂停';
     }
     if (suoxiePhaseTimerEl && state.suoxiePhase === 'read') {
-      suoxiePhaseTimerEl.textContent = `⏱ Thời gian đọc bài gốc còn lại: ${formatClock(state.suoxieReadRemainingSec)}`;
+      suoxiePhaseTimerEl.textContent = `⏱ 剩余阅读时间：${formatClock(state.suoxieReadRemainingSec)}`;
     }
+  }
+
+  function syncListeningPlayerDom() {
+    const lState = state.listeningState;
+    const readTimes = state.exam?.listening_read_times || 1;
+    if (playerVoiceEl) {
+      playerVoiceEl.textContent = state.voiceLabelCn;
+    }
+    if (playerPlayBtnEl) {
+      if (lState.status === 'playing') {
+        playerPlayBtnEl.textContent = '⏸ 暂停听力';
+      } else if (lState.status === 'paused') {
+        playerPlayBtnEl.textContent = '▶ 继续听力';
+      } else {
+        playerPlayBtnEl.textContent = '▶ 开始听力考试';
+      }
+    }
+    if (playerStopBtnEl) {
+      playerStopBtnEl.disabled = lState.status !== 'playing' && lState.status !== 'paused';
+    }
+    if (playerClockEl) {
+      playerClockEl.textContent = `⏱ ${formatClock(lState.elapsedSec)} / ${formatClock(lState.estimatedTotalSec)}`;
+    }
+    if (playerPhaseEl) {
+      playerPhaseEl.textContent = phaseStatusCn(lState, readTimes);
+    }
+    if (playerProgressFillEl && playerProgressFillEl.style) {
+      const pct = Math.max(0, Math.min(100, Number(lState.progressPct) || 0));
+      playerProgressFillEl.style.width = `${pct}%`;
+    }
+  }
+
+  function syncPlayingQuestionHighlight(shouldScroll = false) {
+    for (const [qid, cardEl] of listeningCardsById.entries()) {
+      const isPlaying = Boolean(state.playingQuestionId && qid === state.playingQuestionId);
+      cardEl.classList.toggle('is-playing-q', isPlaying);
+      if (isPlaying && shouldScroll && state.activeSection === 'listening') {
+        if (typeof cardEl.scrollIntoView === 'function') {
+          try {
+            cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } catch {
+            // ignore in mock DOM
+          }
+        }
+      }
+    }
+  }
+
+  function ensureListeningSession() {
+    if (!state.exam) return null;
+    if (listeningSession) return listeningSession;
+    const ttsProxyUrl =
+      typeof hostAdapter?.getTtsProxyUrl === 'function' ? hostAdapter.getTtsProxyUrl() : null;
+
+    listeningSession = createHskListeningSession(
+      state.exam,
+      {
+        onTick(lState) {
+          if (destroyed) return;
+          state.listeningState = { ...lState };
+          syncListeningPlayerDom();
+        },
+        onPhaseChange(_phase, lState) {
+          if (destroyed) return;
+          state.listeningState = { ...lState };
+          if (lState.phase === 'done' || lState.phase === 'idle') {
+            state.playingQuestionId = null;
+            syncPlayingQuestionHighlight(false);
+          }
+          syncListeningPlayerDom();
+        },
+        onQuestionChange(_qIdx, qObj) {
+          if (destroyed || !qObj) return;
+          state.playingQuestionId = qObj.id;
+          state.currentQuestionId = qObj.id;
+          syncPlayingQuestionHighlight(true);
+          updateNavAndProgress();
+        },
+        onComplete(lState) {
+          if (destroyed) return;
+          state.listeningState = { ...lState };
+          state.playingQuestionId = null;
+          syncPlayingQuestionHighlight(false);
+          syncListeningPlayerDom();
+        },
+        onError() {
+          // Audio playback errors are handled gracefully without injecting non-Chinese text into exam room
+        },
+      },
+      { ttsProxyUrl },
+    );
+
+    state.listeningState = listeningSession.getState();
+    return listeningSession;
+  }
+
+  function handlePlayPauseListening() {
+    if (!state.exam) return;
+    stopSingleReplay();
+    const session = ensureListeningSession();
+    if (!session) return;
+    const cur = session.getState();
+    if (cur.status === 'playing') {
+      state.listeningState = session.pause();
+    } else if (cur.status === 'paused') {
+      state.listeningState = session.resume();
+    } else {
+      state.listeningState = session.start();
+    }
+    syncListeningPlayerDom();
+  }
+
+  function handleStopListening() {
+    stopSingleReplay();
+    if (listeningSession) {
+      state.listeningState = listeningSession.stop();
+      listeningSession = null;
+    } else {
+      state.listeningState = {
+        ...state.listeningState,
+        status: 'stopped',
+        phase: 'idle',
+        elapsedSec: 0,
+        progressPct: 0,
+        currentQuestionIdx: -1,
+        currentQuestionNum: null,
+        currentSpeaker: null,
+        pauseRemainingSec: 0,
+      };
+    }
+    state.playingQuestionId = null;
+    syncPlayingQuestionHighlight(false);
+    syncListeningPlayerDom();
+  }
+
+  function replaySingleListeningItem(q, btnEl) {
+    if (!state.exam || !q) return;
+    if (listeningSession && listeningSession.getState().status === 'playing') {
+      state.listeningState = listeningSession.pause();
+      syncListeningPlayerDom();
+    }
+    stopSingleReplay();
+
+    const ttsProxyUrl =
+      typeof hostAdapter?.getTtsProxyUrl === 'function' ? hostAdapter.getTtsProxyUrl() : null;
+    state.playingQuestionId = q.id;
+    syncPlayingQuestionHighlight(false);
+    if (btnEl) btnEl.textContent = '🔊 播放中…';
+
+    singleReplayCtrl = speakSingleListeningQuestion(q, state.exam.level, {
+      ttsProxyUrl,
+      onEnd() {
+        if (destroyed) return;
+        if (btnEl) btnEl.textContent = '🔊 重听本题';
+        if (state.playingQuestionId === q.id) {
+          state.playingQuestionId = null;
+          syncPlayingQuestionHighlight(false);
+        }
+      },
+      onError() {
+        if (destroyed) return;
+        if (btnEl) btnEl.textContent = '🔊 重听本题';
+      },
+    });
   }
 
   function startExamTimer() {
@@ -368,7 +811,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         if (state.suoxieReadRemainingSec === 0) {
           state.suoxiePhase = 'write';
           state.suoxieSourcePeekOpen = false;
-          hostAdapter?.showToast?.('Hết 10 phút đọc bài gốc — chuyển sang Pha 2: Viết tóm tắt 缩写 (ẩn bài gốc)!');
           renderCurrentView();
           return;
         }
@@ -378,7 +820,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
       if (state.remainingSeconds === 0) {
         stopTimer();
-        hostAdapter?.showToast?.('Đã hết giờ làm bài — hệ thống tự động nộp và chấm điểm ngay!');
         submitCurrentExam();
       }
     }, 1000);
@@ -387,6 +828,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   function submitCurrentExam() {
     if (!state.exam || state.graded) return;
     stopTimer();
+    stopAllAudio();
+
     const exam = state.exam;
     const grade = gradeHsk3Exam(exam, state.answers);
     state.graded = grade;
@@ -400,6 +843,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         examNo: exam.examNo,
         total_score_100: grade.total_score_100,
         total_score_200: grade.total_score_200,
+        total_score_300: grade.total_score_300,
+        listening_score_100: grade.listening_score_100,
         reading_score_100: grade.reading_score_100,
         writing_score_100: grade.writing_score_100,
         passed: grade.passed,
@@ -413,9 +858,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     hostAdapter?.recordActivity?.(`hsk${exam.level}_exam_submit`);
     hostAdapter?.showToast?.(
-      grade.passed
-        ? `🎉 Chúc mừng! Bạn đạt ${grade.total_score_200}/200 (Đọc ${grade.reading_score_100} + Viết ${grade.writing_score_100}) — ĐẠT chuẩn ${exam.code}!`
-        : `Đã chấm xong: ${grade.total_score_200}/200 (Đọc ${grade.reading_score_100} + Viết ${grade.writing_score_100}) — xem giải thích chi tiết bên dưới.`,
+      `${exam.title_cn} · ${grade.total_score_300.toFixed(1)}/300 (${grade.passed ? '合格' : '未达标'})`,
     );
 
     renderCurrentView();
@@ -430,24 +873,39 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
   function resetCurrentExam() {
     if (!state.exam) return;
+    stopAllAudio();
     const spec = HSK3_EXAM_SPECS[state.exam.level];
     state.answers = {};
     state.graded = null;
     state.reviewFilter = 'all';
-    state.activeSection = 'reading';
+    state.activeSection = 'listening';
     state.currentQuestionId = state.exam.questions[0]?.id || null;
-    state.remainingSeconds = (spec?.duration_minutes || state.exam.duration_minutes || 40) * 60;
+    state.playingQuestionId = null;
+    state.remainingSeconds = (spec?.duration_minutes || state.exam.duration_minutes || 50) * 60;
     state.timerPaused = false;
     state.startedAt = Date.now();
     state.suoxiePhase = 'read';
     state.suoxieReadRemainingSec = (state.exam.read_phase_minutes || 10) * 60;
     state.suoxieSourcePeekOpen = false;
+    state.listeningState = {
+      status: 'idle',
+      phase: 'idle',
+      elapsedSec: 0,
+      estimatedTotalSec: 1,
+      progressPct: 0,
+      currentQuestionIdx: -1,
+      currentQuestionNum: null,
+      currentReadPass: 0,
+      currentSpeaker: null,
+      pauseRemainingSec: 0,
+    };
+    ensureListeningSession();
     renderCurrentView();
     startExamTimer();
   }
 
   // ===========================================================================
-  // VIEW 1: 600-EXAM LIBRARY CATALOG
+  // VIEW 1: 600-EXAM LIBRARY CATALOG (Vietnamese UI outside the exam room)
   // ===========================================================================
   function renderCatalogView(root) {
     const spec = HSK3_EXAM_SPECS[state.level] || HSK3_EXAM_SPECS[1];
@@ -458,14 +916,16 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     // Hero
     const hero = createEl(doc, 'div', 'hsk-studio-hero');
     const heroLeft = createEl(doc, 'div', '');
-    heroLeft.appendChild(createEl(doc, 'span', 'kicker', 'HSK 3.0 · 600 ĐỀ ĐỌC & VIẾT · KHÔNG NGHE'));
-    heroLeft.appendChild(createEl(doc, 'h2', '', 'Phòng Thi Thử 600 Đề HSK 3.0 (Đọc & Viết)'));
+    heroLeft.appendChild(
+      createEl(doc, 'span', 'kicker', 'HSK 3.0 · 600 ĐỀ FULL 3 KỸ NĂNG · NGHE + ĐỌC + VIẾT'),
+    );
+    heroLeft.appendChild(createEl(doc, 'h2', '', 'Phòng Thi Thử 600 Đề HSK 3.0 (Nghe · Đọc · Viết)'));
     heroLeft.appendChild(
       createEl(
         doc,
         'p',
         'muted-sm',
-        '6 cấp độ × 100 đề mô phỏng chuẩn HSK 3.0 mới nhất (chỉ Đọc & Viết, 0 phần Nghe), chấm điểm tự động ngay trên máy.',
+        '6 cấp độ × 100 đề chuẩn kỳ thi HSK 3.0 thật: bên trong phòng thi 100% tiếng Trung, phần Nghe phát nhạc dạo + giọng đọc AI Nam–Nữ đúng tốc độ (0.75x / 0.90x / 1.00x), chấm điểm tự động thang /300.',
       ),
     );
     hero.appendChild(heroLeft);
@@ -473,7 +933,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const heroStats = createEl(doc, 'div', 'hsk-studio-stats');
     const chipTotal = createEl(doc, 'span', 'hsk-stat-chip');
     chipTotal.appendChild(createEl(doc, 'strong', '', '600'));
-    chipTotal.appendChild(doc.createTextNode('Đề Đọc & Viết'));
+    chipTotal.appendChild(doc.createTextNode('Đề 3 Kỹ Năng'));
 
     const chipDone = createEl(doc, 'span', 'hsk-stat-chip');
     chipDone.appendChild(createEl(doc, 'strong', '', `${stats.uniqueAttempted}/600`));
@@ -481,7 +941,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     const chipPass = createEl(doc, 'span', 'hsk-stat-chip');
     chipPass.appendChild(createEl(doc, 'strong', '', `${stats.uniquePassed}`));
-    chipPass.appendChild(doc.createTextNode('Đạt >= 120/200'));
+    chipPass.appendChild(doc.createTextNode('Đạt >= 180/300'));
 
     heroStats.appendChild(chipTotal);
     heroStats.appendChild(chipDone);
@@ -497,6 +957,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     for (let lv = 1; lv <= 6; lv += 1) {
       const lvSpec = HSK3_EXAM_SPECS[lv];
       const lvSt = stats.perLevel[lv];
+      const lvSpeed = getHskListeningSpeed(lv).toFixed(2);
       const tab = createEl(doc, 'button', `hsk-level-tab${lv === state.level ? ' active' : ''}`);
       tab.type = 'button';
       tab.setAttribute('role', 'tab');
@@ -505,7 +966,12 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
       tab.appendChild(createEl(doc, 'span', 'hsk-level-tab-title', lvSpec.code));
       tab.appendChild(
-        createEl(doc, 'span', 'hsk-level-tab-sub', `${lvSpec.total_questions} câu · ${lvSpec.duration_minutes}p`),
+        createEl(
+          doc,
+          'span',
+          'hsk-level-tab-sub',
+          `${lvSpec.total_questions} câu · ${lvSpec.duration_minutes}p · ${lvSpeed}x`,
+        ),
       );
       tab.appendChild(
         createEl(
@@ -530,14 +996,13 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     // Active Level Spec Card
     const specBar = createEl(doc, 'div', 'hsk-section-header');
     const specLeft = createEl(doc, 'div', '');
-    const specTitle = createEl(doc, 'h3', '', `${spec.label_vi} — ${spec.title_cn}`);
-    specLeft.appendChild(specTitle);
+    specLeft.appendChild(createEl(doc, 'h3', '', `${spec.label_vi} — ${spec.title_cn}`));
     specLeft.appendChild(
       createEl(
         doc,
         'div',
         'muted-sm',
-        `Đọc ${spec.reading_count} câu + Viết ${spec.writing_count} câu = ${spec.total_questions} câu · Thời gian ${spec.duration_minutes} phút · Đọc & Viết — Không Nghe · ${spec.requires_corpus ? 'Nạp kho ngữ liệu chuyên sâu' : 'Chạy 100% Offline'}`,
+        `Nghe ${spec.listening_count} câu (${spec.listening_speed.toFixed(2)}x · ${spec.listening_read_times} lượt) + Đọc ${spec.reading_count} câu + Viết ${spec.writing_count} câu = ${spec.total_questions} câu · ${spec.duration_minutes} phút · Đạt >= 180/300 · ${spec.has_pinyin ? 'Có Pinyin (chuẩn HSK 1–2)' : '0 Pinyin (chuẩn HSK 3–6)'}`,
       ),
     );
     specLeft.appendChild(createEl(doc, 'div', 'muted-sm', spec.sections_summary_vi));
@@ -557,7 +1022,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       doc,
       'button',
       'btn btn-coral-sm',
-      `▶ Làm ngay Đề ${String(nextUnattempted.examNo).padStart(2, '0')}`,
+      `▶ Vào thi Đề ${String(nextUnattempted.examNo).padStart(2, '0')}`,
     );
     quickStartBtn.type = 'button';
     quickStartBtn.addEventListener('click', () => {
@@ -608,15 +1073,16 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     const startIdx = (state.page - 1) * PAGE_SIZE;
     const endIdx = Math.min(filteredList.length, startIdx + PAGE_SIZE);
-    const rangeLabel = createEl(
-      doc,
-      'span',
-      'muted-sm',
-      filteredList.length > 0
-        ? `Hiển thị ${startIdx + 1}–${endIdx} / ${filteredList.length} đề`
-        : 'Không có đề nào khớp bộ lọc hiện tại',
+    toolbar.appendChild(
+      createEl(
+        doc,
+        'span',
+        'muted-sm',
+        filteredList.length > 0
+          ? `Hiển thị ${startIdx + 1}–${endIdx} / ${filteredList.length} đề`
+          : 'Không có đề nào khớp bộ lọc hiện tại',
+      ),
     );
-    toolbar.appendChild(rangeLabel);
     root.appendChild(toolbar);
 
     // 20-Card Grid
@@ -652,13 +1118,18 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         card.type = 'button';
         card.dataset.examId = item.id;
 
+        const bestScore300 =
+          item.best_score_300 !== null && item.best_score_300 !== undefined
+            ? item.best_score_300
+            : item.best_score_200;
+
         const top = createEl(doc, 'div', 'hsk-exam-card-top');
         top.appendChild(createEl(doc, 'span', 'hsk-exam-no', `Đề ${String(item.examNo).padStart(2, '0')}`));
 
         const badgeText = item.passed
-          ? `✓ Đạt · ${item.best_score_200}/200`
+          ? `✓ Đạt · ${bestScore300}/300`
           : item.attempts > 0
-            ? `${item.best_score_200}/200`
+            ? `${bestScore300}/300`
             : 'Chưa làm';
         top.appendChild(createEl(doc, 'span', 'hsk-exam-badge', badgeText));
         card.appendChild(top);
@@ -668,7 +1139,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
             doc,
             'div',
             'hsk-exam-meta',
-            `Đọc ${item.reading_count} + Viết ${item.writing_count} · ${item.duration_minutes}p`,
+            `Nghe ${item.listening_count} · Đọc ${item.reading_count} · Viết ${item.writing_count} · ${item.duration_minutes}p`,
           ),
         );
         card.appendChild(
@@ -677,8 +1148,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
             'div',
             'hsk-exam-meta',
             item.attempts > 0
-              ? `Đã làm ${item.attempts} lần · Cao nhất ${item.best_score_200}/200`
-              : `${spec.code} Đọc & Viết · Không Nghe`,
+              ? `Đã làm ${item.attempts} lần · Cao nhất ${bestScore300}/300`
+              : `${spec.code} · Nghe ${spec.listening_speed.toFixed(2)}x · Thang /300`,
           ),
         );
 
@@ -748,7 +1219,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         doc,
         'h3',
         '',
-        `⏳ Đang dựng Đề số ${String(no).padStart(2, '0')} · HSK ${lv} Đọc & Viết...`,
+        `⏳ Đang dựng Đề số ${String(no).padStart(2, '0')} · HSK ${lv} (Nghe · Đọc · Viết)...`,
       ),
     );
     box.appendChild(
@@ -756,7 +1227,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         doc,
         'p',
         'muted-sm',
-        'Đang nạp dữ liệu đề thi chuẩn HSK 3.0 (chỉ Đọc & Viết, không Nghe). Vui lòng đợi trong giây lát.',
+        'Đang nạp kho đề thi chuẩn HSK 3.0 3 kỹ năng (100% tiếng Trung trong phòng thi). Vui lòng đợi trong giây lát.',
       ),
     );
     root.appendChild(box);
@@ -766,7 +1237,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const err = state.offlineError || {};
     const lv = err.level || state.pendingOpen?.level || state.level;
     const no = state.pendingOpen?.examNo || 1;
-    const approxKb = Math.max(50, Math.round((Number(err.requiredBytesApprox) || 200000) / 1024));
+    const approxKb = Math.max(50, Math.round((Number(err.requiredBytesApprox) || 400000) / 1024));
 
     const box = createEl(doc, 'div', 'hsk-offline-notice');
     box.appendChild(
@@ -782,30 +1253,16 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         doc,
         'p',
         '',
-        `Để làm Đề số ${String(no).padStart(2, '0')} · HSK ${lv}, bạn cần kết nối mạng 1 lần để trình duyệt tải và lưu kho bài đọc / viết HSK ${lv} về máy. Trong lúc ngoại tuyến, toàn bộ 300 đề HSK 1–3 luôn chạy mượt 100% không cần mạng!`,
+        `Để mở Đề số ${String(no).padStart(2, '0')} · HSK ${lv}, vui lòng kết nối mạng 1 lần để trình duyệt tải và lưu đệm kho Nghe–Đọc–Viết HSK ${lv} về máy.`,
       ),
     );
 
     const actions = createEl(doc, 'div', 'hsk-timer-actions');
-    actions.style.marginTop = '12px';
+    if (actions.style) actions.style.marginTop = '12px';
 
-    const retryBtn = createEl(doc, 'button', 'btn btn-indigo-sm', '🔄 Thử tải lại khi có mạng');
+    const retryBtn = createEl(doc, 'button', 'btn btn-indigo-sm', '🔄 Thử tải lại');
     retryBtn.type = 'button';
     retryBtn.addEventListener('click', () => openExam(lv, no));
-
-    const offlineHsk3Btn = createEl(
-      doc,
-      'button',
-      'btn btn-coral-sm',
-      '📚 Làm ngay HSK 1–3 (100% Offline)',
-    );
-    offlineHsk3Btn.type = 'button';
-    offlineHsk3Btn.addEventListener('click', () => {
-      state.level = 3;
-      state.page = 1;
-      state.view = 'catalog';
-      renderCurrentView();
-    });
 
     const backBtn = createEl(doc, 'button', 'btn btn-surface-sm', '← Quay lại danh sách');
     backBtn.type = 'button';
@@ -815,17 +1272,50 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     });
 
     actions.appendChild(retryBtn);
-    actions.appendChild(offlineHsk3Btn);
     actions.appendChild(backBtn);
     box.appendChild(actions);
     root.appendChild(box);
   }
 
   // ===========================================================================
-  // VIEW 3: INTERACTIVE EXAM ROOM (.hsk-exam-room.hsk-exam-scope)
+  // VIEW 3: 100% PURE-CHINESE INTERACTIVE EXAM ROOM (.hsk-exam-room.hsk-exam-scope)
   // ===========================================================================
+  function buildTranscriptElement(q, allowPinyin) {
+    const box = createEl(doc, 'div', 'hsk-transcript-box hidden');
+    box.setAttribute('data-transcript-box', '1');
+    setElementHidden(box, true);
+
+    const turns = Array.isArray(q.transcript_turns) ? q.transcript_turns : [];
+    for (let i = 0; i < turns.length; i += 1) {
+      const turn = turns[i];
+      if (!turn || !turn.text) continue;
+      const isLastQuestionTurn =
+        q.type === 'listening_mc' && i === turns.length - 1 && turn.speaker === 'N';
+      const row = createEl(doc, 'div', 'hsk-transcript-turn');
+      row.appendChild(
+        createEl(doc, 'span', 'hsk-speaker-tag', speakerTurnPrefixCn(turn.speaker, isLastQuestionTurn)),
+      );
+      const body = createEl(doc, 'div', 'hsk-opt-content');
+      appendPinyinLine(doc, body, turn.py, allowPinyin);
+      const txt = createEl(doc, 'span', '');
+      appendExamText(doc, txt, turn.text, { allowPinyin, enableScriptSwitch: true });
+      body.appendChild(txt);
+      row.appendChild(body);
+      box.appendChild(row);
+    }
+
+    return box;
+  }
+
   function renderResultCard(parentEl, exam, grade) {
+    const allowPinyin = Boolean(exam.has_pinyin);
     const card = createEl(doc, 'section', 'hsk-result-card');
+    const lScore = Number(grade.listening_score_100 || 0);
+    const rScore = Number(grade.reading_score_100 || 0);
+    const wScore = Number(grade.writing_score_100 || 0);
+    const total300 = Number(grade.total_score_300 || 0);
+    const lPerQ = Number(grade.listening_points_per_q || 0);
+    const rPerQ = Number(grade.reading_points_per_q || 0);
 
     // Hero
     const hero = createEl(doc, 'div', 'hsk-result-hero');
@@ -835,24 +1325,24 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         doc,
         'div',
         'kicker',
-        `${exam.title_vi} · ${grade.passed ? '🎉 ĐẠT CHUẨN HSK 3.0' : '💪 CẦN LUYỆN THÊM'}`,
+        `${exam.title_cn} · ${grade.passed ? '🎉 合格（>= 180）' : '💪 未达标（< 180）'}`,
       ),
     );
     scoreWrap.appendChild(
-      createEl(doc, 'div', 'hsk-result-score', `${grade.total_score_200} / 200 điểm`),
+      createEl(doc, 'div', 'hsk-result-score', `总分：${total300.toFixed(1)} / 300`),
     );
     scoreWrap.appendChild(
       createEl(
         doc,
         'div',
         'muted-sm',
-        `Trắc nghiệm & Câu khách quan đúng: ${grade.correct_objective}/${grade.total_objective} câu · Ngưỡng đạt: >= ${exam.pass_score_200 || 120}/200`,
+        `客观题正确：${grade.correct_objective}/${grade.total_objective} 题 · 合格标准：>= ${exam.pass_score_300 || 180} / 300`,
       ),
     );
     hero.appendChild(scoreWrap);
 
     const heroActions = createEl(doc, 'div', 'hsk-timer-actions');
-    const retryBtn = createEl(doc, 'button', 'btn btn-indigo-sm', '↺ Làm lại đề này');
+    const retryBtn = createEl(doc, 'button', 'btn btn-indigo-sm', '↺ 重新作答');
     retryBtn.type = 'button';
     retryBtn.addEventListener('click', resetCurrentExam);
     heroActions.appendChild(retryBtn);
@@ -863,17 +1353,18 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         doc,
         'button',
         'btn btn-coral-sm',
-        `➡ Đề tiếp theo (Đề ${String(nextNo).padStart(2, '0')})`,
+        `➡ 下一套（第${nextNo}套）`,
       );
       nextBtn.type = 'button';
       nextBtn.addEventListener('click', () => openExam(exam.level, nextNo));
       heroActions.appendChild(nextBtn);
     }
 
-    const backBtn = createEl(doc, 'button', 'btn btn-surface-sm', '← Thư viện 600 đề');
+    const backBtn = createEl(doc, 'button', 'btn btn-surface-sm', '← 返回题库');
     backBtn.type = 'button';
     backBtn.addEventListener('click', () => {
       stopTimer();
+      stopAllAudio();
       state.view = 'catalog';
       renderCurrentView();
     });
@@ -881,68 +1372,87 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     hero.appendChild(heroActions);
     card.appendChild(hero);
 
-    // 3 Score Boxes
-    const split = createEl(doc, 'div', 'hsk-result-split');
+    // 4 Score Boxes (Listening /100, Reading /100, Writing /100, Total /300)
+    const split = createEl(doc, 'div', 'hsk-result-split is-four-col');
+    if (split.style) {
+      split.style.gridTemplateColumns = 'repeat(auto-fit, minmax(150px, 1fr))';
+    }
+
+    const boxL = createEl(doc, 'div', 'hsk-score-box');
+    boxL.appendChild(createEl(doc, 'strong', '', `听力：${lScore.toFixed(1)} / 100`));
+    boxL.appendChild(
+      createEl(
+        doc,
+        'span',
+        '',
+        `正确 ${grade.correct_listening}/${grade.total_listening} 题 · 每题 ${lPerQ.toFixed(2)} 分`,
+      ),
+    );
+
     const boxR = createEl(doc, 'div', 'hsk-score-box');
-    boxR.appendChild(createEl(doc, 'strong', '', `${grade.reading_score_100} / 100`));
-    boxR.appendChild(createEl(doc, 'span', '', 'Phần Đọc hiểu'));
+    boxR.appendChild(createEl(doc, 'strong', '', `阅读：${rScore.toFixed(1)} / 100`));
+    boxR.appendChild(
+      createEl(
+        doc,
+        'span',
+        '',
+        `正确 ${grade.correct_reading}/${grade.total_reading} 题 · 每题 ${rPerQ.toFixed(2)} 分`,
+      ),
+    );
 
     const boxW = createEl(doc, 'div', 'hsk-score-box');
-    boxW.appendChild(createEl(doc, 'strong', '', `${grade.writing_score_100} / 100`));
-    boxW.appendChild(createEl(doc, 'span', '', 'Phần Viết'));
+    boxW.appendChild(createEl(doc, 'strong', '', `书写：${wScore.toFixed(1)} / 100`));
+    boxW.appendChild(createEl(doc, 'span', '', '书写评分（满分 100 分）'));
 
     const boxT = createEl(doc, 'div', 'hsk-score-box');
-    boxT.appendChild(createEl(doc, 'strong', '', `${grade.total_score_200} / 200`));
-    boxT.appendChild(createEl(doc, 'span', '', grade.passed ? 'Kết quả: ĐẠT ✓' : 'Kết quả: Chưa đạt'));
+    boxT.appendChild(createEl(doc, 'strong', '', `总分：${total300.toFixed(1)} / 300`));
+    boxT.appendChild(
+      createEl(doc, 'span', '', grade.passed ? '合格 >= 180 ✓' : '未达标 < 180'),
+    );
 
+    split.appendChild(boxL);
     split.appendChild(boxR);
     split.appendChild(boxW);
     split.appendChild(boxT);
     card.appendChild(split);
 
-    // Writing 4-Criteria Rubric Feedback & Anti-Gaming Warnings
+    // Writing 4-Criteria Rubric Feedback & Anti-Gaming Warnings (100% Pure Chinese)
     if (Array.isArray(grade.writing_feedback) && grade.writing_feedback.length > 0) {
       const wfWrap = createEl(doc, 'div', 'hsk-review-list');
-      wfWrap.style.marginBottom = '14px';
-      wfWrap.appendChild(createEl(doc, 'h4', '', '✍️ Bảng chấm chi tiết phần Viết (4 tiêu chí & Kiểm định chống gian lận)'));
+      if (wfWrap.style) wfWrap.style.marginBottom = '14px';
+      wfWrap.appendChild(createEl(doc, 'h4', '', '✍️ 书写评分细则（四项标准与防作弊检测）'));
 
       for (const fb of grade.writing_feedback) {
         const qObj = exam.questions.find((x) => x.id === fb.id);
         const item = createEl(doc, 'div', `hsk-review-item${fb.passed ? '' : ' is-wrong'}`);
 
         const headLine = createEl(doc, 'div', 'hsk-exam-card-top');
-        headLine.appendChild(
-          createEl(
-            doc,
-            'strong',
-            '',
-            `Câu ${fb.num} (${fb.type === 'suoxie' ? 'Tóm tắt 缩写 ~400 chữ' : fb.type === 'essay_80' ? 'Đoạn văn ~80 chữ' : 'Đặt câu từ khóa'})`,
-          ),
-        );
+        const taskTypeCn =
+          fb.type === 'suoxie' ? '缩写（约400字）' : fb.type === 'essay_80' ? '短文（约80字）' : '看词造句';
+        headLine.appendChild(createEl(doc, 'strong', '', `${fb.num}. ${taskTypeCn}`));
         headLine.appendChild(
           createEl(
             doc,
             'span',
             'hc-ex-badge hc-ex-badge-gold',
-            `${fb.score_100}/100 điểm · ${fb.hanzi_count || 0} chữ Hán`,
+            `${fb.score_100} / 100 分 · ${fb.hanzi_count || 0} 字`,
           ),
         );
         item.appendChild(headLine);
 
-        // 4-criteria chips if present
         if (fb.breakdown && typeof fb.breakdown === 'object') {
           const bd = fb.breakdown;
           const chips = createEl(doc, 'div', 'hc-seed-meta-bar');
           if (fb.type === 'suoxie') {
-            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `1. Ý cốt lõi: ${bd.key_points_45 ?? 0}/45`));
-            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `2. Độ dài (320–460): ${bd.length_20 ?? 0}/20`));
-            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `3. Tiêu đề & Bố cục: ${bd.structure_15 ?? 0}/15`));
-            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `4. Mạch tự sự & Đa dạng từ: ${bd.flow_diversity_20 ?? 0}/20`));
+            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `1. 核心要点：${bd.key_points_45 ?? 0}/45`));
+            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `2. 字数（320–460）：${bd.length_20 ?? 0}/20`));
+            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `3. 标题与结构：${bd.structure_15 ?? 0}/15`));
+            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `4. 连贯与词汇：${bd.flow_diversity_20 ?? 0}/20`));
           } else if (fb.type === 'essay_80') {
-            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `1. Từ khóa / Ý chính: ${bd.keywords_40 ?? 0}/40`));
-            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `2. Độ dài (70–110): ${bd.length_20 ?? 0}/20`));
-            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `3. Mệnh đề & Đa dạng từ: ${bd.clauses_diversity_20 ?? 0}/20`));
-            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `4. Liên từ & Ngữ pháp: ${bd.grammar_connectors_20 ?? 0}/20`));
+            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `1. 关键词/要点：${bd.keywords_40 ?? 0}/40`));
+            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `2. 字数（70–110）：${bd.length_20 ?? 0}/20`));
+            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `3. 句式与词汇：${bd.clauses_diversity_20 ?? 0}/20`));
+            chips.appendChild(createEl(doc, 'span', 'hc-ex-badge', `4. 关联词与语法：${bd.grammar_connectors_20 ?? 0}/20`));
           }
           if (typeof fb.copy_8gram_ratio === 'number') {
             chips.appendChild(
@@ -950,44 +1460,46 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
                 doc,
                 'span',
                 'hc-ex-badge hc-ex-badge-gold',
-                `Tỷ lệ trùng bài gốc: ${(fb.copy_8gram_ratio * 100).toFixed(1)}%`,
+                `原文重合率：${(fb.copy_8gram_ratio * 100).toFixed(1)}%`,
               ),
             );
           }
           item.appendChild(chips);
         }
 
-        // Anti-gaming warnings
         if (Array.isArray(fb.flags) && fb.flags.length > 0) {
           for (const flag of fb.flags) {
             const warnBox = createEl(doc, 'div', 'hsk-offline-notice');
-            warnBox.style.marginTop = '8px';
-            warnBox.style.padding = '8px 12px';
-            warnBox.textContent = `⚠️ ${ANTI_GAMING_FLAG_LABELS[flag] || flag}`;
+            if (warnBox.style) {
+              warnBox.style.marginTop = '8px';
+              warnBox.style.padding = '8px 12px';
+            }
+            warnBox.textContent = `⚠️ ${ANTI_GAMING_FLAG_LABELS_CN[flag] || '防作弊检测提示'}`;
             item.appendChild(warnBox);
           }
         }
 
-        if (fb.feedback_vi) {
-          const fbP = createEl(doc, 'div', '');
-          fbP.style.marginTop = '6px';
-          appendExamText(doc, fbP, fb.feedback_vi);
+        const summaryCn = buildWritingFeedbackCn(fb);
+        if (summaryCn) {
+          const fbP = createEl(doc, 'div', '', summaryCn);
+          if (fbP.style) fbP.style.marginTop = '6px';
           item.appendChild(fbP);
         }
 
-        // Sample essay toggle
         const sampleText = qObj?.sample_summary || qObj?.sample_essay || qObj?.sample_answer || '';
         if (sampleText) {
-          const toggleSampleBtn = createEl(doc, 'button', 'btn btn-surface-sm', '📖 Xem bài mẫu tham khảo');
+          const toggleSampleBtn = createEl(doc, 'button', 'btn btn-surface-sm', '📖 查看参考范文');
           toggleSampleBtn.type = 'button';
-          toggleSampleBtn.style.marginTop = '8px';
+          if (toggleSampleBtn.style) toggleSampleBtn.style.marginTop = '8px';
 
           const sampleBox = createEl(doc, 'div', 'hsk-passage-box hidden');
-          appendExamText(doc, sampleBox, sampleText, { enableScriptSwitch: true });
+          setElementHidden(sampleBox, true);
+          appendExamText(doc, sampleBox, sampleText, { allowPinyin, enableScriptSwitch: true });
 
           toggleSampleBtn.addEventListener('click', () => {
-            const nowHidden = sampleBox.classList.toggle('hidden');
-            toggleSampleBtn.textContent = nowHidden ? '📖 Xem bài mẫu tham khảo' : '🙈 Ẩn bài mẫu';
+            const nextHidden = !sampleBox.hidden;
+            setElementHidden(sampleBox, nextHidden);
+            toggleSampleBtn.textContent = nextHidden ? '📖 查看参考范文' : '🙈 隐藏参考范文';
           });
           item.appendChild(toggleSampleBtn);
           item.appendChild(sampleBox);
@@ -998,46 +1510,49 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       card.appendChild(wfWrap);
     }
 
-    // Question-by-question Review Filter & List
+    // Question-by-question Review Filter & List (100% Pure Chinese)
     const reviewHead = createEl(doc, 'div', 'hsk-catalog-toolbar');
-    reviewHead.style.marginBottom = '10px';
-    reviewHead.appendChild(createEl(doc, 'h4', '', '📋 Giải thích chi tiết từng câu'));
+    if (reviewHead.style) reviewHead.style.marginBottom = '10px';
+    reviewHead.appendChild(createEl(doc, 'h4', '', '📋 答题详情与参考答案'));
 
     const reviewPills = createEl(doc, 'div', 'hc-hsk-pills');
     const btnAll = createEl(
       doc,
       'button',
       `hc-hsk-pill${state.reviewFilter === 'all' ? ' active' : ''}`,
-      `Tất cả (${grade.question_results.length})`,
+      `全部 (${grade.question_results.length})`,
     );
     btnAll.type = 'button';
     const btnWrong = createEl(
       doc,
       'button',
       `hc-hsk-pill${state.reviewFilter === 'wrong' ? ' active' : ''}`,
-      `Chỉ câu sai (${grade.wrong_question_ids.length})`,
+      `错题 (${grade.wrong_question_ids.length})`,
     );
     btnWrong.type = 'button';
 
     const reviewList = createEl(doc, 'div', 'hsk-review-list');
+    const qById = new Map(exam.questions.map((q) => [q.id, q]));
 
     function populateReviewList() {
       reviewList.textContent = '';
       btnAll.classList.toggle('active', state.reviewFilter === 'all');
       btnWrong.classList.toggle('active', state.reviewFilter === 'wrong');
 
-      const items = state.reviewFilter === 'wrong'
-        ? grade.question_results.filter((r) => !r.correct)
-        : grade.question_results;
+      const items =
+        state.reviewFilter === 'wrong'
+          ? grade.question_results.filter((r) => !r.correct)
+          : grade.question_results;
 
       if (items.length === 0) {
         reviewList.appendChild(
-          createEl(doc, 'div', 'hsk-review-item', '🎉 Tuyệt vời! Không có câu nào sai trong đề thi này.'),
+          createEl(doc, 'div', 'hsk-review-item', '🎉 全部正确，没有错题！'),
         );
         return;
       }
 
       for (const r of items) {
+        const qObj = qById.get(r.id);
         const row = createEl(doc, 'div', `hsk-review-item${r.correct ? '' : ' is-wrong'}`);
         const top = createEl(doc, 'div', 'hsk-exam-card-top');
         top.appendChild(
@@ -1045,26 +1560,57 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
             doc,
             'strong',
             '',
-            `Câu ${r.num} (${r.section === 'reading' ? 'Đọc' : 'Viết'}) — ${r.correct ? '✅ Đúng' : '❌ Chưa đúng'}`,
+            `${r.num}. ${sectionTitleShortCn(r.section)} — ${r.correct ? '✓ 正确' : '✗ 错误'}`,
           ),
         );
         top.appendChild(createEl(doc, 'span', 'hc-ex-badge', `${r.score_100}/100`));
         row.appendChild(top);
 
         const ansLine = createEl(doc, 'div', 'muted-sm');
-        ansLine.style.marginTop = '4px';
-        ansLine.appendChild(doc.createTextNode('Bạn chọn/viết: '));
-        appendExamText(doc, ansLine, r.user_answer || '(Bỏ trống)', { enableScriptSwitch: true });
-        ansLine.appendChild(doc.createTextNode(' · Đáp án chuẩn: '));
-        appendExamText(doc, ansLine, r.correct_answer || '(Xem bài mẫu)', { enableScriptSwitch: true });
+        if (ansLine.style) ansLine.style.marginTop = '4px';
+        ansLine.appendChild(doc.createTextNode('您的作答：'));
+        appendExamText(doc, ansLine, r.user_answer || '（未作答）', {
+          allowPinyin,
+          enableScriptSwitch: true,
+        });
+        ansLine.appendChild(doc.createTextNode(' · 参考答案：'));
+        appendExamText(doc, ansLine, r.correct_answer || '（见参考范文）', {
+          allowPinyin,
+          enableScriptSwitch: true,
+        });
         row.appendChild(ansLine);
 
-        if (r.explanation_vi) {
-          const expLine = createEl(doc, 'div', '');
-          expLine.style.marginTop = '5px';
-          appendExamText(doc, expLine, r.explanation_vi);
-          row.appendChild(expLine);
+        if (qObj && qObj.correction) {
+          const corrLine = createEl(doc, 'div', '');
+          if (corrLine.style) corrLine.style.marginTop = '5px';
+          corrLine.appendChild(doc.createTextNode('参考改法：'));
+          appendExamText(doc, corrLine, qObj.correction, { allowPinyin: false, enableScriptSwitch: true });
+          row.appendChild(corrLine);
         }
+
+        if (qObj && r.section === 'listening') {
+          const tools = createEl(doc, 'div', 'hsk-timer-actions');
+          if (tools.style) tools.style.marginTop = '8px';
+
+          const replayBtn = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 重听本题');
+          replayBtn.type = 'button';
+          replayBtn.addEventListener('click', () => replaySingleListeningItem(qObj, replayBtn));
+
+          const trBox = buildTranscriptElement(qObj, allowPinyin);
+          const trBtn = createEl(doc, 'button', 'btn btn-surface-sm', '📄 显示原文 (Transcript)');
+          trBtn.type = 'button';
+          trBtn.addEventListener('click', () => {
+            const nextHidden = !trBox.hidden;
+            setElementHidden(trBox, nextHidden);
+            trBtn.textContent = nextHidden ? '📄 显示原文 (Transcript)' : '📄 隐藏原文';
+          });
+
+          tools.appendChild(replayBtn);
+          tools.appendChild(trBtn);
+          row.appendChild(tools);
+          row.appendChild(trBox);
+        }
+
         reviewList.appendChild(row);
       }
     }
@@ -1088,80 +1634,124 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     parentEl.appendChild(card);
   }
 
-  function renderMcqQuestionCard(parentEl, q, resultMap) {
+  function renderListeningPlayerBar(parentEl, exam) {
+    const speed = Number(exam.listening_speed || getHskListeningSpeed(exam.level));
+    const readTimes = Number(exam.listening_read_times || 1);
+
+    const player = createEl(doc, 'section', 'hsk-listening-player');
+    player.setAttribute('data-listening-player', '1');
+
+    // Row 1: Voice AI Config + Official Speed + Read count
+    const head = createEl(doc, 'div', 'hsk-listen-head');
+    playerVoiceEl = createEl(doc, 'span', 'hsk-listen-voice', state.voiceLabelCn);
+    head.appendChild(playerVoiceEl);
+
+    const badges = createEl(doc, 'div', 'hsk-timer-actions');
+    badges.appendChild(createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', `语速：${speed.toFixed(2)}×`));
+    badges.appendChild(createEl(doc, 'span', 'hc-ex-badge', `朗读 ${readTimes} 遍`));
+    head.appendChild(badges);
+    player.appendChild(head);
+
+    // Row 2: Play/Pause + Stop + Clock + Phase status
+    const controls = createEl(doc, 'div', 'hsk-listen-controls');
+    const btnGroup = createEl(doc, 'div', 'hsk-listen-btn-group');
+
+    playerPlayBtnEl = createEl(doc, 'button', 'btn btn-coral-sm', '▶ 开始听力考试');
+    playerPlayBtnEl.type = 'button';
+    playerPlayBtnEl.setAttribute('data-listening-start-btn', '1');
+    playerPlayBtnEl.addEventListener('click', handlePlayPauseListening);
+
+    playerStopBtnEl = createEl(doc, 'button', 'btn btn-surface-sm', '⏹ 停止');
+    playerStopBtnEl.type = 'button';
+    playerStopBtnEl.disabled = true;
+    playerStopBtnEl.addEventListener('click', handleStopListening);
+
+    btnGroup.appendChild(playerPlayBtnEl);
+    btnGroup.appendChild(playerStopBtnEl);
+    controls.appendChild(btnGroup);
+
+    const statusGroup = createEl(doc, 'div', 'hsk-listen-btn-group');
+    playerClockEl = createEl(doc, 'span', 'hsk-listen-clock', '⏱ 00:00 / 00:00');
+    playerPhaseEl = createEl(doc, 'span', 'hsk-listen-phase', '准备就绪 · 点击“开始听力考试”');
+    statusGroup.appendChild(playerClockEl);
+    statusGroup.appendChild(playerPhaseEl);
+    controls.appendChild(statusGroup);
+    player.appendChild(controls);
+
+    // Row 3: Progress Bar
+    const track = createEl(doc, 'div', 'hsk-listen-progress-track');
+    playerProgressFillEl = createEl(doc, 'div', 'hsk-listen-progress-fill');
+    track.appendChild(playerProgressFillEl);
+    player.appendChild(track);
+
+    parentEl.appendChild(player);
+    syncListeningPlayerDom();
+  }
+
+  function renderListeningQuestionCard(parentEl, q, resultMap, allowPinyin) {
     const res = resultMap ? resultMap.get(q.id) : null;
-    const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
+    const isPlaying = Boolean(state.playingQuestionId && state.playingQuestionId === q.id);
+    const card = createEl(
+      doc,
+      'article',
+      `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}${isPlaying ? ' is-playing-q' : ''}`,
+    );
     card.id = `hsk-q-${q.id}`;
     card.dataset.questionId = q.id;
+    listeningCardsById.set(q.id, card);
 
+    // Header: ONLY question number + optional result badge + replay & transcript buttons
     const headRow = createEl(doc, 'div', 'hsk-exam-card-top');
-    headRow.appendChild(createEl(doc, 'strong', '', `Câu ${q.num}`));
-    const badges = createEl(doc, 'div', 'hsk-timer-actions');
-    if (q.topic) badges.appendChild(createEl(doc, 'span', 'hc-ex-badge', q.topic));
+    headRow.appendChild(createEl(doc, 'strong', '', `${q.num}`));
+
+    const headTools = createEl(doc, 'div', 'hsk-timer-actions');
     if (res) {
-      badges.appendChild(
-        createEl(
-          doc,
-          'span',
-          'hc-ex-badge hc-ex-badge-gold',
-          res.correct ? '✅ Đúng' : '❌ Sai',
-        ),
+      headTools.appendChild(
+        createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', res.correct ? '✓ 正确' : '✗ 错误'),
       );
     }
-    headRow.appendChild(badges);
+
+    const replayBtn = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 重听本题');
+    replayBtn.type = 'button';
+    replayBtn.addEventListener('click', () => replaySingleListeningItem(q, replayBtn));
+    headTools.appendChild(replayBtn);
+
+    const trBox = buildTranscriptElement(q, allowPinyin);
+    const trToggleBtn = createEl(doc, 'button', 'btn btn-surface-sm', '📄 显示原文 (Transcript)');
+    trToggleBtn.type = 'button';
+    trToggleBtn.setAttribute('data-transcript-toggle', '1');
+    trToggleBtn.addEventListener('click', () => {
+      const nextHidden = !trBox.hidden;
+      setElementHidden(trBox, nextHidden);
+      trToggleBtn.textContent = nextHidden ? '📄 显示原文 (Transcript)' : '📄 隐藏原文';
+    });
+    headTools.appendChild(trToggleBtn);
+
+    headRow.appendChild(headTools);
     card.appendChild(headRow);
 
-    // Special handling for HSK 4 A-B-C ordering sentences
-    if (q.type === 'order_abc' && q.sentences && typeof q.sentences === 'object') {
-      const promptEl = createEl(doc, 'div', '');
-      promptEl.style.marginTop = '6px';
-      appendExamText(doc, promptEl, 'Sắp xếp 3 câu A, B, C theo trật tự logic mạch lạc nhất:');
-      card.appendChild(promptEl);
-
-      const box = createEl(doc, 'div', 'hsk-passage-box');
-      for (const letter of ['A', 'B', 'C']) {
-        if (!q.sentences[letter]) continue;
-        const line = createEl(doc, 'div', '');
-        line.appendChild(createEl(doc, 'strong', '', `${letter}. `));
-        appendExamText(doc, line, q.sentences[letter], { enableScriptSwitch: true });
-        box.appendChild(line);
+    // True/False statement printed on real HSK paper (audio speaks the stimulus, statement is judged 对/错)
+    if (q.type === 'listening_tf' && (q.question_cn || q.prompt)) {
+      const stmtWrap = createEl(doc, 'div', '');
+      if (stmtWrap.style) {
+        stmtWrap.style.marginTop = '8px';
+        stmtWrap.style.lineHeight = '1.65';
       }
-      card.appendChild(box);
-    } else if (q.type === 'gist_reading' && q.passage_text) {
-      const promptEl = createEl(doc, 'div', '');
-      promptEl.style.marginTop = '6px';
-      appendExamText(doc, promptEl, 'Đọc đoạn văn sau và chọn nhận định khớp chính xác nhất với nội dung:');
-      card.appendChild(promptEl);
-
-      const box = createEl(doc, 'div', 'hsk-passage-box');
-      appendExamText(doc, box, q.passage_text, { enableScriptSwitch: true });
-      card.appendChild(box);
-    } else {
-      const promptEl = createEl(doc, 'div', '');
-      promptEl.style.marginTop = '8px';
-      promptEl.style.whiteSpace = 'pre-wrap';
-      promptEl.style.lineHeight = '1.65';
-      appendExamText(doc, promptEl, q.prompt || '', { enableScriptSwitch: false });
-      card.appendChild(promptEl);
+      appendPinyinLine(doc, stmtWrap, q.prompt_py || q.question_py, allowPinyin);
+      const stmtTxt = createEl(doc, 'div', '');
+      appendExamText(doc, stmtTxt, q.question_cn || q.prompt, {
+        allowPinyin,
+        enableScriptSwitch: true,
+      });
+      stmtWrap.appendChild(stmtTxt);
+      card.appendChild(stmtWrap);
     }
 
-    // Optional speak button for Chinese text in prompt
-    const speakTarget = q.passage_text || (HANZI_RE.test(q.prompt || '') ? stripPinyinForSpeech(q.prompt) : '');
-    if (speakTarget && typeof hostAdapter?.speakChinese === 'function' && !q.passage_id) {
-      const spkBtn = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 Nghe đọc');
-      spkBtn.type = 'button';
-      spkBtn.style.marginTop = '6px';
-      spkBtn.addEventListener('click', () => hostAdapter.speakChinese(speakTarget));
-      card.appendChild(spkBtn);
-    }
-
-    // Options grid (auto single-column when options are long sentences like bingju / gap_sentence / deep_reading)
+    // Options (对/错 or A/B/C/D)
     const opts = Array.isArray(q.options) ? q.options : [];
+    const optsPy = allowPinyin && Array.isArray(q.options_py) ? q.options_py : null;
     const needsSingleCol =
-      q.type === 'bingju' ||
-      q.type === 'gap_sentence' ||
-      q.type === 'gist_reading' ||
-      opts.some((o) => String(o || '').length > 22);
+      q.type !== 'listening_tf' && opts.some((o) => String(o || '').length > 18);
     const optList = createEl(doc, 'div', `hsk-opt-list${needsSingleCol ? ' is-single-col' : ''}`);
     const optButtons = [];
 
@@ -1171,11 +1761,17 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       btn.type = 'button';
       btn.dataset.val = val;
 
-      const labelSpan = createEl(doc, 'span', 'v3-opt-letter', `${OPTION_LABELS[idx] || idx + 1}.`);
+      const labelText = q.type === 'listening_tf' ? (idx === 0 ? '✓' : '✗') : `${OPTION_LABELS[idx] || idx + 1}.`;
+      btn.appendChild(createEl(doc, 'span', 'v3-opt-letter', labelText));
+
+      const contentWrap = createEl(doc, 'span', 'hsk-opt-content');
+      if (optsPy && optsPy[idx]) {
+        appendPinyinLine(doc, contentWrap, optsPy[idx], true);
+      }
       const textSpan = createEl(doc, 'span', '');
-      appendExamText(doc, textSpan, val, { enableScriptSwitch: true });
-      btn.appendChild(labelSpan);
-      btn.appendChild(textSpan);
+      appendExamText(doc, textSpan, val, { allowPinyin, enableScriptSwitch: true });
+      contentWrap.appendChild(textSpan);
+      btn.appendChild(contentWrap);
 
       const userPicked = state.answers[q.id] || '';
       if (state.graded) {
@@ -1202,78 +1798,208 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     card.appendChild(optList);
 
-    if (res && q.explanation_vi) {
+    // Default-hidden Transcript box (原文)
+    card.appendChild(trBox);
+
+    if (res && !res.correct) {
+      const ansNote = createEl(doc, 'div', 'hsk-review-item is-wrong');
+      if (ansNote.style) ansNote.style.marginTop = '10px';
+      ansNote.appendChild(doc.createTextNode('参考答案：'));
+      appendExamText(doc, ansNote, q.answer || '', { allowPinyin, enableScriptSwitch: true });
+      card.appendChild(ansNote);
+    }
+
+    parentEl.appendChild(card);
+  }
+
+  function renderReadingMcqCard(parentEl, q, resultMap, allowPinyin) {
+    const res = resultMap ? resultMap.get(q.id) : null;
+    const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
+    card.id = `hsk-q-${q.id}`;
+    card.dataset.questionId = q.id;
+
+    // Header: ONLY question number (+ result badge after submit) — ZERO Vietnamese, ZERO topic tags
+    const headRow = createEl(doc, 'div', 'hsk-exam-card-top');
+    headRow.appendChild(createEl(doc, 'strong', '', `${q.num}`));
+    if (res) {
+      headRow.appendChild(
+        createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', res.correct ? '✓ 正确' : '✗ 错误'),
+      );
+    }
+    card.appendChild(headRow);
+
+    // Question Body by Reading type (100% Pure Chinese, ZERO passage titles)
+    if (q.type === 'order_abc' && q.sentences && typeof q.sentences === 'object') {
+      const box = createEl(doc, 'div', 'hsk-passage-box');
+      for (const letter of ['A', 'B', 'C']) {
+        if (!q.sentences[letter]) continue;
+        const line = createEl(doc, 'div', '');
+        line.appendChild(createEl(doc, 'strong', '', `${letter}. `));
+        appendExamText(doc, line, q.sentences[letter], { allowPinyin: false, enableScriptSwitch: true });
+        box.appendChild(line);
+      }
+      card.appendChild(box);
+    } else {
+      // Single-question passage (when NOT shared via q.passage_id)
+      if (!q.passage_id && (q.passage_text || q.passage)) {
+        const box = createEl(doc, 'div', 'hsk-passage-box');
+        appendPinyinLine(doc, box, q.passage_py, allowPinyin);
+        const pTxt = createEl(doc, 'div', '');
+        appendExamText(doc, pTxt, q.passage_text || q.passage, {
+          allowPinyin,
+          enableScriptSwitch: true,
+        });
+        box.appendChild(pTxt);
+        card.appendChild(box);
+      }
+
+      if (q.prompt) {
+        const promptEl = createEl(doc, 'div', '');
+        if (promptEl.style) {
+          promptEl.style.marginTop = '8px';
+          promptEl.style.whiteSpace = 'pre-wrap';
+          promptEl.style.lineHeight = '1.65';
+        }
+        appendPinyinLine(doc, promptEl, q.prompt_py, allowPinyin);
+        const prTxt = createEl(doc, 'div', '');
+        appendExamText(doc, prTxt, q.prompt, { allowPinyin, enableScriptSwitch: true });
+        promptEl.appendChild(prTxt);
+        card.appendChild(promptEl);
+      }
+    }
+
+    // Options grid
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const optsPy = allowPinyin && Array.isArray(q.options_py) ? q.options_py : null;
+    const needsSingleCol =
+      q.type === 'bingju' ||
+      q.type === 'gap_sentence' ||
+      q.type === 'gist_reading' ||
+      opts.some((o) => String(o || '').length > 22);
+    const optList = createEl(doc, 'div', `hsk-opt-list${needsSingleCol ? ' is-single-col' : ''}`);
+    const optButtons = [];
+
+    opts.forEach((optText, idx) => {
+      const val = String(optText ?? '');
+      const btn = createEl(doc, 'button', 'hsk-opt-btn');
+      btn.type = 'button';
+      btn.dataset.val = val;
+
+      btn.appendChild(createEl(doc, 'span', 'v3-opt-letter', `${OPTION_LABELS[idx] || idx + 1}.`));
+      const contentWrap = createEl(doc, 'span', 'hsk-opt-content');
+      if (optsPy && optsPy[idx]) {
+        appendPinyinLine(doc, contentWrap, optsPy[idx], true);
+      }
+      const textSpan = createEl(doc, 'span', '');
+      appendExamText(doc, textSpan, val, { allowPinyin, enableScriptSwitch: true });
+      contentWrap.appendChild(textSpan);
+      btn.appendChild(contentWrap);
+
+      const userPicked = state.answers[q.id] || '';
+      if (state.graded) {
+        btn.disabled = true;
+        if (val === q.answer) btn.classList.add('correct');
+        else if (val === userPicked && val !== q.answer) btn.classList.add('wrong');
+      } else if (userPicked === val) {
+        btn.classList.add('selected');
+      }
+
+      btn.addEventListener('click', () => {
+        if (state.graded) return;
+        state.answers[q.id] = val;
+        state.currentQuestionId = q.id;
+        for (const b of optButtons) {
+          b.classList.toggle('selected', b === btn);
+        }
+        updateNavAndProgress();
+      });
+
+      optButtons.push(btn);
+      optList.appendChild(btn);
+    });
+
+    card.appendChild(optList);
+
+    if (res && (!res.correct || q.correction)) {
       const expEl = createEl(doc, 'div', `hsk-review-item${res.correct ? '' : ' is-wrong'}`);
-      expEl.style.marginTop = '10px';
-      appendExamText(doc, expEl, `${res.correct ? '✅ ' : '💡 '}${q.explanation_vi}`);
+      if (expEl.style) expEl.style.marginTop = '10px';
+      expEl.appendChild(doc.createTextNode('参考答案：'));
+      appendExamText(doc, expEl, q.answer || '', { allowPinyin, enableScriptSwitch: true });
+      if (q.correction) {
+        expEl.appendChild(doc.createTextNode(' · 参考改法：'));
+        appendExamText(doc, expEl, q.correction, { allowPinyin: false, enableScriptSwitch: true });
+      }
       card.appendChild(expEl);
     }
 
     parentEl.appendChild(card);
   }
 
-  function renderWordOrderCard(parentEl, q, resultMap) {
+  function renderWordOrderCard(parentEl, q, resultMap, allowPinyin) {
     const res = resultMap ? resultMap.get(q.id) : null;
     const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
     card.id = `hsk-q-${q.id}`;
     card.dataset.questionId = q.id;
 
     const headRow = createEl(doc, 'div', 'hsk-exam-card-top');
-    headRow.appendChild(createEl(doc, 'strong', '', `Câu ${q.num} · Sắp xếp từ thành câu`));
-    if (q.grammar_point_vi) {
-      headRow.appendChild(createEl(doc, 'span', 'hc-ex-badge', q.grammar_point_vi));
+    headRow.appendChild(createEl(doc, 'strong', '', `${q.num}`));
+    if (res) {
+      headRow.appendChild(
+        createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', res.correct ? '✓ 正确' : '✗ 错误'),
+      );
     }
     card.appendChild(headRow);
 
-    const promptLine = createEl(doc, 'div', 'muted-sm');
-    promptLine.style.marginTop = '6px';
-    appendExamText(
-      doc,
-      promptLine,
-      'Bấm từng thẻ từ bên dưới để lắp câu hoàn chỉnh (hoặc gõ trực tiếp vào ô bên dưới; chấp nhận cả Giản thể và Phồn thể):',
-    );
-    card.appendChild(promptLine);
-
     const tokens = Array.isArray(q.tokens) ? q.tokens : [];
+    const tokensPy = allowPinyin && Array.isArray(q.tokens_py) ? q.tokens_py : null;
     let pickedIndices = [];
 
     const tray = createEl(doc, 'div', 'wo-tray');
-    tray.style.marginTop = '10px';
+    if (tray.style) tray.style.marginTop = '10px';
     const bank = createEl(doc, 'div', 'wo-bank');
-    bank.style.marginTop = '8px';
+    if (bank.style) bank.style.marginTop = '8px';
 
     const input = doc.createElement('input');
     input.type = 'text';
     input.className = 'hsk-writing-area';
-    input.style.minHeight = '44px';
-    input.style.marginTop = '8px';
+    if (input.style) {
+      input.style.minHeight = '44px';
+      input.style.marginTop = '8px';
+    }
     input.value = state.answers[q.id] || '';
-    input.placeholder = 'Câu đã ghép sẽ hiện tại đây hoặc bạn có thể gõ trực tiếp...';
+    input.placeholder = '点击上方词语或直接输入完整句子…';
     input.disabled = Boolean(state.graded);
 
     const tools = createEl(doc, 'div', 'hsk-timer-actions');
-    tools.style.marginTop = '8px';
-    const undoBtn = createEl(doc, 'button', 'btn btn-surface-sm', '↶ Hoàn tác');
+    if (tools.style) tools.style.marginTop = '8px';
+    const undoBtn = createEl(doc, 'button', 'btn btn-surface-sm', '↶ 撤销');
     undoBtn.type = 'button';
     undoBtn.disabled = Boolean(state.graded);
-    const clearBtn = createEl(doc, 'button', 'btn btn-surface-sm', '↺ Xếp lại');
+    const clearBtn = createEl(doc, 'button', 'btn btn-surface-sm', '↺ 重置');
     clearBtn.type = 'button';
     clearBtn.disabled = Boolean(state.graded);
     tools.appendChild(undoBtn);
     tools.appendChild(clearBtn);
 
+    function appendChipContent(chip, tokIdx) {
+      const inner = createEl(doc, 'span', 'hsk-wo-chip-inner');
+      if (tokensPy && tokensPy[tokIdx]) {
+        appendPinyinLine(doc, inner, tokensPy[tokIdx], true);
+      }
+      inner.appendChild(createCnSpan(doc, tokens[tokIdx], '', ''));
+      chip.appendChild(inner);
+    }
+
     function syncTokensDom() {
       tray.textContent = '';
       if (pickedIndices.length === 0) {
-        tray.appendChild(
-          createEl(doc, 'span', 'wo-placeholder', 'Chạm lần lượt các thẻ cụm từ để ghép thành câu...'),
-        );
+        tray.appendChild(createEl(doc, 'span', 'wo-placeholder', '请依次点击下方词语连词成句…'));
       } else {
         pickedIndices.forEach((tokIdx, pos) => {
           const chip = createEl(doc, 'button', 'wo-chip in-tray');
           chip.type = 'button';
           chip.disabled = Boolean(state.graded);
-          chip.appendChild(createCnSpan(doc, tokens[tokIdx], '', ''));
+          appendChipContent(chip, tokIdx);
           chip.addEventListener('click', () => {
             if (state.graded) return;
             pickedIndices.splice(pos, 1);
@@ -1289,12 +2015,12 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       }
 
       bank.textContent = '';
-      tokens.forEach((tok, tokIdx) => {
+      tokens.forEach((_tok, tokIdx) => {
         const used = pickedIndices.includes(tokIdx);
         const chip = createEl(doc, 'button', used ? 'wo-chip used' : 'wo-chip');
         chip.type = 'button';
         chip.disabled = used || Boolean(state.graded);
-        chip.appendChild(createCnSpan(doc, tok, '', ''));
+        appendChipContent(chip, tokIdx);
         chip.addEventListener('click', () => {
           if (state.graded || pickedIndices.includes(tokIdx)) return;
           pickedIndices.push(tokIdx);
@@ -1343,55 +2069,66 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     if (res) {
       const exp = createEl(doc, 'div', `hsk-review-item${res.correct ? '' : ' is-wrong'}`);
-      exp.style.marginTop = '10px';
-      appendExamText(doc, exp, `${res.correct ? '✅ Chính xác! ' : '❌ Chưa khớp. '}${q.explanation_vi || ''}`);
+      if (exp.style) exp.style.marginTop = '10px';
+      exp.appendChild(doc.createTextNode(res.correct ? '✓ 正确 · 参考答案：' : '✗ 参考答案：'));
+      appendExamText(doc, exp, q.answer || '', { allowPinyin, enableScriptSwitch: true });
       card.appendChild(exp);
     }
 
     parentEl.appendChild(card);
   }
 
-  function renderShortHanziWriteCard(parentEl, q, resultMap) {
+  function renderShortHanziWriteCard(parentEl, q, resultMap, allowPinyin) {
     const res = resultMap ? resultMap.get(q.id) : null;
     const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
     card.id = `hsk-q-${q.id}`;
     card.dataset.questionId = q.id;
 
     const headRow = createEl(doc, 'div', 'hsk-exam-card-top');
-    headRow.appendChild(createEl(doc, 'strong', '', `Câu ${q.num} · Viết chữ Hán (${q.char_count || 1} chữ)`));
-    if (res) {
-      headRow.appendChild(
-        createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', res.correct ? '✅ Đúng' : '❌ Chưa đúng'),
+    headRow.appendChild(createEl(doc, 'strong', '', `${q.num}`));
+
+    const badges = createEl(doc, 'div', 'hsk-timer-actions');
+    if (allowPinyin && (q.target_pinyin || q.pinyin)) {
+      badges.appendChild(
+        createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', `拼音：${q.target_pinyin || q.pinyin}`),
       );
     }
+    if (res) {
+      badges.appendChild(
+        createEl(doc, 'span', 'hc-ex-badge', res.correct ? '✓ 正确' : '✗ 错误'),
+      );
+    }
+    headRow.appendChild(badges);
     card.appendChild(headRow);
 
-    // For 看拼音写汉字 (hanzi_write / fill_hanzi_context), Pinyin in prompt is the core clue so protectPinyin: true
     const promptEl = createEl(doc, 'div', '');
-    promptEl.style.marginTop = '8px';
-    promptEl.style.whiteSpace = 'pre-wrap';
-    promptEl.style.lineHeight = '1.65';
-    appendExamText(doc, promptEl, q.prompt || '', { protectPinyin: true });
+    if (promptEl.style) {
+      promptEl.style.marginTop = '8px';
+      promptEl.style.whiteSpace = 'pre-wrap';
+      promptEl.style.lineHeight = '1.65';
+    }
+    appendExamText(doc, promptEl, q.prompt || '', { allowPinyin, enableScriptSwitch: true });
     card.appendChild(promptEl);
 
     const input = doc.createElement('input');
     input.type = 'text';
     input.className = 'hsk-writing-area';
-    input.style.minHeight = '46px';
-    input.style.marginTop = '10px';
+    if (input.style) {
+      input.style.minHeight = '46px';
+      input.style.marginTop = '10px';
+    }
     input.value = state.answers[q.id] || '';
-    input.placeholder = `Nhập ${q.char_count || 1} chữ Hán chính xác (hỗ trợ Giản thể & Phồn thể)...`;
+    input.placeholder = `请输入汉字（${q.char_count || 1}字）…`;
     input.disabled = Boolean(state.graded);
 
     const meta = createEl(doc, 'div', 'hsk-writing-meta');
     const counter = createEl(doc, 'span', 'hsk-char-counter', '');
     const updateCounter = () => {
       const n = countHanzi(input.value);
-      counter.textContent = `Số chữ Hán đã gõ: ${n} / ${q.char_count || 1}`;
+      counter.textContent = `已输入：${n} / ${q.char_count || 1} 字`;
     };
     updateCounter();
     meta.appendChild(counter);
-    meta.appendChild(createEl(doc, 'span', '', 'Chấp nhận Giản thể & Phồn thể'));
 
     input.addEventListener('input', () => {
       state.answers[q.id] = input.value;
@@ -1405,8 +2142,9 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     if (res) {
       const exp = createEl(doc, 'div', `hsk-review-item${res.correct ? '' : ' is-wrong'}`);
-      exp.style.marginTop = '10px';
-      appendExamText(doc, exp, `${res.correct ? '✅ Chính xác! ' : '❌ Đáp án: '}${q.explanation_vi || ''}`);
+      if (exp.style) exp.style.marginTop = '10px';
+      exp.appendChild(doc.createTextNode(res.correct ? '✓ 正确 · 参考答案：' : '✗ 参考答案：'));
+      appendExamText(doc, exp, q.answer || '', { allowPinyin, enableScriptSwitch: true });
       card.appendChild(exp);
     }
 
@@ -1420,26 +2158,30 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     card.dataset.questionId = q.id;
 
     const headRow = createEl(doc, 'div', 'hsk-exam-card-top');
-    headRow.appendChild(createEl(doc, 'strong', '', `Câu ${q.num} · Đặt câu theo từ khóa HSK 4`));
+    headRow.appendChild(createEl(doc, 'strong', '', `${q.num}`));
     const kwChip = createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold');
-    kwChip.appendChild(doc.createTextNode('Từ khóa: '));
+    kwChip.appendChild(doc.createTextNode('词语：'));
     kwChip.appendChild(createCnSpan(doc, q.required_keyword || '', '', ''));
     headRow.appendChild(kwChip);
     card.appendChild(headRow);
 
     const promptEl = createEl(doc, 'div', '');
-    promptEl.style.marginTop = '8px';
-    promptEl.style.lineHeight = '1.65';
-    appendExamText(doc, promptEl, q.prompt || '');
+    if (promptEl.style) {
+      promptEl.style.marginTop = '8px';
+      promptEl.style.lineHeight = '1.65';
+    }
+    appendExamText(doc, promptEl, q.prompt || '', { allowPinyin: false, enableScriptSwitch: true });
     card.appendChild(promptEl);
 
     const area = doc.createElement('textarea');
     area.className = 'hsk-writing-area';
-    area.style.minHeight = '92px';
-    area.style.marginTop = '10px';
+    if (area.style) {
+      area.style.minHeight = '92px';
+      area.style.marginTop = '10px';
+    }
     area.rows = 3;
     area.value = state.answers[q.id] || '';
-    area.placeholder = `Viết 01 câu hoàn chỉnh (>= ${q.min_hanzi || 8} chữ Hán) chứa từ “${q.required_keyword || ''}”...`;
+    area.placeholder = `请用“${q.required_keyword || ''}”写一个完整的句子（不少于${q.min_hanzi || 8}个汉字）…`;
     area.disabled = Boolean(state.graded);
 
     const meta = createEl(doc, 'div', 'hsk-writing-meta');
@@ -1451,8 +2193,10 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       const simpVal = toSimplified(area.value);
       const kwSimp = toSimplified(q.required_keyword || '');
       const hasKw = Boolean(kwSimp && simpVal.includes(kwSimp));
-      counter.textContent = `Số chữ Hán: ${n} (Mục tiêu >= ${q.min_hanzi || 8} chữ)`;
-      kwStatus.textContent = hasKw ? `✓ Đã chứa từ khóa “${q.required_keyword}”` : `Chưa có từ khóa “${q.required_keyword}”`;
+      counter.textContent = `字数：${n}（不少于 ${q.min_hanzi || 8} 字）`;
+      kwStatus.textContent = hasKw
+        ? `✓ 已包含“${q.required_keyword}”`
+        : `待包含“${q.required_keyword}”`;
     };
     updateLive();
 
@@ -1470,8 +2214,12 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     if (res) {
       const exp = createEl(doc, 'div', `hsk-review-item${res.correct ? '' : ' is-wrong'}`);
-      exp.style.marginTop = '10px';
-      appendExamText(doc, exp, `Điểm: ${res.score_100}/100 — ${res.feedback_vi || q.explanation_vi || ''}`);
+      if (exp.style) exp.style.marginTop = '10px';
+      exp.appendChild(doc.createTextNode(`得分：${res.score_100}/100`));
+      if (q.sample_answer) {
+        exp.appendChild(doc.createTextNode(' · 参考例句：'));
+        appendExamText(doc, exp, q.sample_answer, { allowPinyin: false, enableScriptSwitch: true });
+      }
       card.appendChild(exp);
     }
 
@@ -1485,25 +2233,14 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     card.dataset.questionId = q.id;
 
     const headRow = createEl(doc, 'div', 'hsk-exam-card-top');
-    headRow.appendChild(
-      createEl(
-        doc,
-        'strong',
-        '',
-        `Câu ${q.num} · Viết đoạn văn ngắn ~80 chữ HSK 5 (${q.mode === 'keywords_5' ? '5 từ khóa bắt buộc' : 'Viết theo chủ đề'})`,
-      ),
-    );
-    headRow.appendChild(createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', 'Mục tiêu: 70–110 chữ Hán'));
+    headRow.appendChild(createEl(doc, 'strong', '', `${q.num}`));
+    headRow.appendChild(createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', '约80字（70–110字）'));
     card.appendChild(headRow);
 
-    const promptVi = createEl(doc, 'div', '');
-    promptVi.style.marginTop = '8px';
-    appendExamText(doc, promptVi, q.prompt_vi || q.prompt || '');
-    card.appendChild(promptVi);
-
-    if (q.prompt_cn) {
+    const promptCnText = q.prompt_cn || q.prompt || '';
+    if (promptCnText) {
       const cnBox = createEl(doc, 'div', 'hsk-passage-box');
-      appendExamText(doc, cnBox, q.prompt_cn, { enableScriptSwitch: true });
+      appendExamText(doc, cnBox, promptCnText, { allowPinyin: false, enableScriptSwitch: true });
       card.appendChild(cnBox);
     }
 
@@ -1511,7 +2248,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const kwChips = [];
     if (Array.isArray(q.keywords_5) && q.keywords_5.length > 0) {
       const kwBar = createEl(doc, 'div', 'hc-seed-meta-bar');
-      kwBar.appendChild(createEl(doc, 'span', 'muted-sm', 'Từ khóa bắt buộc:'));
+      kwBar.appendChild(createEl(doc, 'span', 'muted-sm', '必用词语：'));
       for (const kw of q.keywords_5) {
         const chip = createEl(doc, 'span', 'hc-ex-badge');
         chip.appendChild(createCnSpan(doc, kw, '', ''));
@@ -1523,10 +2260,10 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     const area = doc.createElement('textarea');
     area.className = 'hsk-writing-area';
-    area.style.marginTop = '10px';
+    if (area.style) area.style.marginTop = '10px';
     area.rows = 6;
     area.value = state.answers[q.id] || '';
-    area.placeholder = 'Viết đoạn văn khoảng 80 chữ Hán (70–110 chữ), kết hợp đủ các từ khóa và liên từ tự nhiên...';
+    area.placeholder = '请写一段80字左右的短文（推荐 70–110 字）…';
     area.disabled = Boolean(state.graded);
 
     const meta = createEl(doc, 'div', 'hsk-writing-meta');
@@ -1543,12 +2280,12 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         k.el.classList.toggle('hc-ex-badge-gold', !hit);
         k.el.textContent = `${hit ? '✓ ' : ''}${formatScriptText(k.raw, '', getDisplayPrefs().scriptMode)}`;
       }
-      counter.textContent = `Số chữ Hán: ${n} / 80 (Khung chuẩn: 70–110 chữ)`;
-      if (n < 70) statusSpan.textContent = `Còn thiếu khoảng ${70 - n} chữ Hán`;
-      else if (n <= 110) statusSpan.textContent = '✓ Đạt khung độ dài chuẩn';
-      else statusSpan.textContent = 'Đoạn văn hơi dài (> 110 chữ)';
+      counter.textContent = `字数：${n} / 80（推荐 70–110 字）`;
+      if (n < 70) statusSpan.textContent = `还差约 ${70 - n} 字`;
+      else if (n <= 110) statusSpan.textContent = '✓ 字数符合要求';
+      else statusSpan.textContent = '略超推荐字数（> 110字）';
       if (kwChips.length > 0) {
-        statusSpan.textContent += ` · Từ khóa: ${hitCount}/${kwChips.length}`;
+        statusSpan.textContent += ` · 关键词 ${hitCount}/${kwChips.length}`;
       }
     };
     updateLive();
@@ -1567,8 +2304,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     if (res) {
       const exp = createEl(doc, 'div', `hsk-review-item${res.correct ? '' : ' is-wrong'}`);
-      exp.style.marginTop = '10px';
-      appendExamText(doc, exp, `Điểm viết: ${res.score_100}/100 — ${res.feedback_vi || ''}`);
+      if (exp.style) exp.style.marginTop = '10px';
+      exp.textContent = `书写得分：${res.score_100} / 100`;
       card.appendChild(exp);
     }
 
@@ -1582,87 +2319,58 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     card.dataset.questionId = q.id;
 
     const headRow = createEl(doc, 'div', 'hsk-exam-card-top');
-    headRow.appendChild(
-      createEl(
-        doc,
-        'strong',
-        '',
-        `Câu ${q.num} · HSK 6 Viết tóm tắt 缩写 (~400 chữ Hán · 2 Pha)`,
-      ),
-    );
+    headRow.appendChild(createEl(doc, 'strong', '', `${q.num}`));
     headRow.appendChild(
       createEl(
         doc,
         'span',
         'hc-ex-badge hc-ex-badge-gold',
-        state.suoxiePhase === 'read' ? 'Pha 1/2 · Đọc bài gốc (10 phút)' : 'Pha 2/2 · Viết tóm tắt (35 phút)',
+        state.suoxiePhase === 'read' ? '第一阶段：阅读原文（10分钟）' : '第二阶段：缩写（35分钟）',
       ),
     );
     card.appendChild(headRow);
 
     const promptEl = createEl(doc, 'div', 'muted-sm');
-    promptEl.style.marginTop = '6px';
-    appendExamText(doc, promptEl, q.prompt || '');
+    if (promptEl.style) promptEl.style.marginTop = '6px';
+    appendExamText(doc, promptEl, q.prompt || '', { allowPinyin: false, enableScriptSwitch: true });
     card.appendChild(promptEl);
 
     const sourceChars = countHanzi(q.source_text || '');
 
     if (state.suoxiePhase === 'read' && !state.graded) {
-      // PHASE 1: Read original narrative (10-minute phase timer)
       const phaseBar = createEl(doc, 'div', 'hc-ex-pinyin-bar');
-      phaseBar.style.marginTop = '10px';
+      if (phaseBar.style) phaseBar.style.marginTop = '10px';
       suoxiePhaseTimerEl = createEl(
         doc,
         'span',
         'hsk-char-counter',
-        `⏱ Thời gian đọc bài gốc còn lại: ${formatClock(state.suoxieReadRemainingSec)}`,
+        `⏱ 剩余阅读时间：${formatClock(state.suoxieReadRemainingSec)}`,
       );
       phaseBar.appendChild(suoxiePhaseTimerEl);
 
-      const phaseBtns = createEl(doc, 'div', 'hsk-timer-actions');
-      if (typeof hostAdapter?.speakChinese === 'function') {
-        const spkBtn = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 Nghe bài gốc');
-        spkBtn.type = 'button';
-        spkBtn.addEventListener('click', () => hostAdapter.speakChinese(q.source_text || ''));
-        phaseBtns.appendChild(spkBtn);
-      }
-
-      const toWriteBtn = createEl(
-        doc,
-        'button',
-        'btn btn-coral-sm',
-        '✍️ Chuyển sang Pha 2: Ẩn bài gốc & Viết tóm tắt →',
-      );
+      const toWriteBtn = createEl(doc, 'button', 'btn btn-coral-sm', '✍️ 隐藏原文，开始缩写 →');
       toWriteBtn.type = 'button';
       toWriteBtn.addEventListener('click', () => {
         state.suoxiePhase = 'write';
         state.suoxieSourcePeekOpen = false;
         renderCurrentView();
       });
-      phaseBtns.appendChild(toWriteBtn);
-      phaseBar.appendChild(phaseBtns);
+      phaseBar.appendChild(toWriteBtn);
       card.appendChild(phaseBar);
 
-      const titleLine = createEl(doc, 'h4', '');
-      titleLine.style.margin = '10px 0 4px 0';
-      titleLine.appendChild(createCnSpan(doc, q.title_cn || '', '', ''));
-      if (q.title_vi) {
-        titleLine.appendChild(doc.createTextNode(` — ${q.title_vi} (${sourceChars} chữ Hán)`));
-      }
-      card.appendChild(titleLine);
-
+      // Source narrative text WITHOUT any title (pure HSK 6 format)
       const srcBox = createEl(doc, 'div', 'hsk-passage-box');
-      appendExamText(doc, srcBox, q.source_text || '', { enableScriptSwitch: true });
+      appendExamText(doc, srcBox, q.source_text || '', { allowPinyin: false, enableScriptSwitch: true });
       card.appendChild(srcBox);
 
       const bottomNext = createEl(
         doc,
         'button',
         'btn btn-coral',
-        '✍️ Đã ghi nhớ xong — Ẩn bài gốc & Bắt đầu viết 缩写 (~400 chữ)',
+        '✍️ 阅读完毕 — 隐藏原文并开始缩写（约400字）',
       );
       bottomNext.type = 'button';
-      bottomNext.style.marginTop = '8px';
+      if (bottomNext.style) bottomNext.style.marginTop = '8px';
       bottomNext.addEventListener('click', () => {
         state.suoxiePhase = 'write';
         state.suoxieSourcePeekOpen = false;
@@ -1670,25 +2378,19 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       });
       card.appendChild(bottomNext);
     } else {
-      // PHASE 2: Source text masked + ~400-char summary editor + optional self-practice peek toggle
       const maskBox = createEl(doc, 'div', 'hsk-passage-masked');
-      maskBox.style.marginTop = '10px';
+      if (maskBox.style) maskBox.style.marginTop = '10px';
       maskBox.appendChild(
-        createEl(
-          doc,
-          'div',
-          '',
-          `🔒 Bài gốc “${q.title_cn || ''}” (${sourceChars} chữ Hán) đã được ẩn đúng quy chế thi HSK 6 缩写.`,
-        ),
+        createEl(doc, 'div', '', `🔒 原文（${sourceChars} 字）已按 HSK 6 缩写规定隐藏。`),
       );
       const peekBtn = createEl(
         doc,
         'button',
         'btn btn-surface-sm',
-        state.suoxieSourcePeekOpen ? '🙈 Ẩn lại bài gốc' : '👁 Mở lại bài gốc (chế độ tự luyện)',
+        state.suoxieSourcePeekOpen ? '🙈 隐藏原文' : '👁 查看原文（练习模式）',
       );
       peekBtn.type = 'button';
-      peekBtn.style.marginTop = '8px';
+      if (peekBtn.style) peekBtn.style.marginTop = '8px';
       peekBtn.addEventListener('click', () => {
         state.suoxieSourcePeekOpen = !state.suoxieSourcePeekOpen;
         renderCurrentView();
@@ -1698,18 +2400,20 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
       if (state.suoxieSourcePeekOpen) {
         const peekBox = createEl(doc, 'div', 'hsk-passage-box');
-        appendExamText(doc, peekBox, q.source_text || '', { enableScriptSwitch: true });
+        appendExamText(doc, peekBox, q.source_text || '', { allowPinyin: false, enableScriptSwitch: true });
         card.appendChild(peekBox);
       }
 
       const area = doc.createElement('textarea');
       area.className = 'hsk-writing-area';
-      area.style.minHeight = '240px';
-      area.style.marginTop = '12px';
+      if (area.style) {
+        area.style.minHeight = '240px';
+        area.style.marginTop = '12px';
+      }
       area.rows = 12;
       area.value = state.answers[q.id] || '';
       area.placeholder =
-        'Dòng 1: Tự đặt tiêu đề ngắn (không dấu chấm cuối dòng)\nDòng 2+: Viết tóm tắt câu chuyện bằng lời văn của bạn trong 2–3 đoạn (~400 chữ Hán, khung chuẩn 320–460 chữ)...';
+        '第一行：自拟短文标题（不加句号）\n第二行起：请用自己的语言将原文缩写成400字左右的短文（推荐 320–460 字，分2–3段）…';
       area.disabled = Boolean(state.graded);
 
       const meta = createEl(doc, 'div', 'hsk-writing-meta');
@@ -1718,10 +2422,10 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
       const updateLive = () => {
         const n = countHanzi(area.value);
-        counter.textContent = `Số chữ Hán: ${n} / 400 (Khung chuẩn: 320–460 chữ)`;
-        if (n < 320) statusSpan.textContent = `Cần thêm khoảng ${320 - n} chữ Hán để vào khung chuẩn`;
-        else if (n <= 460) statusSpan.textContent = '✓ Đạt khung độ dài chuẩn 缩写 (320–460 chữ)';
-        else statusSpan.textContent = `Hơi vượt khung (${n} > 460 chữ), nên cô đọng lại`;
+        counter.textContent = `字数：${n} / 400（推荐 320–460 字）`;
+        if (n < 320) statusSpan.textContent = `还差约 ${320 - n} 字`;
+        else if (n <= 460) statusSpan.textContent = '✓ 字数符合缩写要求';
+        else statusSpan.textContent = `略超推荐字数（${n} > 460）`;
       };
       updateLive();
 
@@ -1740,8 +2444,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     if (res) {
       const exp = createEl(doc, 'div', `hsk-review-item${res.correct ? '' : ' is-wrong'}`);
-      exp.style.marginTop = '10px';
-      appendExamText(doc, exp, `Điểm 缩写: ${res.score_100}/100 — ${res.feedback_vi || ''}`);
+      if (exp.style) exp.style.marginTop = '10px';
+      exp.textContent = `缩写得分：${res.score_100} / 100`;
       card.appendChild(exp);
     }
 
@@ -1751,34 +2455,34 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   function renderExamRoomView(root) {
     const exam = state.exam;
     if (!exam) return;
+    const allowPinyin = Boolean(exam.has_pinyin);
 
     const room = createEl(doc, 'div', 'hsk-exam-room hsk-exam-scope');
-    room.setAttribute('data-exercise-scope', '1');
-    activeExamScopeEl = room;
-    unbindPeek = bindClickToPeek(room);
+    room.setAttribute('data-hsk-level', String(exam.level));
+    room.setAttribute('data-has-pinyin', allowPinyin ? '1' : '0');
     root.appendChild(room);
 
-    // 1. Sticky Top Timer & Controls Bar
+    // 1. Sticky Top Timer & Controls Bar (100% Pure Chinese — ZERO Pinyin/Vietnamese toggles!)
     const timerBar = createEl(doc, 'div', 'hsk-timer-bar');
     const leftGroup = createEl(doc, 'div', 'hsk-timer-left');
 
-    const backBtn = createEl(doc, 'button', 'btn btn-surface-sm', '← Thư viện đề');
+    const backBtn = createEl(doc, 'button', 'btn btn-surface-sm', '← 返回题库');
     backBtn.type = 'button';
     backBtn.addEventListener('click', () => {
       stopTimer();
+      stopAllAudio();
       state.view = 'catalog';
       renderCurrentView();
     });
 
-    const examTitleEl = createEl(doc, 'strong', '', exam.title_vi);
-
+    const examTitleEl = createEl(doc, 'strong', '', exam.title_cn);
     clockEl = createEl(doc, 'span', 'hsk-timer-clock', `⏱ ${formatClock(state.remainingSeconds)}`);
 
     pauseBtnEl = createEl(
       doc,
       'button',
       'btn btn-surface-sm',
-      state.timerPaused ? '▶ Tiếp tục' : '⏸ Tạm dừng',
+      state.timerPaused ? '▶ 继续' : '⏸ 暂停',
     );
     pauseBtnEl.type = 'button';
     pauseBtnEl.disabled = Boolean(state.graded);
@@ -1794,41 +2498,24 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     leftGroup.appendChild(pauseBtnEl);
 
     const rightGroup = createEl(doc, 'div', 'hsk-timer-actions');
-    const pinyinBtn = createEl(doc, 'button', 'hc-ex-pinyin-btn', '👁 Ẩn Pinyin đề thi');
-    pinyinBtn.type = 'button';
-    pinyinBtn.setAttribute('data-ex-pinyin-toggle', '1');
-    pinyinBtn.addEventListener('click', () => {
-      const next = toggleHideExercisePinyin();
-      syncExercisePinyinUi(next);
-      hostAdapter?.showToast?.(
-        next.hideExercisePinyin
-          ? 'Đã ẩn Pinyin trong đề thi — chạm vào vùng mờ để hé xem.'
-          : 'Đã hiện lại Pinyin đề thi.',
-      );
-    });
-    activePinyinBtn = pinyinBtn;
-
     const topSubmitBtn = createEl(
       doc,
       'button',
       'btn btn-coral-sm',
-      state.graded ? '↺ Làm lại đề này' : '✅ Nộp bài & Chấm điểm',
+      state.graded ? '↺ 重新作答' : '✓ 交卷评分',
     );
     topSubmitBtn.type = 'button';
+    topSubmitBtn.setAttribute('data-submit-exam-btn', '1');
     topSubmitBtn.addEventListener('click', () => {
       if (state.graded) resetCurrentExam();
       else submitCurrentExam();
     });
-
-    rightGroup.appendChild(pinyinBtn);
     rightGroup.appendChild(topSubmitBtn);
 
     timerBar.appendChild(leftGroup);
     timerBar.appendChild(rightGroup);
     room.appendChild(timerBar);
-
     updateClockDom();
-    syncExercisePinyinUi(readCurrentPrefs(hostAdapter));
 
     // 2. Exam 2-Column Layout
     const layout = createEl(doc, 'div', 'hsk-exam-layout');
@@ -1847,15 +2534,31 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       renderResultCard(mainCol, exam, state.graded);
     }
 
-    // 2b. Section Switcher (Reading / Writing)
+    // 2b. 3-Skill Section Switcher (一、听力 / 二、阅读 / 三、书写)
     const sectionNav = createEl(doc, 'div', 'hc-studio-subnav');
+
+    listeningTabBtnEl = createEl(
+      doc,
+      'button',
+      `hc-subnav-btn${state.activeSection === 'listening' ? ' active' : ''}`,
+      `一、听力 (0/${exam.listening_count})`,
+    );
+    listeningTabBtnEl.type = 'button';
+    listeningTabBtnEl.dataset.section = 'listening';
+    listeningTabBtnEl.addEventListener('click', () => {
+      if (state.activeSection === 'listening') return;
+      state.activeSection = 'listening';
+      renderCurrentView();
+    });
+
     readingTabBtnEl = createEl(
       doc,
       'button',
       `hc-subnav-btn${state.activeSection === 'reading' ? ' active' : ''}`,
-      `📖 Phần 1: Đọc hiểu (0/${exam.reading_count})`,
+      `二、阅读 (0/${exam.reading_count})`,
     );
     readingTabBtnEl.type = 'button';
+    readingTabBtnEl.dataset.section = 'reading';
     readingTabBtnEl.addEventListener('click', () => {
       if (state.activeSection === 'reading') return;
       state.activeSection = 'reading';
@@ -1866,22 +2569,33 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       doc,
       'button',
       `hc-subnav-btn${state.activeSection === 'writing' ? ' active' : ''}`,
-      `✍️ Phần 2: Viết (0/${exam.writing_count})`,
+      `三、书写 (0/${exam.writing_count})`,
     );
     writingTabBtnEl.type = 'button';
+    writingTabBtnEl.dataset.section = 'writing';
     writingTabBtnEl.addEventListener('click', () => {
       if (state.activeSection === 'writing') return;
       state.activeSection = 'writing';
       renderCurrentView();
     });
 
+    sectionNav.appendChild(listeningTabBtnEl);
     sectionNav.appendChild(readingTabBtnEl);
     sectionNav.appendChild(writingTabBtnEl);
     mainCol.appendChild(sectionNav);
 
-    // 2c. Render Questions for active section (with Part headers & shared passage deduplication)
+    // 2c. Listening Player Bar at top of 一、听力 tab
+    if (state.activeSection === 'listening') {
+      renderListeningPlayerBar(mainCol, exam);
+    }
+
+    // 2d. Render Questions for active section (Part headers in pure Chinese + shared passage deduplication without titles)
     const visibleQs =
-      state.activeSection === 'reading' ? exam.reading_questions : exam.writing_questions;
+      state.activeSection === 'listening'
+        ? exam.listening_questions || []
+        : state.activeSection === 'reading'
+          ? exam.reading_questions || []
+          : exam.writing_questions || [];
     let lastPartKey = '';
     let lastPassageId = '';
 
@@ -1891,54 +2605,38 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       if (partKey !== lastPartKey) {
         lastPartKey = partKey;
         const secHead = createEl(doc, 'div', 'hsk-section-header');
-        secHead.appendChild(createEl(doc, 'h3', '', q.part_title_vi || `Phần ${q.part}`));
-        if (q.part_title_cn) {
-          secHead.appendChild(createEl(doc, 'span', 'hc-ex-badge', q.part_title_cn));
+        secHead.appendChild(createEl(doc, 'h3', '', q.part_title_cn || `第${q.part}部分`));
+        if (q.part_instruction_cn) {
+          secHead.appendChild(createEl(doc, 'span', 'hc-ex-badge', q.part_instruction_cn));
         }
         mainCol.appendChild(secHead);
       }
 
-      // Render shared passage card ONCE when multiple questions share `q.passage_id`
-      if (q.passage_id && q.passage_text && q.passage_id !== lastPassageId) {
+      // Render shared reading passage ONCE when multiple questions share `q.passage_id` (ZERO title!)
+      if (q.section === 'reading' && q.passage_id && (q.passage_text || q.passage) && q.passage_id !== lastPassageId) {
         lastPassageId = q.passage_id;
         const pCard = createEl(doc, 'div', 'hsk-q-card');
-        const pTop = createEl(doc, 'div', 'hsk-exam-card-top');
-        const pTitle = createEl(
-          doc,
-          'strong',
-          '',
-          q.passage_title_cn
-            ? `📄 Bài đọc: ${q.passage_title_cn}`
-            : `📄 Đoạn văn chủ đề: ${q.topic || 'Đọc hiểu'}`,
-        );
-        pTop.appendChild(pTitle);
-
-        if (typeof hostAdapter?.speakChinese === 'function') {
-          const spkBtn = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 Nghe đoạn văn');
-          spkBtn.type = 'button';
-          spkBtn.addEventListener('click', () => hostAdapter.speakChinese(q.passage_text));
-          pTop.appendChild(spkBtn);
-        }
-        pCard.appendChild(pTop);
-
         const pBox = createEl(doc, 'div', 'hsk-passage-box');
-        appendExamText(doc, pBox, q.passage_text, { enableScriptSwitch: true });
+        if (pBox.style) pBox.style.margin = '0';
+        appendExamText(doc, pBox, q.passage_text || q.passage, {
+          allowPinyin,
+          enableScriptSwitch: true,
+        });
         pCard.appendChild(pBox);
 
-        // If HSK 6 Part 3 gap_sentence, also show the A–E reference sentence pool cleanly!
+        // HSK 6 Part 3 gap_sentence A–E pool (100% pure Chinese)
         if (q.type === 'gap_sentence' && q.gap_pool_5 && typeof q.gap_pool_5 === 'object') {
-          const poolTitle = createEl(doc, 'div', 'muted-sm', 'Kho 5 câu ghép A–E tham khảo cho các chỗ trống (1)–(5):');
-          poolTitle.style.marginTop = '8px';
-          pCard.appendChild(poolTitle);
-
           const poolBox = createEl(doc, 'div', 'hsk-passage-box');
-          poolBox.style.fontSize = '14px';
-          poolBox.style.lineHeight = '1.65';
+          if (poolBox.style) {
+            poolBox.style.fontSize = '14px';
+            poolBox.style.lineHeight = '1.65';
+            poolBox.style.marginTop = '10px';
+          }
           for (const key of ['A', 'B', 'C', 'D', 'E']) {
             if (!q.gap_pool_5[key]) continue;
             const ln = createEl(doc, 'div', '');
             ln.appendChild(createEl(doc, 'strong', '', `${key}. `));
-            appendExamText(doc, ln, q.gap_pool_5[key], { enableScriptSwitch: true });
+            appendExamText(doc, ln, q.gap_pool_5[key], { allowPinyin: false, enableScriptSwitch: true });
             poolBox.appendChild(ln);
           }
           pCard.appendChild(poolBox);
@@ -1947,12 +2645,14 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         mainCol.appendChild(pCard);
       }
 
-      if (q.section === 'reading') {
-        renderMcqQuestionCard(mainCol, q, state.graded ? resultMap : null);
+      if (q.section === 'listening') {
+        renderListeningQuestionCard(mainCol, q, state.graded ? resultMap : null, allowPinyin);
+      } else if (q.section === 'reading') {
+        renderReadingMcqCard(mainCol, q, state.graded ? resultMap : null, allowPinyin);
       } else if (q.type === 'word_order') {
-        renderWordOrderCard(mainCol, q, state.graded ? resultMap : null);
+        renderWordOrderCard(mainCol, q, state.graded ? resultMap : null, allowPinyin);
       } else if (q.type === 'hanzi_write' || q.type === 'fill_hanzi_context') {
-        renderShortHanziWriteCard(mainCol, q, state.graded ? resultMap : null);
+        renderShortHanziWriteCard(mainCol, q, state.graded ? resultMap : null, allowPinyin);
       } else if (q.type === 'keyword_sentence') {
         renderKeywordSentenceCard(mainCol, q, state.graded ? resultMap : null);
       } else if (q.type === 'essay_80') {
@@ -1960,22 +2660,39 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       } else if (q.type === 'suoxie') {
         renderSuoxieCard(mainCol, q, state.graded ? resultMap : null);
       } else {
-        renderMcqQuestionCard(mainCol, q, state.graded ? resultMap : null);
+        renderReadingMcqCard(mainCol, q, state.graded ? resultMap : null, allowPinyin);
       }
     }
 
-    // Bottom Navigation & Submit Bar (with mobile clearance above #appVersionBadge)
+    // Bottom Navigation & Submit Bar (100% Pure Chinese)
     const bottomBar = createEl(doc, 'div', 'hsk-catalog-toolbar');
-    bottomBar.style.marginTop = '8px';
-    bottomBar.style.paddingBottom = '24px';
+    if (bottomBar.style) {
+      bottomBar.style.marginTop = '8px';
+      bottomBar.style.paddingBottom = '24px';
+    }
 
-    if (state.activeSection === 'reading') {
-      const toWritingBtn = createEl(
-        doc,
-        'button',
-        'btn btn-indigo-sm',
-        `✍️ Chuyển sang Phần 2: Viết (${exam.writing_count} câu) →`,
-      );
+    const navStepWrap = createEl(doc, 'div', 'hsk-timer-actions');
+    if (state.activeSection === 'listening') {
+      const toReadingBtn = createEl(doc, 'button', 'btn btn-indigo-sm', '二、阅读 →');
+      toReadingBtn.type = 'button';
+      toReadingBtn.addEventListener('click', () => {
+        state.activeSection = 'reading';
+        renderCurrentView();
+        try {
+          mountEl.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        } catch {
+          // ignore
+        }
+      });
+      navStepWrap.appendChild(toReadingBtn);
+    } else if (state.activeSection === 'reading') {
+      const backListenBtn = createEl(doc, 'button', 'btn btn-surface-sm', '← 一、听力');
+      backListenBtn.type = 'button';
+      backListenBtn.addEventListener('click', () => {
+        state.activeSection = 'listening';
+        renderCurrentView();
+      });
+      const toWritingBtn = createEl(doc, 'button', 'btn btn-indigo-sm', '三、书写 →');
       toWritingBtn.type = 'button';
       toWritingBtn.addEventListener('click', () => {
         state.activeSection = 'writing';
@@ -1986,44 +2703,40 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
           // ignore
         }
       });
-      bottomBar.appendChild(toWritingBtn);
+      navStepWrap.appendChild(backListenBtn);
+      navStepWrap.appendChild(toWritingBtn);
     } else {
-      const toReadingBtn = createEl(
-        doc,
-        'button',
-        'btn btn-surface-sm',
-        '← Quay lại Phần 1: Đọc hiểu',
-      );
-      toReadingBtn.type = 'button';
-      toReadingBtn.addEventListener('click', () => {
+      const backReadBtn = createEl(doc, 'button', 'btn btn-surface-sm', '← 二、阅读');
+      backReadBtn.type = 'button';
+      backReadBtn.addEventListener('click', () => {
         state.activeSection = 'reading';
         renderCurrentView();
       });
-      bottomBar.appendChild(toReadingBtn);
+      navStepWrap.appendChild(backReadBtn);
     }
+    bottomBar.appendChild(navStepWrap);
 
     if (!state.graded) {
-      const bottomSubmitBtn = createEl(doc, 'button', 'btn btn-coral', '✅ Nộp bài & Chấm điểm ngay');
+      const bottomSubmitBtn = createEl(doc, 'button', 'btn btn-coral', '✓ 交卷评分');
       bottomSubmitBtn.type = 'button';
       bottomSubmitBtn.addEventListener('click', submitCurrentExam);
       bottomBar.appendChild(bottomSubmitBtn);
     }
     mainCol.appendChild(bottomBar);
 
-    // 2d. Sidebar Question Map (.question-nav-grid)
-    const sideTitle = createEl(doc, 'strong', '', '🗺️ Bản đồ câu hỏi');
-    progressLabelEl = createEl(doc, 'div', 'muted-sm', `Đã làm: 0/${exam.total_questions} câu`);
-    sideCol.appendChild(sideTitle);
+    // 2e. Sidebar Answer Sheet (`答题卡`) — 100% Pure Chinese
+    sideCol.appendChild(createEl(doc, 'strong', '', '答题卡'));
+    progressLabelEl = createEl(doc, 'div', 'muted-sm', `已答：0/${exam.total_questions}`);
     sideCol.appendChild(progressLabelEl);
 
-    const buildNavSection = (label, qList) => {
-      sideCol.appendChild(createEl(doc, 'div', 'muted-sm', label));
+    const buildNavSection = (labelCn, qList) => {
+      sideCol.appendChild(createEl(doc, 'div', 'muted-sm', labelCn));
       const grid = createEl(doc, 'div', 'question-nav-grid');
       for (const q of qList) {
         const nb = createEl(doc, 'button', 'qnav-btn', String(q.num));
         nb.type = 'button';
         nb.dataset.qid = q.id;
-        nb.title = `Câu ${q.num} (${q.section === 'reading' ? 'Đọc' : 'Viết'})`;
+        nb.title = `第 ${q.num} 题`;
         nb.addEventListener('click', () => {
           state.currentQuestionId = q.id;
           if (state.activeSection !== q.section) {
@@ -2047,17 +2760,18 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       sideCol.appendChild(grid);
     };
 
-    buildNavSection(`Phần Đọc (${exam.reading_count} câu)`, exam.reading_questions);
-    buildNavSection(`Phần Viết (${exam.writing_count} câu)`, exam.writing_questions);
+    buildNavSection(`一、听力 (${exam.listening_count})`, exam.listening_questions || []);
+    buildNavSection(`二、阅读 (${exam.reading_count})`, exam.reading_questions || []);
+    buildNavSection(`三、书写 (${exam.writing_count})`, exam.writing_questions || []);
 
     const sideActionBtn = createEl(
       doc,
       'button',
       state.graded ? 'btn btn-indigo-sm' : 'btn btn-coral',
-      state.graded ? '↺ Làm lại đề này' : '✅ Nộp bài & Chấm điểm',
+      state.graded ? '↺ 重新作答' : '✓ 交卷评分',
     );
     sideActionBtn.type = 'button';
-    sideActionBtn.style.width = '100%';
+    if (sideActionBtn.style) sideActionBtn.style.width = '100%';
     sideActionBtn.addEventListener('click', () => {
       if (state.graded) resetCurrentExam();
       else submitCurrentExam();
@@ -2065,6 +2779,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     sideCol.appendChild(sideActionBtn);
 
     updateNavAndProgress();
+    syncPlayingQuestionHighlight(false);
   }
 
   // ===========================================================================
@@ -2072,7 +2787,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   // ===========================================================================
   function renderCurrentView() {
     if (destroyed) return;
-    clearExamScopeBindings();
+    clearExamDomRefs();
     mountEl.textContent = '';
 
     const studioRoot = createEl(doc, 'div', 'hsk-exam-studio');
@@ -2092,6 +2807,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   function setLevel(lv) {
     const parsed = Math.max(1, Math.min(6, Number(lv) || 1));
     stopTimer();
+    stopAllAudio();
     state.level = parsed;
     state.page = 1;
     state.filter = 'all';
@@ -2107,6 +2823,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const seq = ++openSeq;
 
     stopTimer();
+    stopAllAudio();
     state.level = level;
     state.pendingOpen = { level, examNo };
     state.offlineError = null;
@@ -2129,17 +2846,43 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       state.answers = {};
       state.graded = null;
       state.reviewFilter = 'all';
-      state.activeSection = 'reading';
+      state.activeSection = 'listening';
       state.currentQuestionId = exam.questions[0]?.id || null;
-      state.remainingSeconds = (exam.duration_minutes || 40) * 60;
+      state.playingQuestionId = null;
+      state.remainingSeconds = (exam.duration_minutes || 50) * 60;
       state.timerPaused = false;
       state.startedAt = Date.now();
       state.suoxiePhase = 'read';
       state.suoxieReadRemainingSec = (exam.read_phase_minutes || 10) * 60;
       state.suoxieSourcePeekOpen = false;
+      state.voiceLabelCn = '🎙️ AI双人声（女声 Xiaoxiao · 男声 Yunxi）';
+      state.listeningState = {
+        status: 'idle',
+        phase: 'idle',
+        elapsedSec: 0,
+        estimatedTotalSec: 1,
+        progressPct: 0,
+        currentQuestionIdx: -1,
+        currentQuestionNum: null,
+        currentReadPass: 0,
+        currentSpeaker: null,
+        pauseRemainingSec: 0,
+      };
+      ensureListeningSession();
       state.view = 'exam';
       renderCurrentView();
       startExamTimer();
+
+      // Detect neural Chinese voices asynchronously without blocking exam entry
+      pickChineseNeuralVoices(800)
+        .then((voices) => {
+          if (destroyed || seq !== openSeq || state.view !== 'exam') return;
+          state.voiceLabelCn = formatPureChineseVoiceLabel(voices);
+          syncListeningPlayerDom();
+        })
+        .catch(() => {
+          // Keep default pure-Chinese voice label
+        });
     } catch {
       if (destroyed || seq !== openSeq) return;
       state.offlineError = { error: 'OFFLINE_CORPUS_NOT_CACHED', level };
@@ -2151,15 +2894,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   function destroy() {
     destroyed = true;
     stopTimer();
-    clearExamScopeBindings();
-    if (typeof unsubPrefs === 'function') {
-      try {
-        unsubPrefs();
-      } catch {
-        // ignore
-      }
-      unsubPrefs = null;
-    }
+    stopAllAudio();
+    clearExamDomRefs();
     if (mountedStudioMap.get(mountEl) === controller) {
       mountedStudioMap.delete(mountEl);
     }

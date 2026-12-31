@@ -34,12 +34,12 @@ test('PWA Assets, Manifest, Service Worker & Bottom-Left Version Badge Invariant
   assert.match(css, /@media print[\s\S]*\.version-badge/);
   assert.match(css, /bottom:\s*66px/, 'Mobile version badge must sit cleanly above bottom nav');
   assert.match(sw, /version\.json/, 'Service Worker must never stale-cache version.json');
-  assert.match(sw, /hancidian-v4\.0\.0/, 'Service Worker shell cache must be hancidian-v4.0.0');
-  assert.match(sw, /hancidian-dict-index-v4\.0\.0/, 'Service Worker dict index cache must be hancidian-dict-index-v4.0.0');
-  assert.match(sw, /hancidian-content-v4\.0\.0/, 'Service Worker content cache must be hancidian-content-v4.0.0');
+  assert.match(sw, /hancidian-v5\.0\.0/, 'Service Worker shell cache must be hancidian-v5.0.0');
+  assert.match(sw, /hancidian-dict-index-v5\.0\.0/, 'Service Worker dict index cache must be hancidian-dict-index-v5.0.0');
+  assert.match(sw, /hancidian-content-v5\.0\.0/, 'Service Worker content cache must be hancidian-content-v5.0.0');
   assert.match(sw, /alibaba-hanzii-shards-v2/, 'Service Worker must preserve alibaba-hanzii-shards-v2 cache tier');
-  assert.equal(versionJson.version, 'v4.0.0');
-  assert.equal(pkg.version, '4.0.0');
+  assert.equal(versionJson.version, 'v5.0.0');
+  assert.equal(pkg.version, '5.0.0');
 });
 
 test('Writing Board char extractor & Starter Alibaba pack integrity', () => {

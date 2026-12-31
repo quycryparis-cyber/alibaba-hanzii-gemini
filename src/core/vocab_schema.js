@@ -26,9 +26,37 @@ export const VOCAB_SHEET_HEADERS = Object.freeze([
   'srs_due_at',
   'last_reviewed_at',
   'mastery_score',
+  'note',
 ]);
 
 export const DEFAULT_NOTEBOOK = 'alibaba';
+export const DEFAULT_NOTEBOOK_LABEL = 'Sổ tay của tôi';
+export const DEFAULT_NOTEBOOK_ALIASES = Object.freeze([
+  'alibaba',
+  'default',
+  'sổ tay của tôi',
+  'so tay cua toi',
+  'my_notebook',
+  'main',
+]);
+
+export function isDefaultNotebookName(name) {
+  const raw = String(name ?? '').normalize('NFKC').trim().toLowerCase();
+  if (!raw) return true;
+  return DEFAULT_NOTEBOOK_ALIASES.includes(raw);
+}
+
+export function normalizeNotebookName(name, options = {}) {
+  if (isDefaultNotebookName(name)) {
+    return options?.forDisplay ? DEFAULT_NOTEBOOK_LABEL : DEFAULT_NOTEBOOK;
+  }
+  return cleanText(name, 64) || (options?.forDisplay ? DEFAULT_NOTEBOOK_LABEL : DEFAULT_NOTEBOOK);
+}
+
+export function isSameNotebook(a, b) {
+  if (isDefaultNotebookName(a) && isDefaultNotebookName(b)) return true;
+  return cleanText(a, 64).toLowerCase() === cleanText(b, 64).toLowerCase();
+}
 
 const PINYIN_TONE_MAP = {
   ā: 'a', á: 'a', ǎ: 'a', à: 'a',
@@ -159,7 +187,10 @@ export function normalizeVocabEntry(raw, options = {}) {
 
   const exampleCn = cleanText(raw.example_cn ?? raw.example ?? raw.sentence ?? raw['Ví dụ'] ?? '', 400);
   const exampleVi = cleanText(raw.example_vi ?? raw.example_meaning ?? raw['Dịch ví dụ'] ?? '', 400);
-  const notebook = cleanText(raw.notebook ?? raw.folder ?? defaultNotebook, 64) || defaultNotebook;
+  const note = cleanText(raw.note ?? raw.user_note ?? raw.memo ?? raw['Ghi chú'] ?? raw['Note'] ?? '', 1000);
+  const hsk = cleanText(raw.hsk ?? raw.HSK ?? '', 24);
+  const rawNotebook = cleanText(raw.notebook ?? raw.folder ?? defaultNotebook, 64) || defaultNotebook;
+  const notebook = isDefaultNotebookName(rawNotebook) ? DEFAULT_NOTEBOOK : rawNotebook;
   const source = cleanText(raw.source || defaultSource, 40) || defaultSource;
   const status = cleanText(raw.status || 'active', 20).toLowerCase() === 'archived' ? 'archived' : 'active';
 
@@ -191,6 +222,8 @@ export function normalizeVocabEntry(raw, options = {}) {
     pos,
     example_cn: exampleCn,
     example_vi: exampleVi,
+    note,
+    hsk,
     notebook,
     source,
     added_at: addedAt,
@@ -272,7 +305,9 @@ const HEADER_ALIASES = {
   traditional: ['traditional', 'trad', 'tw', 'phồn thể', '繁体'],
   pinyin: ['pinyin', 'phonetic', 'pronunciation', 'py', 'phiên âm', '拼音'],
   sino_vi: ['sino_vi', 'cn_vi', 'han_viet', 'hán việt', 'âm hán việt', 'sino', 'hv', 'hanviet'],
-  meaning_vi: ['meaning_vi', 'meaning', 'mean', 'definition', 'translation', 'explain', 'vi', 'nghĩa', 'nghĩa tiếng việt', 'ý nghĩa', 'giải thích', '释义', 'note', 'ghi chú'],
+  meaning_vi: ['meaning_vi', 'meaning', 'mean', 'definition', 'translation', 'explain', 'vi', 'nghĩa', 'nghĩa tiếng việt', 'ý nghĩa', 'giải thích', '释义'],
+  note: ['note', 'user_note', 'ghi chú', 'ghi chu', 'memo', '备注'],
+  hsk: ['hsk', 'cấp hsk', 'level'],
   pos: ['pos', 'kind', 'type', 'part_of_speech', 'từ loại', '词性'],
   example_cn: ['example_cn', 'example', 'sentence', 'ví dụ', 'vd', '例句'],
   example_vi: ['example_vi', 'example_meaning', 'dịch ví dụ'],
@@ -497,6 +532,8 @@ function _dedupAndNormalize(rawItems, opts, rejected) {
         pos: prev.pos || entry.pos,
         example_cn: prev.example_cn || entry.example_cn,
         example_vi: prev.example_vi || entry.example_vi,
+        note: prev.note || entry.note,
+        hsk: prev.hsk || entry.hsk,
       });
     }
   }
@@ -585,6 +622,9 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
     const nextPos = inc.pos || prev.pos;
     const nextExCn = inc.example_cn || prev.example_cn;
     const nextExVi = inc.example_vi || prev.example_vi;
+    const hasExplicitNote = rawNew && typeof rawNew === 'object' && Object.prototype.hasOwnProperty.call(rawNew, 'note');
+    const nextNote = inc.note || (options.allowEmptyNoteUpdate && hasExplicitNote ? '' : prev.note);
+    const nextHsk = inc.hsk || prev.hsk;
     const nextStatus = prev.status === 'archived' && options.reactivateArchived ? 'active' : prev.status;
 
     const changed =
@@ -595,6 +635,8 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
       nextPos !== prev.pos ||
       nextExCn !== prev.example_cn ||
       nextExVi !== prev.example_vi ||
+      nextNote !== prev.note ||
+      nextHsk !== prev.hsk ||
       nextStatus !== prev.status;
 
     if (changed) {
@@ -608,6 +650,8 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
         pos: nextPos,
         example_cn: nextExCn,
         example_vi: nextExVi,
+        note: nextNote,
+        hsk: nextHsk,
         status: nextStatus,
         updated_at: nowIso,
       });

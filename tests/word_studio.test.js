@@ -428,33 +428,37 @@ test('6. findCompoundsForWord(), getCuratedShowcaseWords(), and lookupWordFull()
   assert.equal(uniqueCmpW.size, fullWord.cmp.length, 'Enriched compounds must not contain duplicate words');
 });
 
-test('7. Release packaging check: v4.0.0 manifest/popup/package versions and extension release zips exist & match', () => {
+test('7. Release packaging check: v5.0.0 manifest/popup/package versions and extension release zips exist & match', () => {
   const manifestPath = path.join(ROOT_DIR, 'chrome-extension', 'manifest.json');
   const popupPath = path.join(ROOT_DIR, 'chrome-extension', 'popup.html');
   const pkgPath = path.join(ROOT_DIR, 'package.json');
+  const zipV5Path = path.join(ROOT_DIR, 'releases', 'hanzii-alibaba-extension-v5.0.0.zip');
   const zipV4Path = path.join(ROOT_DIR, 'releases', 'hanzii-alibaba-extension-v4.0.0.zip');
   const zipV3Path = path.join(ROOT_DIR, 'releases', 'hanzii-alibaba-extension-v3.0.0.zip');
   const zipV2Path = path.join(ROOT_DIR, 'releases', 'hanzii-alibaba-extension-v2.0.0.zip');
   const zipV11Path = path.join(ROOT_DIR, 'releases', 'hanzii-alibaba-extension-v1.1.0.zip');
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  assert.equal(manifest.version, '4.0.0', 'chrome-extension/manifest.json version must be 4.0.0');
+  assert.equal(manifest.version, '5.0.0', 'chrome-extension/manifest.json version must be 5.0.0');
 
   const popupHtml = fs.readFileSync(popupPath, 'utf8');
-  assert.ok(popupHtml.includes('v4.0.0'), 'chrome-extension/popup.html must contain v4.0.0');
+  assert.ok(popupHtml.includes('v5.0.0'), 'chrome-extension/popup.html must contain v5.0.0');
 
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  assert.equal(pkg.version, '4.0.0', 'package.json version must be 4.0.0');
+  assert.equal(pkg.version, '5.0.0', 'package.json version must be 5.0.0');
 
-  assert.equal(fs.existsSync(zipV4Path), true, 'releases/hanzii-alibaba-extension-v4.0.0.zip must exist');
+  assert.equal(fs.existsSync(zipV5Path), true, 'releases/hanzii-alibaba-extension-v5.0.0.zip must exist');
+  assert.equal(fs.existsSync(zipV4Path), true, 'releases/hanzii-alibaba-extension-v4.0.0.zip must remain intact');
   assert.equal(fs.existsSync(zipV3Path), true, 'releases/hanzii-alibaba-extension-v3.0.0.zip must remain intact');
   assert.equal(fs.existsSync(zipV2Path), true, 'releases/hanzii-alibaba-extension-v2.0.0.zip must remain intact');
   assert.equal(fs.existsSync(zipV11Path), true, 'releases/hanzii-alibaba-extension-v1.1.0.zip must remain intact');
 
+  const statV5 = fs.statSync(zipV5Path);
   const statV4 = fs.statSync(zipV4Path);
   const statV3 = fs.statSync(zipV3Path);
   const statV2 = fs.statSync(zipV2Path);
   const statV11 = fs.statSync(zipV11Path);
+  assert.ok(statV5.size > 4000, `v5.0.0 zip size must be > 4000 bytes (got ${statV5.size})`);
   assert.ok(statV4.size > 4000, `v4.0.0 zip size must be > 4000 bytes (got ${statV4.size})`);
   assert.ok(statV3.size > 4000, `v3.0.0 zip size must be > 4000 bytes (got ${statV3.size})`);
   assert.ok(statV2.size > 4000, `v2.0.0 zip size must be > 4000 bytes (got ${statV2.size})`);

@@ -1624,6 +1624,842 @@ html[data-theme="light"] .topic-vocab-hanzi,
 }
 
 /* ==========================================================================
+   7B. HANCIDIAN v5.0.0 — LISTENING EXAM, NOTEBOOK STUDIO 3-VIEW, LEVEL CHIPS,
+       SAVE-NOTE MODAL, LIVE TRAFFIC BADGE & HIDE-VIETNAMESE TOGGLE
+   ========================================================================== */
+
+/* 1. Hide/Show Vietnamese Lesson Button (paired beside .hc-ex-pinyin-btn) */
+.hc-ex-vi-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--hc-border-strong);
+  background: var(--hc-surface);
+  color: var(--hc-ink);
+  border-radius: 999px;
+  padding: 6px 13px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.hc-ex-vi-btn:hover {
+  border-color: var(--hc-jade-bright);
+  background: var(--hc-surface-3);
+}
+
+.hc-ex-vi-btn.active,
+.hc-ex-vi-btn[aria-pressed="true"],
+body.vp-hide-vi .hc-ex-vi-btn[data-ex-vi-toggle],
+body.vp-hide-vi .hc-ex-vi-btn[data-nb-vi-toggle] {
+  background: var(--hc-jade-deep);
+  border-color: var(--hc-jade-bright);
+  color: #FFFFFF;
+}
+
+/* 2. Clickable HSK / TOCFL Level Chips on Word Detail */
+.level-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid var(--hc-jade-border);
+  background: var(--hsk-bg);
+  color: var(--hsk-text);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+}
+
+.level-chip-btn.badge-tocfl {
+  background: var(--tocfl-bg);
+  color: var(--tocfl-text);
+  border-color: var(--hc-border-strong);
+}
+
+.level-chip-btn:hover {
+  background: var(--hc-jade-deep);
+  border-color: var(--hc-jade-bright);
+  color: #FFFFFF;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(13, 148, 136, 0.3);
+}
+
+.level-chip-btn:focus-visible {
+  outline: 2px solid var(--hc-gold);
+  outline-offset: 2px;
+}
+
+/* 3. HSK 3.0 Listening Player, Transcript Box & 300-Point Score Grid */
+.hsk-listening-player {
+  background: linear-gradient(135deg, rgba(13, 148, 136, 0.15) 0%, var(--hc-surface-2) 62%, rgba(245, 158, 11, 0.1) 100%);
+  border: 1.5px solid var(--hc-jade-border);
+  border-radius: 15px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+html[data-theme="light"] .hsk-listening-player,
+[data-theme="light"] .hsk-listening-player {
+  background: linear-gradient(135deg, #E6F7F5 0%, #FFFFFF 65%, #FEF3C7 100%);
+}
+
+.hsk-listening-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hsk-listening-status {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--hc-jade-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hsk-listening-progress {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--hc-surface-3);
+  overflow: hidden;
+  border: 1px solid var(--hc-border);
+}
+
+.hsk-listening-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--hc-jade) 0%, var(--hc-gold) 100%);
+  transition: width 0.25s ease;
+}
+
+.hsk-transcript-box {
+  background: var(--hc-surface-2);
+  border: 1px solid var(--hc-border-strong);
+  border-left: 4px solid var(--hc-jade);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.72;
+  color: var(--hc-ink);
+}
+
+.hsk-transcript-box summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--hc-jade-text);
+}
+
+.hsk-score-300-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.hsk-score-300-grid .hsk-score-box {
+  background: var(--hc-surface-2);
+  border: 1px solid var(--hc-jade-border);
+  border-radius: 12px;
+  padding: 11px 12px;
+  text-align: center;
+}
+
+/* 4. Live Presence Counter Badge & Anti-Refresh Traffic Cap Overlay */
+#liveTrafficBadge,
+.live-traffic-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--hc-surface-2);
+  border: 1px solid var(--hc-jade-border);
+  color: var(--hc-ink);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+#liveTrafficBadge.is-warn {
+  border-color: var(--hc-gold-border);
+  background: var(--hc-gold-bg);
+  color: var(--hc-gold-soft);
+}
+
+html[data-theme="light"] #liveTrafficBadge.is-warn,
+[data-theme="light"] #liveTrafficBadge.is-warn {
+  color: var(--hc-gold);
+}
+
+#liveTrafficBadge.is-blocked {
+  border-color: var(--hc-danger-border);
+  background: var(--hc-danger-bg);
+  color: var(--hc-danger-text);
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--hc-success);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+  animation: hcLivePulse 2.1s ease-in-out infinite;
+}
+
+#liveTrafficBadge.is-warn .live-dot {
+  background: var(--hc-gold);
+}
+
+#liveTrafficBadge.is-blocked .live-dot {
+  background: var(--hc-danger);
+  animation: none;
+}
+
+@keyframes hcLivePulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+  }
+  50% {
+    opacity: 0.72;
+    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0);
+  }
+}
+
+#trafficCapOverlay,
+.traffic-cap-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(8, 13, 24, 0.88);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+#trafficCapOverlay.hidden,
+.traffic-cap-overlay.hidden {
+  display: none !important;
+}
+
+.traffic-cap-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--hc-surface);
+  border: 1.5px solid var(--hc-gold-border);
+  border-radius: 20px;
+  padding: 24px 22px;
+  text-align: center;
+  box-shadow: var(--shadow);
+  color: var(--hc-ink);
+}
+
+.traffic-cap-icon {
+  font-size: 40px;
+  margin-bottom: 8px;
+}
+
+.traffic-cap-card h2 {
+  margin: 0 0 8px 0;
+  font-size: 20px;
+  color: var(--hc-ink);
+}
+
+.traffic-cap-meta {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--hc-gold-bg);
+  border: 1px solid var(--hc-gold-border);
+  color: var(--hc-ink);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+/* 5. Save Word & Personal Note Modal (#saveWordNoteModal) */
+#saveWordNoteModal .save-word-modal-panel {
+  max-width: 520px;
+}
+
+.save-word-preview {
+  background: var(--hc-surface-2);
+  border: 1px solid var(--hc-jade-border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.save-word-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.save-word-hanzi {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--hc-gold-soft);
+  line-height: 1.2;
+}
+
+html[data-theme="light"] .save-word-hanzi,
+[data-theme="light"] .save-word-hanzi {
+  color: var(--hc-gold);
+}
+
+.save-word-pinyin {
+  font-size: 14px;
+  color: var(--hc-jade-text);
+  margin-top: 4px;
+}
+
+.save-word-meaning {
+  font-size: 14px;
+  color: var(--hc-ink);
+  margin-top: 4px;
+  line-height: 1.45;
+}
+
+#saveWordNoteInput {
+  width: 100%;
+  min-height: 92px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--hc-border-strong);
+  background: var(--input-bg);
+  color: var(--hc-ink);
+  font-size: 14px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+#saveWordNoteInput:focus {
+  outline: none;
+  border-color: var(--hc-jade-bright);
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.18);
+}
+
+.save-word-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.btn-danger,
+.btn-danger-sm {
+  background: var(--hc-danger-bg);
+  border: 1px solid var(--hc-danger-border);
+  color: var(--hc-danger-text);
+  font-weight: 700;
+}
+
+.btn-danger:hover,
+.btn-danger-sm:hover {
+  background: var(--hc-danger);
+  border-color: var(--hc-danger);
+  color: #FFFFFF;
+}
+
+/* 6. Notebook Studio v5.0.0 (3 View Modes + Personal / HSK / TOCFL Switcher + Autoplay) */
+.nb-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 100%;
+}
+
+.nb-switcher {
+  background: var(--hc-surface);
+  border: 1px solid var(--hc-border);
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--shadow-sm);
+}
+
+.nb-switcher-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nb-switcher-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--hc-ink-muted);
+  margin: 0 4px 0 0;
+  min-width: 56px;
+}
+
+.nb-tab-my.active {
+  background: var(--hc-gold);
+  border-color: var(--hc-gold);
+  color: #080D18;
+}
+
+html[data-theme="light"] .nb-tab-my.active,
+[data-theme="light"] .nb-tab-my.active {
+  color: #FFFFFF;
+}
+
+.nb-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 0;
+  background: linear-gradient(135deg, rgba(13, 148, 136, 0.14) 0%, var(--hc-surface) 64%, rgba(245, 158, 11, 0.1) 100%);
+  border-color: var(--hc-jade-border);
+}
+
+html[data-theme="light"] .nb-header,
+[data-theme="light"] .nb-header {
+  background: linear-gradient(135deg, #E6F7F5 0%, #FFFFFF 64%, #FEF3C7 100%);
+}
+
+.nb-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nb-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nb-title {
+  margin: 0;
+  font-size: 19px;
+  color: var(--hc-ink);
+}
+
+.nb-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nb-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nb-quick-btn {
+  background: var(--hc-surface);
+  border: 1px solid var(--hc-border);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  color: var(--hc-ink);
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.nb-quick-btn:hover {
+  border-color: var(--hc-jade-bright);
+  background: var(--hc-surface-2);
+  transform: translateY(-1px);
+}
+
+.nb-quick-icon {
+  font-size: 22px;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--hc-jade-bg);
+  border: 1px solid var(--hc-jade-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nb-quick-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nb-quick-label {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--hc-ink);
+}
+
+.nb-quick-hint {
+  font-size: 11.5px;
+  color: var(--hc-ink-soft);
+  margin: 0;
+}
+
+.nb-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nb-search-input {
+  flex: 1;
+  min-width: 220px;
+  min-height: 40px !important;
+  height: 40px;
+  padding: 8px 12px !important;
+  font-size: 13.5px !important;
+  line-height: 1.4 !important;
+  resize: none !important;
+}
+
+.nb-view-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--hc-surface);
+  border: 1px solid var(--hc-border);
+}
+
+.nb-view-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hc-ink-soft);
+  border-radius: 9px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nb-view-btn:hover {
+  background: var(--hc-surface-2);
+  color: var(--hc-ink);
+}
+
+.nb-view-btn.active {
+  background: var(--hc-jade-deep);
+  border-color: var(--hc-jade-bright);
+  color: #FFFFFF;
+}
+
+/* 3 View Modes: Image (2-col), Cards (2-col), List (1-col) */
+.nb-view-image,
+.nb-grid-image {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.nb-view-grid,
+.nb-grid-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.nb-view-list,
+.nb-list-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nb-card {
+  background: var(--hc-surface);
+  border: 1.5px solid var(--hc-border);
+  border-radius: 15px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.nb-card:hover {
+  border-color: var(--hc-jade-border);
+}
+
+.nb-card.is-speaking {
+  border-color: var(--hc-gold);
+  background: linear-gradient(135deg, rgba(13, 148, 136, 0.18) 0%, var(--hc-surface) 60%, rgba(245, 158, 11, 0.18) 100%);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35), var(--shadow);
+}
+
+.nb-card-image {
+  padding: 0;
+  overflow: hidden;
+}
+
+.nb-card-img-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0B1221;
+  overflow: hidden;
+  cursor: pointer;
+  border-bottom: 1px solid var(--hc-border);
+}
+
+html[data-theme="light"] .nb-card-img-box,
+[data-theme="light"] .nb-card-img-box {
+  background: #EEF3F8;
+}
+
+.nb-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.nb-card-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.nb-card-image-body {
+  padding: 11px 13px 13px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nb-card-top,
+.nb-card-title-row,
+.nb-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nb-card-title-row,
+.nb-list-head {
+  justify-content: flex-start;
+}
+
+.nb-card-num {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--hc-ink-muted);
+}
+
+.nb-card-hanzi-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  color: var(--hc-gold-soft);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+html[data-theme="light"] .nb-card-hanzi-btn,
+[data-theme="light"] .nb-card-hanzi-btn {
+  color: var(--hc-gold);
+}
+
+.nb-card-hanzi-btn:hover {
+  text-decoration: underline;
+}
+
+.nb-card-py {
+  font-size: 13.5px;
+  color: var(--hc-jade-text);
+}
+
+.nb-card-vi {
+  font-size: 13.5px;
+  color: var(--hc-ink);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.nb-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--hc-border);
+}
+
+.nb-card-list {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nb-list-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nb-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.nb-note-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--hc-border-strong);
+  background: var(--hc-surface-2);
+  color: var(--hc-ink-soft);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.nb-note-chip:hover {
+  border-color: var(--hc-jade-bright);
+  color: var(--hc-ink);
+}
+
+.nb-note-chip-filled {
+  border-style: solid;
+  border-color: var(--hc-gold-border);
+  background: var(--hc-gold-bg);
+  color: var(--hc-gold-soft);
+}
+
+html[data-theme="light"] .nb-note-chip-filled,
+[data-theme="light"] .nb-note-chip-filled {
+  color: var(--hc-gold);
+}
+
+.nb-note-box {
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--hc-gold-bg);
+  border: 1px solid var(--hc-gold-border);
+  color: var(--hc-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.nb-note-box-label {
+  font-weight: 700;
+  color: var(--hc-gold-soft);
+}
+
+html[data-theme="light"] .nb-note-box-label,
+[data-theme="light"] .nb-note-box-label {
+  color: var(--hc-gold);
+}
+
+.nb-save-btn.is-saved {
+  border-color: var(--hc-jade-border);
+  background: var(--hc-jade-bg);
+  color: var(--hc-jade-text);
+}
+
+.nb-unsave-btn:hover {
+  border-color: var(--hc-danger-border);
+  background: var(--hc-danger-bg);
+  color: var(--hc-danger-text);
+}
+
+.nb-empty-state {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 24px 16px;
+}
+
+.nb-bottom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: var(--hc-surface);
+  border: 1px solid var(--hc-border);
+  box-shadow: var(--shadow-sm);
+}
+
+.nb-pagination {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nb-page-info {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--hc-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
    8. RESPONSIVE BREAKPOINTS (Tablet & Mobile 390px — Zero Horizontal Overflow)
    ========================================================================== */
 @media (max-width: 1024px) {
@@ -1682,8 +2518,104 @@ html[data-theme="light"] .topic-vocab-hanzi,
   }
 
   .hsk-opt-list,
-  .hsk-result-split {
+  .hsk-result-split,
+  .hsk-score-300-grid {
     grid-template-columns: 1fr;
+  }
+
+  .nb-quick-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .nb-view-grid,
+  .nb-grid-cards {
+    grid-template-columns: 1fr;
+  }
+
+  .nb-view-image,
+  .nb-grid-image {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .nb-card-list {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .nb-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .nb-search-input {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .nb-view-switcher {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .nb-view-btn {
+    flex: 1;
+    text-align: center;
+    padding: 6px 6px;
+    font-size: 12px;
+  }
+
+  .topbar-inner {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .brand-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .topbar-stats {
+    display: contents;
+  }
+
+  #btnTopSync {
+    order: 2;
+    flex-shrink: 0;
+  }
+
+  #btnOpenSettings {
+    order: 3;
+    flex-shrink: 0;
+  }
+
+  #liveTrafficBadge,
+  .live-traffic-badge {
+    order: 4;
+    flex: 1 0 100%;
+    justify-content: center;
+    font-size: 11.5px;
+    padding: 4px 10px;
+    max-width: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .save-word-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .save-word-actions .btn-row-tight {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .save-word-actions .btn-row-tight .btn {
+    flex: 1;
   }
 
   .topics1600-bands {
@@ -1713,7 +2645,8 @@ html[data-theme="light"] .topic-vocab-hanzi,
   /* Guarantee zero overlap with bottom mobile nav & #appVersionBadge (bottom: 66px) */
   .hsk-exam-studio,
   .hsk-exam-room,
-  .topics1600-studio {
+  .topics1600-studio,
+  .nb-studio {
     padding-bottom: 96px;
   }
 
@@ -1738,9 +2671,18 @@ html[data-theme="light"] .topic-vocab-hanzi,
     padding: 13px 12px;
   }
 
-  .hc-ex-pinyin-btn {
+  .hc-ex-pinyin-btn,
+  .hc-ex-vi-btn {
     font-size: 12px;
     padding: 5px 10px;
+  }
+
+  .nb-card-image-body {
+    padding: 9px 10px 10px 10px;
+  }
+
+  .nb-card-hanzi-btn {
+    font-size: 17.5px;
   }
 }
 
@@ -1748,7 +2690,9 @@ html[data-theme="light"] .topic-vocab-hanzi,
   .hc-soft-update-banner,
   .hsk-timer-bar,
   .hsk-exam-sidebar,
-  .topic-detail-overlay {
+  .topic-detail-overlay,
+  #liveTrafficBadge,
+  #trafficCapOverlay {
     display: none !important;
   }
 }

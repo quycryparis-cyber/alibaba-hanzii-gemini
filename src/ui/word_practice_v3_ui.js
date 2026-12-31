@@ -6,22 +6,26 @@
  *  - `renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = {})`
  *  - `renderRandomCatalogStudio(containerEl, hostAdapter = {})`
  *
- * Architectural Guarantees (HanCidian v4.0.0):
+ * Architectural Guarantees (HanCidian v5.0.0):
  *  - All app integrations flow through `hostAdapter` (`speakChinese`, `openWordDetail`,
  *    `gradeTranslation`, `recordActivity`, `showToast`, `openPronounceModal`,
  *    `switchDetailSubtab`, `startChineseListening`, `renderWordOrderPuzzleList`,
- *    `getAlibabaWords`, `getLearningWords`, `getDisplayPrefs`).
+ *    `getSavedVocab`, `getNotebookWords`, `getLearningWords`, `getDisplayPrefs`).
  *  - 100% of question prompts, context sentences, choices, and explanations render through
  *    `appendStructuredText()` (0 raw `{{py:...}}` leaks, 0-XSS, preserves Vietnamese notes
  *    like `(bụng)` / `(nho)`).
  *  - Zero loose no-hide protection on exercise containers (only `protectPinyin: true`
  *    on actual `pinyin_tone` / `pinyinRequired` choices).
  *  - Syncs `.v3-practice-scope` + `.exercise-hide-pinyin` with `toggleHideExercisePinyin()`
- *    via `subscribeDisplayPrefs()` and enables click-to-peek via `bindClickToPeek(root)`.
+ *    and `toggleHideVietnamese()` via `subscribeDisplayPrefs()` and enables click-to-peek
+ *    via `bindClickToPeek(root)`.
  *  - Tab 3 720k Random Studio includes official HSK 3.0 level selector (`Tất cả 72.000 từ`,
  *    `HSK 1`..`HSK 6`, `HSK 7–9`) wired directly into `buildRandomCatalogDrill({ hskLevel })`.
  */
 
+import {
+  loadLocalVocab,
+} from '../services/cloud_sync.js';
 import {
   appendStructuredText,
   bindClickToPeek,
@@ -30,6 +34,7 @@ import {
   refreshScriptNodesInDom,
   subscribeDisplayPrefs,
   toggleHideExercisePinyin,
+  toggleHideVietnamese,
 } from '../services/display_prefs.js';
 import {
   getDictionarySamplePool,
@@ -184,8 +189,8 @@ function runCleanup(rootEl) {
 }
 
 /**
- * Mounts the shared `👁 Ẩn/Hiện Pinyin bài tập` control bar and syncs `.exercise-hide-pinyin`
- * + `bindClickToPeek()` on `scopeEl`.
+ * Mounts the shared `👁 Ẩn/Hiện Pinyin bài tập` + `👁 Ẩn/Hiện Tiếng Việt` control bar
+ * and syncs `.exercise-hide-pinyin` + `bindClickToPeek()` on `scopeEl`.
  */
 function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintText) {
   const bar = createEl(doc, 'div', 'hc-ex-pinyin-bar');
@@ -193,23 +198,40 @@ function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintTe
     doc,
     'span',
     'muted-sm',
-    hintText || 'Chạm vào Pinyin bị mờ để hé xem từng chỗ (câu hỏi chọn thanh điệu luôn giữ rõ).',
+    hintText || 'Chạm vào Pinyin hoặc nghĩa Việt bị mờ để hé xem từng chỗ (câu chọn thanh điệu luôn giữ rõ).',
   );
+
+  const btnGroup = createEl(doc, 'div', 'hsk-timer-actions');
+
   const toggleBtn = createEl(doc, 'button', 'hc-ex-pinyin-btn', '👁 Ẩn Pinyin bài tập');
   toggleBtn.type = 'button';
   toggleBtn.setAttribute('data-ex-pinyin-toggle', '1');
   toggleBtn.setAttribute('aria-pressed', 'false');
 
+  const viToggleBtn = createEl(doc, 'button', 'hc-ex-vi-btn hc-ex-pinyin-btn', '👁 Ẩn Tiếng Việt');
+  viToggleBtn.type = 'button';
+  viToggleBtn.setAttribute('data-ex-vi-toggle', '1');
+  viToggleBtn.setAttribute('aria-pressed', 'false');
+
+  btnGroup.appendChild(toggleBtn);
+  btnGroup.appendChild(viToggleBtn);
+
   bar.appendChild(tip);
-  bar.appendChild(toggleBtn);
+  bar.appendChild(btnGroup);
 
   function syncHideState(prefs) {
     const activePrefs = prefs || readCurrentPrefs(hostAdapter);
     const hideEx = Boolean(activePrefs.hideExercisePinyin);
+    const hideVi = Boolean(activePrefs.hideVietnamese);
+
     scopeEl.classList.toggle('exercise-hide-pinyin', hideEx);
     toggleBtn.classList.toggle('active', hideEx);
     toggleBtn.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
     toggleBtn.textContent = hideEx ? '👁 Hiện Pinyin bài tập' : '👁 Ẩn Pinyin bài tập';
+
+    viToggleBtn.classList.toggle('active', hideVi);
+    viToggleBtn.setAttribute('aria-pressed', hideVi ? 'true' : 'false');
+    viToggleBtn.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
   }
 
   toggleBtn.addEventListener('click', () => {
@@ -219,6 +241,16 @@ function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintTe
       hostAdapter?.showToast?.('Đã ẩn Pinyin trong bài tập — chạm trực tiếp vào chữ mờ để hé xem!');
     } else {
       hostAdapter?.showToast?.('Đã hiện lại Pinyin trong bài tập.');
+    }
+  });
+
+  viToggleBtn.addEventListener('click', () => {
+    const next = toggleHideVietnamese();
+    syncHideState(next);
+    if (next.hideVietnamese) {
+      hostAdapter?.showToast?.('Đã ẩn nghĩa Tiếng Việt — chạm trực tiếp vào chữ mờ để hé xem!');
+    } else {
+      hostAdapter?.showToast?.('Đã hiện lại nghĩa Tiếng Việt.');
     }
   });
 
@@ -1621,7 +1653,7 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
   containerEl.textContent = '';
 
   const state = {
-    source: 'catalog', // 'catalog' | 'alibaba' | 'learning'
+    source: 'catalog', // 'catalog' | 'notebook' | 'learning'
     hskLevel: '', // '' | '1'..'6' | '7-9'
     count: 10,
     drill: null,
@@ -1699,7 +1731,7 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
   const sourcePills = createEl(doc, 'div', 'v3-studio-pills');
   const sourceDefs = [
     { id: 'catalog', label: 'Toàn kho 72.000 từ' },
-    { id: 'alibaba', label: 'Sổ tay alibaba' },
+    { id: 'notebook', label: 'Sổ tay của tôi' },
     { id: 'learning', label: 'Từ đang học' },
   ];
   const srcBtns = new Map();
@@ -1770,24 +1802,32 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
     }
   }
 
+  function readSavedNotebookWords() {
+    if (typeof hostAdapter?.getSavedVocab === 'function') {
+      return hostAdapter.getSavedVocab() || [];
+    }
+    if (typeof hostAdapter?.getNotebookWords === 'function') {
+      return hostAdapter.getNotebookWords() || [];
+    }
+    return loadLocalVocab().filter((w) => w && w.status !== 'archived');
+  }
+
   function resolveSourceWords() {
     if (state.source === 'catalog' && state.hskLevel) {
       sourceNote.classList.add('hidden');
       return [];
     }
 
-    const alibabaWords = typeof hostAdapter?.getAlibabaWords === 'function'
-      ? hostAdapter.getAlibabaWords() || []
-      : [];
+    const savedWords = readSavedNotebookWords();
 
-    if (state.source === 'alibaba') {
-      if (alibabaWords.length > 0) {
+    if (state.source === 'notebook') {
+      if (savedWords.length > 0) {
         sourceNote.classList.add('hidden');
-        return alibabaWords;
+        return savedWords;
       }
       sourceNote.textContent = state.hskLevel
-        ? `Sổ tay alibaba chưa có từ nào — đang lấy từ chuẩn HSK ${state.hskLevel}.`
-        : 'Sổ tay alibaba chưa có từ nào — đang tạm lấy mẫu từ Toàn kho 72.000 từ.';
+        ? `Sổ tay của tôi chưa có từ nào — đang lấy từ chuẩn HSK ${state.hskLevel}.`
+        : 'Sổ tay của tôi chưa có từ nào — đang tạm lấy mẫu từ Toàn kho 72.000 từ.';
       sourceNote.classList.remove('hidden');
       return state.hskLevel ? [] : getDictionarySamplePool(240);
     }
@@ -1795,7 +1835,7 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
     if (state.source === 'learning') {
       const learningWords = typeof hostAdapter?.getLearningWords === 'function'
         ? hostAdapter.getLearningWords() || []
-        : alibabaWords.filter((w) => {
+        : savedWords.filter((w) => {
             const mastery = Number(w?.mastery ?? w?.srs?.reps ?? 0);
             return mastery < 3;
           });

@@ -1,6 +1,6 @@
-const CACHE_NAME = 'hancidian-v4.0.0';
-const DICT_INDEX_CACHE = 'hancidian-dict-index-v4.0.0';
-const CONTENT_CACHE = 'hancidian-content-v4.0.0';
+const CACHE_NAME = 'hancidian-v5.0.0';
+const DICT_INDEX_CACHE = 'hancidian-dict-index-v5.0.0';
+const CONTENT_CACHE = 'hancidian-content-v5.0.0';
 const DICT_SHARDS_CACHE = 'alibaba-hanzii-shards-v2';
 const PRESERVED_CACHES = new Set([
   CACHE_NAME,
@@ -33,6 +33,8 @@ const SHELL_ASSETS = [
   './src/services/word_studio_engine.js',
   './src/services/procedural_exercise_engine.js',
   './src/services/hsk3_exam_engine.js',
+  './src/services/hsk_audio_engine.js',
+  './src/services/traffic_guard.js',
   './src/services/web_image_loader.js',
   './src/services/homework_ai.js',
   './src/services/reminder_streak.js',
@@ -41,6 +43,7 @@ const SHELL_ASSETS = [
   './src/ui/word_practice_v3_ui.js',
   './src/ui/hsk_exam_studio_ui.js',
   './src/ui/study_topics_1600_ui.js',
+  './src/ui/notebook_studio_ui.js',
   './src/ui/vanphong_badge_ui.js',
 ];
 
@@ -69,9 +72,10 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Never cache version.json, live Google APIs, or external Wikipedia/Wikimedia image APIs
+  // Never cache version.json, live Google APIs, Cloudflare traffic API, or external Wikipedia/Wikimedia image APIs
   if (
     url.pathname.endsWith('/version.json') ||
+    url.pathname.includes('/api/traffic/') ||
     url.hostname.includes('googleapis.com') ||
     url.hostname.includes('script.google.com') ||
     url.hostname.includes('wikipedia.org') ||
@@ -136,10 +140,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Study Topics (1,600) & HSK 3.0 Exam Corpora (HSK 4-6): lazy versioned content cache-first
+  // Study Topics (1,600), HSK 3.0 Exam Corpora (Listening + Reading/Writing) & HSK Audio MP3s: lazy versioned content cache-first
   if (
     url.origin === self.location.origin &&
-    (url.pathname.includes('/data/study/') || url.pathname.includes('/data/exams/'))
+    (url.pathname.includes('/data/study/') ||
+      url.pathname.includes('/data/exams/') ||
+      url.pathname.includes('/assets/audio/'))
   ) {
     event.respondWith(
       caches.open(CONTENT_CACHE).then((cache) =>

@@ -37,6 +37,7 @@ import {
   getDisplayPrefs,
   subscribeDisplayPrefs,
   toggleHideExercisePinyin,
+  toggleHideVietnamese,
 } from '../services/display_prefs.js';
 
 export const STUDY_PROGRESS_STORAGE_KEY = 'hancidian_study_progress_v4';
@@ -552,9 +553,13 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
   let searchDebounceTimer = null;
   let unsubPrefs = null;
   let unbindModalPeek = null;
+  let unbindGridPeek = null;
   let activeOverlayEl = null;
   let activeModalPanelEl = null;
   let activeModalPinyinBtn = null;
+  let activeModalViBtn = null;
+  let activeGridPinyinBtn = null;
+  let activeGridViBtn = null;
 
   const state = {
     loading: true,
@@ -568,17 +573,31 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     openTopic: null,
   };
 
+  function syncPinyinBtnNode(btn, hideEx) {
+    if (!btn) return;
+    btn.classList.toggle('active', hideEx);
+    btn.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
+    btn.textContent = hideEx ? '👁 Hiện Pinyin' : '👁 Ẩn Pinyin';
+  }
+
+  function syncViBtnNode(btn, hideVi) {
+    if (!btn) return;
+    btn.classList.toggle('active', hideVi);
+    btn.setAttribute('aria-pressed', hideVi ? 'true' : 'false');
+    btn.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
+  }
+
   function syncModalPinyinUi(prefs) {
     const activePrefs = prefs || readCurrentPrefs(hostAdapter);
     const hideEx = Boolean(activePrefs.hideExercisePinyin);
+    const hideVi = Boolean(activePrefs.hideVietnamese);
     if (activeModalPanelEl) {
       activeModalPanelEl.classList.toggle('exercise-hide-pinyin', hideEx);
     }
-    if (activeModalPinyinBtn) {
-      activeModalPinyinBtn.classList.toggle('active', hideEx);
-      activeModalPinyinBtn.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
-      activeModalPinyinBtn.textContent = hideEx ? '👁 Hiện Pinyin' : '👁 Ẩn Pinyin';
-    }
+    syncPinyinBtnNode(activeModalPinyinBtn, hideEx);
+    syncViBtnNode(activeModalViBtn, hideVi);
+    syncPinyinBtnNode(activeGridPinyinBtn, hideEx);
+    syncViBtnNode(activeGridViBtn, hideVi);
   }
 
   unsubPrefs = subscribeDisplayPrefs((prefs) => {
@@ -601,6 +620,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     activeOverlayEl = null;
     activeModalPanelEl = null;
     activeModalPinyinBtn = null;
+    activeModalViBtn = null;
   }
 
   function onKeyDown(ev) {
@@ -666,7 +686,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     headInfo.appendChild(cnRow);
 
     if (topic.d) {
-      const desc = createEl(doc, 'p', 'muted-sm', topic.d);
+      const desc = createEl(doc, 'p', 'muted-sm vp-vi', topic.d);
       desc.style.margin = '6px 0 0 0';
       headInfo.appendChild(desc);
     }
@@ -676,11 +696,27 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     const pyToggleBtn = createEl(doc, 'button', 'hc-ex-pinyin-btn', '👁 Ẩn Pinyin');
     pyToggleBtn.type = 'button';
     pyToggleBtn.setAttribute('data-ex-pinyin-toggle', '1');
+    pyToggleBtn.setAttribute('aria-pressed', 'false');
     pyToggleBtn.addEventListener('click', () => {
       const next = toggleHideExercisePinyin();
       syncModalPinyinUi(next);
     });
     activeModalPinyinBtn = pyToggleBtn;
+
+    const viToggleBtn = createEl(doc, 'button', 'hc-ex-vi-btn hc-ex-pinyin-btn', '👁 Ẩn Tiếng Việt');
+    viToggleBtn.type = 'button';
+    viToggleBtn.setAttribute('data-ex-vi-toggle', '1');
+    viToggleBtn.setAttribute('aria-pressed', 'false');
+    viToggleBtn.addEventListener('click', () => {
+      const next = toggleHideVietnamese();
+      syncModalPinyinUi(next);
+      if (next.hideVietnamese) {
+        hostAdapter?.showToast?.('Đã ẩn nghĩa Tiếng Việt — chạm trực tiếp vào chữ mờ để hé xem!');
+      } else {
+        hostAdapter?.showToast?.('Đã hiện lại nghĩa Tiếng Việt.');
+      }
+    });
+    activeModalViBtn = viToggleBtn;
 
     const closeBtn = createEl(doc, 'button', 'btn btn-surface-sm', '✕');
     closeBtn.type = 'button';
@@ -688,6 +724,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     closeBtn.addEventListener('click', closeModal);
 
     headControls.appendChild(pyToggleBtn);
+    headControls.appendChild(viToggleBtn);
     headControls.appendChild(closeBtn);
     head.appendChild(headControls);
     panel.appendChild(head);
@@ -952,10 +989,21 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
   // ===========================================================================
   function renderMainStudio() {
     if (destroyed) return;
+    if (typeof unbindGridPeek === 'function') {
+      try {
+        unbindGridPeek();
+      } catch {
+        // ignore
+      }
+      unbindGridPeek = null;
+    }
+    activeGridPinyinBtn = null;
+    activeGridViBtn = null;
     mountEl.textContent = '';
 
     const root = createEl(doc, 'div', 'topics1600-studio');
     mountEl.appendChild(root);
+    unbindGridPeek = bindClickToPeek(root);
 
     const totalCount = state.dataset?.total || state.dataset?.total_topics || 1600;
     const completedCount = state.completedIds.size;
@@ -1183,6 +1231,31 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
             : 'Không tìm thấy chủ đề nào khớp từ khóa.',
         ),
       );
+
+      const toolbarRight = createEl(doc, 'div', 'hsk-timer-actions');
+      const gridPyBtn = createEl(doc, 'button', 'hc-ex-pinyin-btn', '👁 Ẩn Pinyin');
+      gridPyBtn.type = 'button';
+      gridPyBtn.setAttribute('data-ex-pinyin-toggle', '1');
+      gridPyBtn.setAttribute('aria-pressed', 'false');
+      gridPyBtn.addEventListener('click', () => {
+        const next = toggleHideExercisePinyin();
+        syncModalPinyinUi(next);
+      });
+      activeGridPinyinBtn = gridPyBtn;
+
+      const gridViBtn = createEl(doc, 'button', 'hc-ex-vi-btn hc-ex-pinyin-btn', '👁 Ẩn Tiếng Việt');
+      gridViBtn.type = 'button';
+      gridViBtn.setAttribute('data-ex-vi-toggle', '1');
+      gridViBtn.setAttribute('aria-pressed', 'false');
+      gridViBtn.addEventListener('click', () => {
+        const next = toggleHideVietnamese();
+        syncModalPinyinUi(next);
+      });
+      activeGridViBtn = gridViBtn;
+
+      toolbarRight.appendChild(gridPyBtn);
+      toolbarRight.appendChild(gridViBtn);
+
       if (state.query || state.category !== 'all' || state.band !== 'all') {
         const clearBtn = createEl(doc, 'button', 'btn btn-surface-sm', '↺ Xóa bộ lọc');
         clearBtn.type = 'button';
@@ -1193,8 +1266,11 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
           state.page = 1;
           renderMainStudio();
         });
-        resultsMeta.appendChild(clearBtn);
+        toolbarRight.appendChild(clearBtn);
       }
+
+      resultsMeta.appendChild(toolbarRight);
+      syncModalPinyinUi(readCurrentPrefs(hostAdapter));
 
       resultsMount.textContent = '';
 
@@ -1230,7 +1306,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
         topWrap.appendChild(titleCn);
 
         if (topic.d) {
-          const desc = createEl(doc, 'p', 'topic-desc', topic.d);
+          const desc = createEl(doc, 'p', 'topic-desc vp-vi', topic.d);
           desc.style.marginTop = '6px';
           topWrap.appendChild(desc);
         }
@@ -1368,6 +1444,16 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
       searchDebounceTimer = null;
     }
     closeModal();
+    if (typeof unbindGridPeek === 'function') {
+      try {
+        unbindGridPeek();
+      } catch {
+        // ignore
+      }
+      unbindGridPeek = null;
+    }
+    activeGridPinyinBtn = null;
+    activeGridViBtn = null;
     doc.removeEventListener?.('keydown', onKeyDown);
     if (typeof unsubPrefs === 'function') {
       try {

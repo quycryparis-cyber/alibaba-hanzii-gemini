@@ -292,7 +292,7 @@ test('enrichWordWithGemini caches Gemini enrichment & falls back across model ch
 test('Offline Homework Pack generates 8 CULTURAL_TOPICS, 5 MC quizzes, 4 VI->ZH translation tasks, and rich Cultural Reading', async () => {
   assert.equal(CULTURAL_TOPICS.length, 8);
   assert.ok(CULTURAL_TOPICS.some((t) => t.label.includes('Nét độc lạ Trung Quốc')));
-  assert.ok(CULTURAL_TOPICS.some((t) => t.label.includes('Alibaba')));
+  assert.ok(CULTURAL_TOPICS.some((t) => t.label.includes('Thương mại điện tử & Kinh doanh')));
 
   const sampleWords = [
     { hanzi: '供应商', pinyin: 'gōngyìngshāng', meaning_vi: 'nhà cung cấp' },

@@ -1,7 +1,7 @@
 {
   "name": "HanCidian 汉典 — Từ điển Trung–Việt 72.000 từ & 600 Đề HSK 3.0",
   "short_name": "HanCidian",
-  "description": "HanCidian 汉典 — Từ điển Trung–Việt 72.000 từ, 600 Đề Thi Thử HSK 3.0 (Đọc & Viết), 1.600 Chủ đề HSK 3.0, 720.000 bài tập 0-AI & đồng bộ sổ tay 'alibaba' với AI Gemini.",
+  "description": "HanCidian 汉典 — Từ điển Trung–Việt 72.000 từ, 600 Đề Thi Thử HSK 3.0 (Nghe · Đọc · Viết), 1.600 Chủ đề HSK 3.0, 720.000 bài tập 0-AI & Sổ tay cá nhân đồng bộ với AI Gemini.",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#080D18",

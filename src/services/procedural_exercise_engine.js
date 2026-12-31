@@ -2,7 +2,7 @@
  * Tier 1 (0-Token) — Procedural Exercise Engine (720,000+ Base Exercises & Infinite 0-AI Variants)
  * Pure ES Module · 0 external dependencies · Browser & Node 20+ compatible · < 2 ms/word target.
  *
- * Powers AlibabaHanziiGemini v3.0.0:
+ * Powers HanCidian Procedural Exercise Engine v5.0.0:
  *  - Deterministic Mulberry32 PRNG seeded per word + variant seed (`SEED #XXXX`)
  *  - 10-profile Level-2 POS Classifier covering all 72,000 dictionary entries
  *  - >= 44 combinatorial context frames x 12 Subject/Time/Place/Tone slots
@@ -338,7 +338,7 @@ const BUILTIN_FALLBACK_POOL = [
   { w: '图书馆', py: 'túshūguǎn', hv: 'ĐỒ THƯ QUÁN', vi: 'thư viện đọc sách' },
   { w: '咖啡馆', py: 'kāfēiguǎn', hv: 'CA PHÊ QUÁN', vi: 'quán cà phê' },
   { w: '大学生', py: 'dàxuéshēng', hv: 'ĐẠI HỌC SINH', vi: 'sinh viên đại học' },
-  { w: '阿里巴巴', py: 'Ālǐbābā', hv: 'A LÝ BA BA', vi: 'sàn thương mại Alibaba' },
+  { w: '跨境电商', py: 'kuàjìng diànshāng', hv: 'KHÓA CẢNH ĐIỆN THƯƠNG', vi: 'thương mại điện tử xuyên biên giới' },
   { w: '电子商务', py: 'diànzǐ shāngwù', hv: 'ĐIỆN TỬ THƯƠNG VỤ', vi: 'thương mại điện tử' },
   ...ORTHOGONAL_MATCH_BACKUPS,
 ];
@@ -1061,9 +1061,9 @@ function buildProfileFrames(profile, ctx) {
         },
         {
           tag: 'thuong_mai', fam: 'va_2',
-          cn: `跟阿里巴巴供应商对接时，最好提前${w}清楚。`,
-          py: `Gēn Ālǐbābā gōngyìngshāng duìjiē shí, zuìhǎo tíqián ${py} qīngchu.`,
-          vi: `Khi làm việc với nhà cung cấp Alibaba, tốt nhất nên ${shortVi} rõ từ sớm.`,
+          cn: `跟海外供应商对接时，最好提前${w}清楚。`,
+          py: `Gēn hǎiwài gōngyìngshāng duìjiē shí, zuìhǎo tíqián ${py} qīngchu.`,
+          vi: `Khi làm việc với nhà cung cấp quốc tế, tốt nhất nên ${shortVi} rõ từ sớm.`,
         },
         {
           tag: 'nghi_van', fam: 'va_3',
@@ -1540,9 +1540,9 @@ const UNIVERSAL_FRAME_FNS = [
   }),
   ({ w, py, shortVi, s1 }) => ({
     tag: 'thuong_mai', fam: 'u_b2b_1',
-    cn: `在阿里巴巴洽谈合作时，${s1.cn}经常会用到“${w}”。`,
-    py: `Zài Ālǐbābā qiàtán hézuò shí, ${s1.py} jīngcháng huì yòngdào "${py}".`,
-    vi: `Khi trao đổi hợp tác trên Alibaba, ${s1.vi} thường xuyên dùng đến "${shortVi}".`,
+    cn: `在商务洽谈合作时，${s1.cn}经常会用到“${w}”。`,
+    py: `Zài shāngwù qiàtán hézuò shí, ${s1.py} jīngcháng huì yòngdào "${py}".`,
+    vi: `Khi trao đổi hợp tác kinh doanh, ${s1.vi} thường xuyên dùng đến "${shortVi}".`,
   }),
   ({ w, py, shortVi, s1 }) => ({
     tag: 'phu_dinh', fam: 'u_neg_1',

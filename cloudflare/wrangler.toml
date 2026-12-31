@@ -1,0 +1,19 @@
+# HanCidian v5.0.0 — Cloudflare Worker Traffic Guard Configuration
+# Quick deploy steps:
+#   1. cd cloudflare
+#   2. npx wrangler kv namespace create TRAFFIC_KV
+#   3. Paste the returned `id` below, then run: npx wrangler deploy
+
+name = "hancidian-traffic-guard"
+main = "worker.js"
+compatibility_date = "2025-12-01"
+
+[vars]
+HOURLY_VISIT_CAP = "300"
+TZ_OFFSET_HOURS = "7"
+ALLOWED_ORIGINS = "*"
+
+[[kv_namespaces]]
+binding = "TRAFFIC_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+preview_id = "REPLACE_WITH_YOUR_PREVIEW_KV_NAMESPACE_ID"

@@ -44,6 +44,7 @@ import {
   getLoadedExamCorpusLevels,
   gradeHsk3Exam,
   hydrateExamCorpus,
+  hydrateListeningCorpus,
   loadHskExamHistory,
   saveHskExamAttempt,
 } from '../src/services/hsk3_exam_engine.js';
@@ -81,6 +82,11 @@ const TOPICS_1600 = readJson(path.join(STUDY_DIR, 'topics_1600.json'));
 const CORPUS_4 = readJson(path.join(EXAMS_DIR, 'hsk4_order_corpus.json'));
 const CORPUS_5 = readJson(path.join(EXAMS_DIR, 'hsk5_corpus.json'));
 const CORPUS_6 = readJson(path.join(EXAMS_DIR, 'hsk6_corpus.json'));
+const LISTEN_123 = readJson(path.join(EXAMS_DIR, 'hsk123_listening_corpus.json'));
+const LISTEN_456 = readJson(path.join(EXAMS_DIR, 'hsk456_listening_corpus.json'));
+
+const VI_ACCENT_RE = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ]/;
+const PINYIN_MARK_RE = /\{\{py:|[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]/i;
 
 function hydrateAllV4Data() {
   _resetDictionaryForTests();
@@ -550,50 +556,121 @@ test('6. Dynamic Homework Generator: 2-word notebook at HSK 2 achieves >= 82% di
 });
 
 // ============================================================================
-// TEST 7: 600 HSK 3.0 Exams (Catalog 6x100, Representative Builds 1..6, Offline Error)
+// TEST 7: 600 HSK 3.0 Full 3-Skill Exams (Listening + Reading + Writing)
 // ============================================================================
-test('7. 600 HSK 3.0 Exams: catalog 6x100, 0 Listening, exact 30/35/40/55/55/51 counts, LRU cap & OFFLINE_CORPUS_NOT_CACHED', async () => {
+test('7. 600 HSK 3.0 3-Skill Exams: catalog 6x100, exact L+R+W counts, 0 VI in exam paper, Pinyin HSK1-2 only, 100/N scoring, LRU=3 & OFFLINE_CORPUS_NOT_CACHED', async () => {
   hydrateAllV4Data();
   _resetHskExamHistoryForTests();
   clearExamCorpusCache();
 
-  const expectedCounts = { 1: 30, 2: 35, 3: 40, 4: 55, 5: 55, 6: 51 };
+  const expectedCounts = {
+    1: { listening: 20, reading: 20, writing: 10, total: 50, hasPinyin: true },
+    2: { listening: 25, reading: 25, writing: 10, total: 60, hasPinyin: true },
+    3: { listening: 30, reading: 30, writing: 10, total: 70, hasPinyin: false },
+    4: { listening: 35, reading: 40, writing: 15, total: 90, hasPinyin: false },
+    5: { listening: 40, reading: 45, writing: 10, total: 95, hasPinyin: false },
+    6: { listening: 45, reading: 50, writing: 1, total: 96, hasPinyin: false },
+  };
 
   // 7a. Catalog check across all 6 levels = 600 exams
   let totalCatalog = 0;
   for (let lv = 1; lv <= 6; lv += 1) {
     const cat = getHskExamCatalog(lv);
     assert.equal(cat.length, 100, `HSK ${lv} catalog must have 100 exams`);
-    assert.equal(cat[0].total_questions, expectedCounts[lv]);
+    assert.equal(cat[0].total_questions, expectedCounts[lv].total);
     totalCatalog += cat.length;
   }
   assert.equal(totalCatalog, 600);
 
-  // 7b. LRU cap check (MAX_EXAM_CORPORA = 2)
-  assert.equal(MAX_EXAM_CORPORA, 2);
+  // 7b. LRU cap check (MAX_EXAM_CORPORA = 3)
+  assert.equal(MAX_EXAM_CORPORA, 3);
+  hydrateListeningCorpus('listen_123', LISTEN_123);
   hydrateExamCorpus(4, CORPUS_4);
   hydrateExamCorpus(5, CORPUS_5);
   hydrateExamCorpus(6, CORPUS_6);
-  assert.equal(getLoadedExamCorpusLevels().length, 2, 'LRU cache must cap loaded exam corpora at 2');
-  assert.deepEqual(getLoadedExamCorpusLevels(), [5, 6]);
+  assert.equal(getLoadedExamCorpusLevels().length, 3, 'LRU cache must cap loaded exam corpora at 3');
+  assert.deepEqual(getLoadedExamCorpusLevels(), [4, 5, 6]);
 
-  // 7c. Build representative exams for HSK 1..6
+  // 7c. Build representative 3-skill exams for HSK 1..6 & verify purity + 100/N scoring
   const corpora = { 4: CORPUS_4, 5: CORPUS_5, 6: CORPUS_6 };
   for (let lv = 1; lv <= 6; lv += 1) {
     clearExamCorpusCache();
+    hydrateListeningCorpus(lv <= 3 ? 'listen_123' : 'listen_456', lv <= 3 ? LISTEN_123 : LISTEN_456);
     if (lv >= 4) hydrateExamCorpus(lv, corpora[lv]);
+    const exp = expectedCounts[lv];
     const res = await buildHsk3Exam(lv, lv * 10 + 1);
     assert.equal(res.ok, true, `HSK ${lv} build failed`);
     const exam = res.exam;
-    assert.equal(exam.has_listening, false);
-    assert.equal(exam.listening_count, 0);
-    assert.equal(exam.total_questions, expectedCounts[lv]);
-    assert.equal(exam.questions.length, expectedCounts[lv]);
+    assert.equal(exam.has_listening, true);
+    assert.equal(exam.has_pinyin, exp.hasPinyin);
+    assert.equal(exam.listening_count, exp.listening);
+    assert.equal(exam.reading_count, exp.reading);
+    assert.equal(exam.writing_count, exp.writing);
+    assert.equal(exam.total_questions, exp.total);
+    assert.equal(exam.questions.length, exp.total);
+    assert.equal(exam.listening_questions.length, exp.listening);
+    assert.equal(exam.reading_questions.length, exp.reading);
+    assert.equal(exam.writing_questions.length, exp.writing);
+
+    // Pure Chinese sections & questions: 0 Vietnamese diacritics, 0 Pinyin on HSK 3-6
+    for (const sec of exam.sections) {
+      for (const s of [sec.title_cn, sec.title, sec.label]) {
+        if (typeof s === 'string') {
+          assert.equal(VI_ACCENT_RE.test(s.replace(/\{\{py:[^}]*\}\}/g, '')), false, `HSK ${lv} section has Vietnamese: ${s}`);
+        }
+      }
+    }
+    for (const q of exam.questions) {
+      const fields = [
+        q.part_title_cn,
+        q.part_instruction_cn,
+        q.prompt,
+        q.passage,
+        q.passage_text,
+        q.question_cn,
+        q.source_text,
+        ...(Array.isArray(q.options) ? q.options : []),
+        ...(Array.isArray(q.transcript_turns) ? q.transcript_turns.map((t) => t?.text || '') : []),
+      ];
+      for (const f of fields) {
+        if (typeof f !== 'string' || !f) continue;
+        assert.equal(
+          VI_ACCENT_RE.test(f.replace(/\{\{py:[^}]*\}\}/g, '')),
+          false,
+          `HSK ${lv} ${q.id} leaked Vietnamese text: ${f.slice(0, 60)}`,
+        );
+        if (lv >= 3) {
+          assert.equal(PINYIN_MARK_RE.test(f), false, `HSK ${lv} ${q.id} leaked Pinyin: ${f.slice(0, 60)}`);
+        }
+      }
+      if (lv >= 3) {
+        assert.ok(!q.prompt_py && !q.question_py && !q.pinyin, `HSK ${lv} ${q.id} must have 0 Pinyin props`);
+      }
+    }
+    for (const lq of exam.listening_questions) {
+      const expectedOptLen = lq.type === 'listening_tf' ? 2 : 4;
+      assert.equal(lq.options.length, expectedOptLen);
+      assert.equal(new Set(lq.options).size, expectedOptLen);
+      assert.ok(lq.options.includes(lq.answer));
+    }
     for (const rq of exam.reading_questions) {
       assert.equal(rq.options.length, 4);
       assert.equal(new Set(rq.options).size, 4);
       assert.ok(rq.options.includes(rq.answer));
     }
+
+    // Verify 100 / N scoring formula for Listening & Reading + total_score_300
+    const oneCorrectAnswers = {
+      [exam.listening_questions[0].id]: exam.listening_questions[0].answer,
+      [exam.reading_questions[0].id]: exam.reading_questions[0].answer,
+    };
+    const oneGrade = gradeHsk3Exam(exam, oneCorrectAnswers);
+    assert.equal(oneGrade.listening_score_100, Number((100 / exp.listening).toFixed(1)));
+    assert.equal(oneGrade.reading_score_100, Number((100 / exp.reading).toFixed(1)));
+    assert.equal(
+      oneGrade.total_score_300,
+      Number((oneGrade.listening_score_100 + oneGrade.reading_score_100 + oneGrade.writing_score_100).toFixed(1)),
+    );
   }
 
   // 7d. Offline uncached corpus check -> graceful OFFLINE_CORPUS_NOT_CACHED
@@ -616,12 +693,13 @@ test('7. 600 HSK 3.0 Exams: catalog 6x100, 0 Listening, exact 30/35/40/55/55/51 
 // ============================================================================
 // TEST 8: 5-Step Offline Anti-Gaming Grader (gradeHsk3Exam) & History Storage
 // ============================================================================
-test('8. gradeHsk3Exam 5-Step Grader: Trad == Simp, Gate A <= 25, Gate B <= 40, Sample >= 85 & History persistence', async () => {
+test('8. gradeHsk3Exam 5-Step Grader: Trad == Simp, Gate A <= 25, Gate B <= 40, Sample >= 85, total_score_300 & History persistence', async () => {
   hydrateAllV4Data();
   _resetHskExamHistoryForTests();
   clearExamCorpusCache();
 
   // 8a. HSK 5: Traditional == Simplified + Sample >= 85 + Gate A repetition cap <= 25
+  hydrateListeningCorpus('listen_456', LISTEN_456);
   hydrateExamCorpus(5, CORPUS_5);
   const res5 = await buildHsk3Exam(5, 7);
   assert.equal(res5.ok, true);
@@ -630,7 +708,7 @@ test('8. gradeHsk3Exam 5-Step Grader: Trad == Simp, Gate A <= 25, Gate B <= 40, 
   const simpAnswers5 = {};
   const tradAnswers5 = {};
   for (const q of exam5.questions) {
-    if (q.section === 'reading') {
+    if (q.section === 'listening' || q.section === 'reading') {
       simpAnswers5[q.id] = q.answer;
       tradAnswers5[q.id] = q.answer;
     } else if (q.type === 'word_order') {
@@ -644,7 +722,10 @@ test('8. gradeHsk3Exam 5-Step Grader: Trad == Simp, Gate A <= 25, Gate B <= 40, 
 
   const gradeSimp5 = gradeHsk3Exam(exam5, simpAnswers5);
   const gradeTrad5 = gradeHsk3Exam(exam5, tradAnswers5);
+  assert.equal(gradeSimp5.listening_score_100, 100);
+  assert.equal(gradeSimp5.reading_score_100, 100);
   assert.equal(gradeTrad5.writing_score_100, gradeSimp5.writing_score_100, 'Traditional writing must score identically to Simplified');
+  assert.equal(gradeTrad5.total_score_300, gradeSimp5.total_score_300);
   assert.equal(gradeTrad5.total_score_200, gradeSimp5.total_score_200);
   assert.ok(gradeSimp5.writing_score_100 >= 85, `HSK 5 sample essays must score >= 85, got ${gradeSimp5.writing_score_100}`);
 
@@ -663,6 +744,7 @@ test('8. gradeHsk3Exam 5-Step Grader: Trad == Simp, Gate A <= 25, Gate B <= 40, 
 
   // 8b. HSK 6 Suoxie: Sample >= 85, Gate B verbatim copy <= 40, Gate A repetition <= 25
   clearExamCorpusCache();
+  hydrateListeningCorpus('listen_456', LISTEN_456);
   hydrateExamCorpus(6, CORPUS_6);
   const res6 = await buildHsk3Exam(6, 12);
   assert.equal(res6.ok, true);
@@ -688,8 +770,10 @@ test('8. gradeHsk3Exam 5-Step Grader: Trad == Simp, Gate A <= 25, Gate B <= 40, 
     id: exam5.id,
     level: 5,
     examNo: 7,
+    listening_score_100: gradeSimp5.listening_score_100,
     reading_score_100: gradeSimp5.reading_score_100,
     writing_score_100: gradeSimp5.writing_score_100,
+    total_score_300: gradeSimp5.total_score_300,
     total_score_200: gradeSimp5.total_score_200,
     total_score_100: gradeSimp5.total_score_100,
     passed: gradeSimp5.passed,
@@ -702,7 +786,7 @@ test('8. gradeHsk3Exam 5-Step Grader: Trad == Simp, Gate A <= 25, Gate B <= 40, 
   assert.equal(history[0].id, exam5.id);
   const cat5 = getHskExamCatalog(5);
   assert.equal(cat5[6].attempts, 1);
-  assert.equal(cat5[6].best_score_200, gradeSimp5.total_score_200);
+  assert.equal(cat5[6].best_score_300, gradeSimp5.total_score_300);
   assert.equal(cat5[6].passed, true);
   _resetHskExamHistoryForTests();
 });
@@ -772,7 +856,7 @@ test('10. >= 4 bilingual examples + usage_notes/grammar_guide/common_mistakes_vi
 // ============================================================================
 // TEST 11: Zero-Wipe Storage & Service Worker Preservation
 // ============================================================================
-test('11. Zero-Wipe Storage & SW: preserves legacy vocab/notes/prefs/shards keys and adds hancidian-content-v4.0.0', () => {
+test('11. Zero-Wipe Storage & SW: preserves legacy vocab/notes/prefs/shards keys and adds hancidian-content-v5.0.0', () => {
   assert.equal(DEFAULT_NOTEBOOK, 'alibaba');
   assert.equal(V3_STORAGE_KEYS.DISPLAY_PREFS, 'alibaba_display_prefs_v3');
 
@@ -784,20 +868,20 @@ test('11. Zero-Wipe Storage & SW: preserves legacy vocab/notes/prefs/shards keys
 
   const sw = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
   assert.ok(sw.includes('alibaba-hanzii-shards-v2'), 'sw.js must preserve alibaba-hanzii-shards-v2');
-  assert.ok(sw.includes('hancidian-v4.0.0'), 'sw.js must declare hancidian-v4.0.0');
-  assert.ok(sw.includes('hancidian-content-v4.0.0'), 'sw.js must declare hancidian-content-v4.0.0');
+  assert.ok(sw.includes('hancidian-v5.0.0'), 'sw.js must declare hancidian-v5.0.0');
+  assert.ok(sw.includes('hancidian-content-v5.0.0'), 'sw.js must declare hancidian-content-v5.0.0');
 });
 
 // ============================================================================
-// TEST 12: Chrome Extension v4.0.0 & Release Zip Packaging
+// TEST 12: Chrome Extension v5.0.0 & Release Zip Packaging
 // ============================================================================
-test('12. Chrome Extension v4.0.0: manifest, Jade/Amber Arial popup, v4.0.0 zip & 3 legacy zips preserved', () => {
+test('12. Chrome Extension v5.0.0: manifest, Jade/Amber Arial popup, v5.0.0 zip & 4 legacy zips preserved', () => {
   const manifest = readJson(path.join(ROOT_DIR, 'chrome-extension', 'manifest.json'));
   const popupHtml = fs.readFileSync(path.join(ROOT_DIR, 'chrome-extension', 'popup.html'), 'utf8');
   const popupCss = fs.readFileSync(path.join(ROOT_DIR, 'chrome-extension', 'popup.css'), 'utf8');
 
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '4.0.0');
+  assert.equal(manifest.version, '5.0.0');
   assert.ok(manifest.name.includes('HanCidian Sync'), `Unexpected extension name: ${manifest.name}`);
   assert.ok(manifest.host_permissions.includes('https://hanzii.net/*'), 'manifest must keep https://hanzii.net/*');
   assert.ok(
@@ -806,12 +890,13 @@ test('12. Chrome Extension v4.0.0: manifest, Jade/Amber Arial popup, v4.0.0 zip 
   );
   assert.equal(Array.isArray(manifest.content_scripts) && manifest.content_scripts.length, 2);
 
-  assert.ok(popupHtml.includes('HanCidian') && popupHtml.includes('v4.0.0'));
+  assert.ok(popupHtml.includes('HanCidian') && popupHtml.includes('v5.0.0'));
   assert.ok(popupCss.includes('#0D9488'), 'popup.css must use Scholar Jade #0D9488');
   assert.ok(popupCss.includes('#F59E0B'), 'popup.css must use Amber Gold #F59E0B');
   assert.match(popupCss, /font-family:\s*Arial/i);
 
   for (const zipName of [
+    'hanzii-alibaba-extension-v5.0.0.zip',
     'hanzii-alibaba-extension-v4.0.0.zip',
     'hanzii-alibaba-extension-v3.0.0.zip',
     'hanzii-alibaba-extension-v2.0.0.zip',
