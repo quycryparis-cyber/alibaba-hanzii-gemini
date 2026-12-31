@@ -1,11 +1,14 @@
-const CACHE_NAME = 'hancidian-v7.0.0';
-const DICT_INDEX_CACHE = 'hancidian-dict-index-v7.0.0';
-const CONTENT_CACHE = 'hancidian-content-v7.0.0';
+const APP_VERSION = 'v8.0.0';
+const CACHE_NAME = 'hancidian-v8.0.0';
+const DICT_INDEX_CACHE = 'hancidian-dict-index-v8.0.0';
+const CONTENT_CACHE = 'hancidian-content-v8.0.0';
+const VOCAB_IMAGE_CACHE = 'hancidian-vocab-images-v8';
 const DICT_SHARDS_CACHE = 'alibaba-hanzii-shards-v2';
 const PRESERVED_CACHES = new Set([
   CACHE_NAME,
   DICT_INDEX_CACHE,
   CONTENT_CACHE,
+  VOCAB_IMAGE_CACHE,
   DICT_SHARDS_CACHE,
   'hancidian-tts-v7',
   'alibaba-hanzii-dict-v2.0.0',
@@ -23,6 +26,7 @@ const SHELL_ASSETS = [
   './src/styles_v4_hancidian.css',
   './src/styles_v6_tet2027.css',
   './src/styles_v7.css',
+  './src/styles_v8.css',
   './src/app.js',
   './src/core/runtime_config.js',
   './src/core/vocab_schema.js',
@@ -37,6 +41,8 @@ const SHELL_ASSETS = [
   './src/services/auto_translate_engine.js',
   './src/services/writing_board.js',
   './src/services/dict_engine.js',
+  './src/services/sense_example_engine.js',
+  './src/services/grammar_realism_engine.js',
   './src/services/display_prefs.js',
   './src/services/word_studio_engine.js',
   './src/services/procedural_exercise_engine.js',
@@ -58,6 +64,7 @@ const SHELL_ASSETS = [
   './src/ui/pronunciation_studio_ui.js',
   './src/ui/gmail_sync_modal.js',
   './src/ui/vanphong_badge_ui.js',
+  './src/ui/v8_lexicon_browser_ui.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -84,6 +91,27 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+
+  // Cloudflare R2 100% WebP vocabulary images (/api/vocab-image): cache-first for instant repeat & offline display
+  if (
+    url.pathname.includes('/api/vocab-image') &&
+    !url.pathname.includes('/api/vocab-image/stats')
+  ) {
+    event.respondWith(
+      caches.open(VOCAB_IMAGE_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((resp) => {
+            if (resp && resp.status === 200) {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          });
+        })
+      )
+    );
+    return;
+  }
 
   // Never cache version.json, live Cloudflare Worker APIs, Google APIs, or external image search APIs
   if (
@@ -142,8 +170,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Dictionary indices, s2t_map & hsk3_levels: versioned index cache-first
-  if (url.origin === self.location.origin && url.pathname.includes('/data/dict/')) {
+  // Dictionary indices, v8 mega lexicon JSONs, s2t_map & hsk3_levels: versioned index cache-first
+  if (
+    url.origin === self.location.origin &&
+    (url.pathname.includes('/data/dict/') || url.pathname.includes('/data/dict_v8/'))
+  ) {
     event.respondWith(
       caches.open(DICT_INDEX_CACHE).then((cache) =>
         cache.match(req).then((cached) => {

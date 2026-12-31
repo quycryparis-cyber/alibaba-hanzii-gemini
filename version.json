@@ -1,6 +1,7 @@
 {
-  "version": "v7.0.0",
-  "batch": "7.0-neural-xiaoxiao-yunxi-syn-ant-7.2m-hsk-vi-dsp-pronunciation-multinotebook-gmail-sync",
+  "version": "v8.0.0",
+  "batch": "8.0-mega-dictionary-multi-sense-10ex-idioms-5808-colloquial-2027-r2-webp-100pct",
   "app_name": "HanCidian 汉典",
-  "updated_at": "2027-01-01T00:05:00+07:00"
+  "updated_at": "2027-01-02T00:00:00+07:00",
+  "notes": "HanCidian v8.0.0: 78.000+ từ đa nghĩa (>=10 ví dụ/từng nghĩa), 5.808 Thành ngữ, 2.034 Khẩu ngữ 2027, Ngữ pháp thực chiến & 100% ảnh minh họa WebP từ Cloudflare R2."
 }

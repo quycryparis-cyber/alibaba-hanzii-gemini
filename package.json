@@ -1,9 +1,9 @@
 {
   "name": "alibaba-hanzii-gemini",
-  "version": "7.0.0",
+  "version": "8.0.0",
   "private": true,
   "type": "module",
-  "description": "HanCidian — Tu dien Trung-Viet 72.000 tu, 600 de thi thu HSK 3.0 Nghe-Doc-Viet thuan Trung, 1.600 chu de hoc tap, So tay HSK/TOCFL & Google Sheet tab rieng",
+  "description": "HanCidian v8.0.0 — Tu dien Trung-Viet 78.000+ tu da nghia (>=10 vi du/nghia), 5.808 Thanh ngu, 2.034 Khau ngu 2027, 100% anh WebP Cloudflare R2, 600 de thi thu HSK 3.0 & 1.600 chu de hoc tap",
   "scripts": {
     "test": "node --test tests/*.test.js",
     "verify": "node --test tests/*.test.js"

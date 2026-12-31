@@ -68,12 +68,15 @@ import {
   enrichWordWithGemini,
   ensureFullIndexLoaded,
   formatScriptText,
+  getColloquial2027Catalog,
   getCuratedShowcaseWords,
   getDictMeta,
+  getIdiomsCatalog,
   getIndexEntrySync,
   getLookupCount,
   getRadicalsList,
   getUserNotes,
+  getV8LexiconStats,
   initDictionary,
   lookupWordFull,
   searchBilingual,
@@ -81,6 +84,13 @@ import {
   toSimplified,
   toTraditional,
 } from './services/dict_engine.js';
+import {
+  ensureTenExamplesPerSense,
+  getAllSenseExamplesFlat,
+} from './services/sense_example_engine.js';
+import {
+  buildR2VocabImageUrl,
+} from './services/web_image_loader.js';
 import {
   CULTURAL_TOPICS,
   askTutorOrTranslate,
@@ -157,6 +167,10 @@ import {
   attachVanPhongAuditBadge,
   renderVanPhongWidget,
 } from './ui/vanphong_badge_ui.js';
+import {
+  renderColloquial2027Explorer,
+  renderIdiomsExplorer,
+} from './ui/v8_lexicon_browser_ui.js';
 import {
   auditChineseNaturalness,
   cleanDictGlossNatural,
@@ -252,6 +266,7 @@ const state = {
   quizScore: { correct: 0, total: 0, answered: new Set() },
   fcIndex: 0,
   fcFlipped: false,
+  fcShowImage: true,
   writingTasks: [],
   writingWordIdx: 0,
   writingCharIdx: 0,
@@ -260,6 +275,7 @@ const state = {
 
   // Tab & Dictionary state
   activeTab: 'dict',
+  activeDictSubView: 'home', // 'home' | 'detail' | 'idioms' | 'colloquial'
   searchMode: 'auto', // 'auto' | 'cn' | 'vi'
   currentWord: null,
   currentWordPack: null,
@@ -268,6 +284,7 @@ const state = {
   currentMwIdx: 0,
   currentDetailSubtab: 'vocab',
   detailReturnTab: 'dict',
+  detailReturnSubView: 'home',
   detailWritingBoard: null,
   detailHanziCharIdx: 0,
 
@@ -316,7 +333,50 @@ const state = {
   modalPronounceStudio: null,
   gmailSyncModal: null,
   unsubExercisePinyinPrefs: null,
+  v8IdiomsCtrl: null,
+  v8ColloquialCtrl: null,
 };
+
+function getEffectiveWorkerUrlForImages() {
+  return String(state.settings?.workerUrl || state.trafficWorkerUrl || '').trim();
+}
+
+function buildOfflineVocabSvgUri(word, badgeLabel = 'HanCidian') {
+  const safeWord = escapeHtml(String(word || '汉典').trim().slice(0, 10));
+  const safeBadge = escapeHtml(String(badgeLabel || 'HanCidian').trim().slice(0, 18));
+  const fontSize = safeWord.length >= 6 ? 26 : (safeWord.length >= 4 ? 32 : 42);
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" width="320" height="200">` +
+    `<rect x="0" y="0" width="320" height="200" rx="14" fill="#0F172A"/>` +
+    `<rect x="6" y="6" width="308" height="188" rx="10" fill="none" stroke="#14B8A6" stroke-opacity="0.48" stroke-width="1.5"/>` +
+    `<rect x="14" y="14" width="118" height="22" rx="11" fill="#0D9488" fill-opacity="0.24"/>` +
+    `<text x="73" y="29" text-anchor="middle" fill="#FCD34D" font-size="11" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="700">${safeBadge}</text>` +
+    `<text x="160" y="114" text-anchor="middle" fill="#F1F5F9" font-size="${fontSize}" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="700">${safeWord}</text>` +
+    `</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function attachR2WebpImg(imgEl, hanzi, { alt = '', badgeLabel = 'HanCidian', lazy = true, fallbackLabel = '' } = {}) {
+  if (!imgEl) return;
+  const word = String(hanzi || '').trim();
+  const fallbackUri = buildOfflineVocabSvgUri(fallbackLabel || word || '汉典', badgeLabel);
+  const r2Url = word ? buildR2VocabImageUrl(word, getEffectiveWorkerUrlForImages()) : '';
+  imgEl.alt = alt;
+  imgEl.loading = lazy ? 'lazy' : 'eager';
+  imgEl.decoding = 'async';
+  imgEl.referrerPolicy = 'no-referrer';
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (r2Url && !isOffline) {
+    imgEl.onerror = () => {
+      imgEl.onerror = null;
+      imgEl.src = fallbackUri;
+    };
+    imgEl.src = r2Url;
+  } else {
+    imgEl.onerror = null;
+    imgEl.src = fallbackUri;
+  }
+}
 
 const HANZI_ANY_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const STRUCTURED_PY_SPLIT_RE = /(\{\{py:[^}]+\}\})/g;
@@ -767,13 +827,18 @@ function downloadReminderIcsFile() {
    ========================================================================== */
 function updateDictStatusPill() {
   const meta = getDictMeta();
-  const total = Math.max(meta?.total_entries || 0, meta?.indexed_entries || 0);
+  const v8Stats = getV8LexiconStats();
+  const total = Math.max(
+    meta?.total_entries || 0,
+    meta?.indexed_entries || 0,
+    v8Stats?.total_indexed_words || 0,
+  );
   const label = total >= 1000
     ? `${formatNumberVi(total)} từ Trung–Việt`
     : 'Từ điển Trung–Việt & Sổ tay';
   const compactCount = total >= 1000
     ? `${formatNumberVi(total)} từ`
-    : '72.000 từ';
+    : '78.000+ từ';
   if ($('dictStatusPill')) $('dictStatusPill').textContent = label;
   if ($('topDictCount')) $('topDictCount').textContent = compactCount;
 }
@@ -1174,10 +1239,67 @@ function switchTab(tabName, opts = {}) {
 }
 
 function showDictHomeView() {
+  state.activeDictSubView = 'home';
   $('dictDetailView')?.classList.add('hidden');
+  $('v8IdiomsPanel')?.classList.add('hidden');
+  $('v8ColloquialPanel')?.classList.add('hidden');
   $('dictHomeView')?.classList.remove('hidden');
   hideAllAutocomplete();
   renderStreakUI();
+}
+
+function openV8IdiomsExplorer() {
+  if (state.activeTab !== 'dict') {
+    switchTab('dict');
+  }
+  state.activeDictSubView = 'idioms';
+  $('dictHomeView')?.classList.add('hidden');
+  $('dictDetailView')?.classList.add('hidden');
+  $('v8ColloquialPanel')?.classList.add('hidden');
+  $('v8IdiomsPanel')?.classList.remove('hidden');
+  hideAllAutocomplete();
+
+  const mountEl = $('v8IdiomsMount');
+  if (mountEl) {
+    if (!state.v8IdiomsCtrl) {
+      state.v8IdiomsCtrl = renderIdiomsExplorer(mountEl, {
+        getIdiomsCatalog: (opts) => getIdiomsCatalog(opts),
+        openWordDetail: (word) => openWordDetail(word, { returnTab: 'dict', returnSubView: 'idioms' }),
+        speakChinese: (text) => speakChinese(text, 0.88),
+        workerUrl: getEffectiveWorkerUrlForImages(),
+      });
+    } else {
+      state.v8IdiomsCtrl.refresh();
+    }
+  }
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+function openV8Colloquial2027Explorer() {
+  if (state.activeTab !== 'dict') {
+    switchTab('dict');
+  }
+  state.activeDictSubView = 'colloquial';
+  $('dictHomeView')?.classList.add('hidden');
+  $('dictDetailView')?.classList.add('hidden');
+  $('v8IdiomsPanel')?.classList.add('hidden');
+  $('v8ColloquialPanel')?.classList.remove('hidden');
+  hideAllAutocomplete();
+
+  const mountEl = $('v8ColloquialMount');
+  if (mountEl) {
+    if (!state.v8ColloquialCtrl) {
+      state.v8ColloquialCtrl = renderColloquial2027Explorer(mountEl, {
+        getColloquial2027Catalog: (opts) => getColloquial2027Catalog(opts),
+        openWordDetail: (word) => openWordDetail(word, { returnTab: 'dict', returnSubView: 'colloquial' }),
+        speakChinese: (text) => speakChinese(text, 0.88),
+        workerUrl: getEffectiveWorkerUrlForImages(),
+      });
+    } else {
+      state.v8ColloquialCtrl.refresh();
+    }
+  }
+  window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 function openModal(modalId) {
@@ -1269,20 +1391,38 @@ function renderAutocomplete(query, containerEl) {
     btn.type = 'button';
     btn.className = 'ac-item';
     btn.setAttribute('role', 'option');
-    btn.innerHTML = `
-      <div class="ac-left">
-        <div class="ac-top-line">
-          ${renderCnHtml(item.w, { tradText: item.tr || '', className: 'ac-hanzi' })}
-          ${item.py ? `<span class="ac-pinyin vp-pinyin">${escapeHtml(item.py)}</span>` : ''}
-          ${item.hv ? `<span class="ac-hv vp-sinovi">[${escapeHtml(item.hv)}]</span>` : ''}
-        </div>
-        <div class="ac-vi vp-vi">${escapeHtml(item.vi || '(Bấm để xem chi tiết đầy đủ)')}</div>
+
+    const thumbImg = document.createElement('img');
+    thumbImg.className = 'search-item-thumb';
+    attachR2WebpImg(thumbImg, item.w, {
+      alt: '',
+      badgeLabel: item.is_idiom ? '成语' : (item.is_colloquial ? '2027' : 'HanCidian'),
+      lazy: true,
+    });
+
+    const leftDiv = document.createElement('div');
+    leftDiv.className = 'ac-left';
+    leftDiv.innerHTML = `
+      <div class="ac-top-line">
+        ${renderCnHtml(item.w, { tradText: item.tr || '', className: 'ac-hanzi' })}
+        ${item.py ? `<span class="ac-pinyin vp-pinyin">${escapeHtml(item.py)}</span>` : ''}
+        ${item.hv ? `<span class="ac-hv vp-sinovi">[${escapeHtml(item.hv)}]</span>` : ''}
       </div>
-      <div class="ac-right">
-        ${item.hsk ? `<span class="ac-hsk">${escapeHtml(item.hsk)}</span>` : ''}
-        ${item.in_notebook ? `<span class="ac-saved">🔖 Đã lưu</span>` : ''}
-      </div>
+      <div class="ac-vi vp-vi">${escapeHtml(item.vi || '(Bấm để xem chi tiết đầy đủ)')}</div>
     `;
+
+    const rightDiv = document.createElement('div');
+    rightDiv.className = 'ac-right';
+    rightDiv.innerHTML = `
+      ${item.is_idiom ? `<span class="ac-hsk">🏮 Thành ngữ</span>` : ''}
+      ${item.is_colloquial ? `<span class="ac-hsk">💬 2027</span>` : ''}
+      ${item.hsk ? `<span class="ac-hsk">${escapeHtml(item.hsk)}</span>` : ''}
+      ${item.in_notebook ? `<span class="ac-saved">🔖 Đã lưu</span>` : ''}
+    `;
+
+    btn.appendChild(thumbImg);
+    btn.appendChild(leftDiv);
+    btn.appendChild(rightDiv);
     btn.addEventListener('click', () => openWordDetail(item.w));
     containerEl.appendChild(btn);
   });
@@ -1293,18 +1433,22 @@ function renderAutocomplete(query, containerEl) {
 /* ==========================================================================
    FULL WORD DETAIL VIEW (Matching Screenshots 1 & 2)
    ========================================================================== */
-async function openWordDetail(hanzi, { returnTab = null, initialSubtab = 'vocab' } = {}) {
+async function openWordDetail(hanzi, { returnTab = null, initialSubtab = 'vocab', returnSubView = null } = {}) {
   const clean = String(hanzi || '').trim();
   if (!clean) return;
 
   hideAllAutocomplete();
   state.detailReturnTab = returnTab || state.activeTab || 'dict';
+  state.detailReturnSubView = returnSubView || (state.activeDictSubView === 'idioms' || state.activeDictSubView === 'colloquial' ? state.activeDictSubView : 'home');
 
   // Ensure Dict tab is visible and show Detail view
   if (state.activeTab !== 'dict') {
     switchTab('dict');
   }
+  state.activeDictSubView = 'detail';
   $('dictHomeView')?.classList.add('hidden');
+  $('v8IdiomsPanel')?.classList.add('hidden');
+  $('v8ColloquialPanel')?.classList.add('hidden');
   $('dictDetailView')?.classList.remove('hidden');
   if ($('detailSearchInput')) $('detailSearchInput').value = clean;
 
@@ -2008,70 +2152,133 @@ function renderPhoneticLine(w, activePy) {
   el.innerHTML = parts.join(' ');
 }
 
-function renderPosDefinitions(w, pack = null) {
-  const wrap = $('detailPosDefs');
-  wrap.innerHTML = '';
+function resolveIdiomToneBadge(tone) {
+  if (tone === 'praise') return { cls: 'tone-praise', label: '褒义 · Khen ngợi' };
+  if (tone === 'criticism') return { cls: 'tone-criticism', label: '贬义 · Phê phán' };
+  return { cls: 'tone-neutral', label: '中性 · Trung tính' };
+}
 
-  const basePosDefs = Array.isArray(w.pos_defs) && w.pos_defs.length > 0
-    ? w.pos_defs.map((g) => ({
+function renderV8LexiconBanners(wrap, w) {
+  const idiomMeta = w.idiom_meta || (w.is_idiom ? w : null);
+  if (idiomMeta && (w.is_idiom || w.idiom_meta)) {
+    const banner = document.createElement('div');
+    banner.className = 'v8-idiom-banner';
+    const toneInfo = resolveIdiomToneBadge(idiomMeta.tone);
+    const headRow = document.createElement('div');
+    headRow.className = 'sense-header-row';
+    headRow.style.marginBottom = '2px';
+    const left = document.createElement('div');
+    left.className = 'sense-header-left';
+    const badgeMain = document.createElement('span');
+    badgeMain.className = 'hc-ex-badge hc-ex-badge-gold';
+    badgeMain.textContent = '🏮 Thành ngữ (成语)';
+    const toneEl = document.createElement('span');
+    toneEl.className = `v8-tone-badge ${toneInfo.cls}`;
+    toneEl.textContent = toneInfo.label;
+    left.appendChild(badgeMain);
+    left.appendChild(toneEl);
+    headRow.appendChild(left);
+    banner.appendChild(headRow);
+
+    if (idiomMeta.literal_vi) {
+      const lit = document.createElement('div');
+      lit.className = 'v8-lex-meaning-line vp-vi';
+      lit.innerHTML = `<span class="v8-meaning-label">Nghĩa đen: </span>${escapeHtml(idiomMeta.literal_vi)}`;
+      banner.appendChild(lit);
+    }
+    if (idiomMeta.fig_vi) {
+      const fig = document.createElement('div');
+      fig.className = 'v8-lex-meaning-line vp-vi';
+      fig.innerHTML = `<span class="v8-meaning-label">Nghĩa bóng: </span>${escapeHtml(idiomMeta.fig_vi)}`;
+      banner.appendChild(fig);
+    }
+    if (idiomMeta.origin_hint) {
+      const ori = document.createElement('div');
+      ori.className = 'v8-lex-hint vp-vi';
+      ori.textContent = `📜 Xuất xứ / Điển tích: ${idiomMeta.origin_hint}`;
+      banner.appendChild(ori);
+    }
+    wrap.appendChild(banner);
+  }
+
+  const colMeta = w.colloquial_meta || (w.is_colloquial ? w : null);
+  if (colMeta && (w.is_colloquial || w.colloquial_meta)) {
+    const banner = document.createElement('div');
+    banner.className = 'v8-colloquial-banner';
+    const headRow = document.createElement('div');
+    headRow.className = 'sense-header-row';
+    headRow.style.marginBottom = '2px';
+    const left = document.createElement('div');
+    left.className = 'sense-header-left';
+    const yrBadge = document.createElement('span');
+    yrBadge.className = 'v8-year-badge is-2027';
+    yrBadge.textContent = `🆕 ${colMeta.year_tag || '2027'}`;
+    left.appendChild(yrBadge);
+    if (colMeta.register) {
+      const regBadge = document.createElement('span');
+      regBadge.className = 'v8-register-badge';
+      regBadge.textContent = `💬 ${colMeta.register}`;
+      left.appendChild(regBadge);
+    }
+    headRow.appendChild(left);
+    banner.appendChild(headRow);
+
+    if (colMeta.formal_equiv) {
+      const formalEl = document.createElement('div');
+      formalEl.className = 'v8-lex-formal';
+      formalEl.innerHTML = `<span>Văn viết tương đương: </span><span class="v8-formal-val">${renderCnHtml(colMeta.formal_equiv)}</span>`;
+      banner.appendChild(formalEl);
+    }
+    if (colMeta.usage_tip_vi) {
+      const tipEl = document.createElement('div');
+      tipEl.className = 'v8-lex-hint vp-vi';
+      tipEl.textContent = `💡 Mẹo dùng khẩu ngữ: ${colMeta.usage_tip_vi}`;
+      banner.appendChild(tipEl);
+    }
+    wrap.appendChild(banner);
+  }
+}
+
+function getEnsuredPosDefsV8(w, pack = null) {
+  const packDefs = Array.isArray(pack?.pos_defs) && pack.pos_defs.length > 0 ? pack.pos_defs : null;
+  if (
+    packDefs &&
+    packDefs.every((g) => Array.isArray(g.items) && g.items.length > 0 && g.items.every((it) => Array.isArray(it.examples) && it.examples.length >= 10))
+  ) {
+    return packDefs;
+  }
+
+  const basePosDefs = Array.isArray(packDefs || w.pos_defs) && (packDefs || w.pos_defs).length > 0
+    ? (packDefs || w.pos_defs).map((g) => ({
         ...g,
         items: Array.isArray(g.items)
           ? g.items.map((it) => ({ ...it, examples: Array.isArray(it.examples) ? it.examples.slice() : [] }))
           : [],
       }))
     : (w.vi
-        ? [{ pos: 'Nghĩa tiếng Việt', items: [{ vi: w.vi, cn_gloss: '', examples: [] }] }]
-        : [{ pos: 'Nghĩa cốt lõi', items: [{ vi: pack?.vi || 'Bấm nút ✨ AI ở trên để Gemini phân tích chuyên sâu thêm cho từ này.', cn_gloss: '', examples: [] }] }]);
+        ? [{ pos: w.pos || 'Nghĩa tiếng Việt', items: [{ vi: w.vi, cn_gloss: '', examples: [] }] }]
+        : [{ pos: 'Nghĩa cốt lõi', items: [{ vi: pack?.vi || w.w || 'Bấm nút ✨ AI ở trên để Gemini phân tích chuyên sâu thêm cho từ này.', cn_gloss: '', examples: [] }] }]);
 
-  if (!basePosDefs[0].items || basePosDefs[0].items.length === 0) {
-    basePosDefs[0].items = [{ vi: pack?.vi || w.vi || w.w, cn_gloss: '', examples: [] }];
+  const enriched = ensureTenExamplesPerSense(w, basePosDefs);
+  if (pack && typeof pack === 'object') {
+    pack.pos_defs = enriched;
   }
+  return enriched;
+}
 
-  // Merge original examples + pack.examples (deduplicated) so EVERY word opens with 4..10 bilingual examples
-  const normalizeExKey = (ex) => toSimplified(String(ex?.cn || '')).replace(/\s+/g, '');
-  const primaryItem = basePosDefs[0].items[0];
-  const mergedPrimaryExamples = [];
-  const seenPrimary = new Set();
-  const pushUniqueEx = (ex) => {
-    if (!ex || !ex.cn) return;
-    const key = normalizeExKey(ex);
-    if (!key || seenPrimary.has(key)) return;
-    seenPrimary.add(key);
-    mergedPrimaryExamples.push(ex);
-  };
+function renderPosDefinitions(w, pack = null) {
+  const wrap = $('detailPosDefs');
+  if (!wrap) return;
+  wrap.innerHTML = '';
 
-  (primaryItem.examples || []).forEach(pushUniqueEx);
+  // Render v8 Idiom / Colloquial 2027 banners at top of definitions when applicable
+  renderV8LexiconBanners(wrap, w);
 
-  // Avoid duplicating sentences that already belong to other sense items unless needed to reach >= 4
-  const otherItemKeys = new Set();
-  basePosDefs.forEach((g, gi) => {
-    (g.items || []).forEach((it, ii) => {
-      if (gi === 0 && ii === 0) return;
-      (it.examples || []).forEach((ex) => {
-        const k = normalizeExKey(ex);
-        if (k) otherItemKeys.add(k);
-      });
-    });
-  });
+  // Guarantee EVERY SINGLE meaning across EVERY POS group has >= 10 distinct bilingual examples!
+  const enrichedPosDefs = getEnsuredPosDefsV8(w, pack);
+  const primaryPyNorm = String(w.py || (Array.isArray(w.pys) ? w.pys[0] : '') || '').trim().toLowerCase();
 
-  const packExamples = Array.isArray(pack?.examples) ? pack.examples : [];
-  packExamples.forEach((ex) => {
-    if (mergedPrimaryExamples.length >= 10) return;
-    const k = normalizeExKey(ex);
-    if (!k || seenPrimary.has(k) || otherItemKeys.has(k)) return;
-    pushUniqueEx(ex);
-  });
-
-  if (mergedPrimaryExamples.length < 4) {
-    packExamples.forEach((ex) => {
-      if (mergedPrimaryExamples.length >= 10) return;
-      pushUniqueEx(ex);
-    });
-  }
-
-  primaryItem.examples = mergedPrimaryExamples.slice(0, 10);
-
-  basePosDefs.forEach((group) => {
+  enrichedPosDefs.forEach((group) => {
     const items = Array.isArray(group.items) ? group.items : [];
     const block = document.createElement('section');
     block.className = 'pos-block';
@@ -2096,10 +2303,42 @@ function renderPosDefinitions(w, pack = null) {
       const itemEl = document.createElement('div');
       itemEl.className = 'meaning-item';
 
-      const viTitle = document.createElement('div');
+      const exList = Array.isArray(item.examples) ? item.examples : [];
+
+      // Sense header row: number + Vietnamese gloss + optional polyphone [py] + optional domain pill + count badge
+      const headerRow = document.createElement('div');
+      headerRow.className = 'sense-header-row';
+
+      const headerLeft = document.createElement('div');
+      headerLeft.className = 'sense-header-left';
+
+      const viTitle = document.createElement('span');
       viTitle.className = 'meaning-vi vp-vi';
       viTitle.textContent = `${idx + 1}. ${item.vi || ''}`;
-      itemEl.appendChild(viTitle);
+      headerLeft.appendChild(viTitle);
+
+      const sensePy = String(item.py || '').trim();
+      if (sensePy && sensePy.toLowerCase() !== primaryPyNorm) {
+        const pyTag = document.createElement('span');
+        pyTag.className = 'hc-ex-badge vp-pinyin';
+        pyTag.textContent = `[${sensePy}]`;
+        headerLeft.appendChild(pyTag);
+      }
+
+      if (item.dom) {
+        const domPill = document.createElement('span');
+        domPill.className = 'sense-domain-pill';
+        domPill.textContent = item.dom;
+        headerLeft.appendChild(domPill);
+      }
+
+      const countBadge = document.createElement('span');
+      countBadge.className = 'sense-count-badge';
+      countBadge.textContent = `${exList.length} ví dụ`;
+
+      headerRow.appendChild(headerLeft);
+      headerRow.appendChild(countBadge);
+      itemEl.appendChild(headerRow);
 
       if (item.cn_gloss) {
         const gloss = document.createElement('div');
@@ -2108,7 +2347,6 @@ function renderPosDefinitions(w, pack = null) {
         itemEl.appendChild(gloss);
       }
 
-      const exList = Array.isArray(item.examples) ? item.examples : [];
       if (exList.length > 0) {
         const exWrap = document.createElement('div');
         exWrap.className = 'ex-list hc-inline-examples-wrap';
@@ -2124,9 +2362,17 @@ function renderPosDefinitions(w, pack = null) {
           spk.textContent = '🔊';
           spk.title = 'Nghe câu ví dụ';
           spk.addEventListener('click', () => speakChinese(ex.cn, 0.9));
+          cnLine.appendChild(spk);
+
+          if (ex.context_vi) {
+            const ctxTag = document.createElement('span');
+            ctxTag.className = 'ex-ctx-tag';
+            ctxTag.textContent = ex.context_vi;
+            cnLine.appendChild(ctxTag);
+          }
+
           const span = document.createElement('span');
           setCnElement(span, ex.cn, ex.tr || '', { highlight: w.w });
-          cnLine.appendChild(spk);
           cnLine.appendChild(span);
           row.appendChild(cnLine);
 
@@ -2145,7 +2391,7 @@ function renderPosDefinitions(w, pack = null) {
           return row;
         };
 
-        const initialOpenCount = Math.min(4, exList.length);
+        const initialOpenCount = Math.min(3, exList.length);
         exList.slice(0, initialOpenCount).forEach((ex) => exWrap.appendChild(makeExRow(ex)));
 
         if (exList.length > initialOpenCount) {
@@ -2160,11 +2406,12 @@ function renderPosDefinitions(w, pack = null) {
 
           const moreBtn = document.createElement('button');
           moreBtn.type = 'button';
-          moreBtn.className = 'more-ex-btn';
-          moreBtn.textContent = `Xem thêm ${extraCount} ví dụ ⌄`;
+          moreBtn.className = 'sense-expand-btn';
+          const expandLabel = `Xem đủ ${exList.length} ví dụ (+${extraCount}) ⌄`;
+          moreBtn.textContent = expandLabel;
           moreBtn.addEventListener('click', () => {
             const hidden = extraWrap.classList.toggle('hidden');
-            moreBtn.textContent = hidden ? `Xem thêm ${extraCount} ví dụ ⌄` : 'Thu gọn ⌃';
+            moreBtn.textContent = hidden ? expandLabel : 'Thu gọn ⌃';
           });
           exWrap.appendChild(moreBtn);
         }
@@ -2181,6 +2428,112 @@ function renderPosDefinitions(w, pack = null) {
   });
 }
 
+function appendV8GrammarMetaAndMistakes(containerEl, guide, { maxMistakes = 3, compact = false } = {}) {
+  if (!containerEl || !guide || typeof guide !== 'object') return;
+
+  // Meta pills: register, separable verb badge, reduplication, negation rule
+  const hasMeta = Boolean(guide.register || guide.is_separable || guide.reduplication || guide.negation_rule);
+  if (hasMeta) {
+    const metaRow = document.createElement('div');
+    metaRow.className = 'grammar-meta-pills';
+
+    if (guide.register) {
+      const p = document.createElement('span');
+      p.className = 'grammar-meta-pill';
+      p.textContent = `🗣️ ${guide.register}`;
+      metaRow.appendChild(p);
+    }
+    if (guide.is_separable) {
+      const sep = document.createElement('span');
+      sep.className = 'grammar-meta-pill is-separable';
+      sep.textContent = '⚡ Động từ ly hợp (离合词)';
+      metaRow.appendChild(sep);
+    }
+    if (guide.reduplication && !/^Không lặp lại/i.test(String(guide.reduplication).trim())) {
+      const red = document.createElement('span');
+      red.className = 'grammar-meta-pill';
+      red.textContent = `🔁 ${compact ? String(guide.reduplication).slice(0, 72) : guide.reduplication}`;
+      metaRow.appendChild(red);
+    }
+    containerEl.appendChild(metaRow);
+
+    if (guide.negation_rule) {
+      const negBox = document.createElement('div');
+      negBox.className = 'grammar-register-box';
+      const strong = document.createElement('strong');
+      strong.textContent = '🚫 Quy tắc phủ định: ';
+      negBox.appendChild(strong);
+      appendAppStructuredText(negBox, guide.negation_rule, { enableScriptSwitch: true });
+      containerEl.appendChild(negBox);
+    }
+    if (!compact && guide.reduplication) {
+      const redBox = document.createElement('div');
+      redBox.className = 'grammar-register-box';
+      const strong = document.createElement('strong');
+      strong.textContent = '🔁 Dạng lặp lại: ';
+      redBox.appendChild(strong);
+      appendAppStructuredText(redBox, guide.reduplication, { enableScriptSwitch: true });
+      containerEl.appendChild(redBox);
+    }
+  }
+
+  // Visual ❌ Sai -> ✅ Đúng mistake cards from guide.common_mistakes
+  const structuredMistakes = Array.isArray(guide.common_mistakes)
+    ? guide.common_mistakes.filter((m) => m && typeof m === 'object' && (m.wrong || m.right))
+    : [];
+  if (structuredMistakes.length > 0) {
+    const grid = document.createElement('div');
+    grid.className = 'grammar-mistake-grid';
+
+    structuredMistakes.slice(0, maxMistakes).forEach((m) => {
+      const row = document.createElement('div');
+      row.className = 'grammar-mistake-row';
+
+      if (m.wrong) {
+        const wrongEl = document.createElement('div');
+        wrongEl.className = 'mistake-wrong';
+        wrongEl.textContent = `❌ Sai: ${m.wrong}`;
+        row.appendChild(wrongEl);
+      }
+      if (m.right) {
+        const rightEl = document.createElement('div');
+        rightEl.className = 'mistake-right';
+        rightEl.textContent = `✅ Đúng: ${m.right}`;
+        row.appendChild(rightEl);
+      }
+      if (m.why_vi) {
+        const whyEl = document.createElement('div');
+        whyEl.className = 'muted-sm vp-vi';
+        whyEl.style.margin = '2px 0 0 0';
+        appendAppStructuredText(whyEl, `💡 ${m.why_vi}`, { enableScriptSwitch: true });
+        row.appendChild(whyEl);
+      }
+      grid.appendChild(row);
+    });
+    containerEl.appendChild(grid);
+  }
+
+  if (guide.vn_pitfall_vi) {
+    const pit = document.createElement('div');
+    pit.className = 'grammar-vn-pitfall vp-vi';
+    const strong = document.createElement('strong');
+    strong.textContent = '🇻🇳 Bẫy dễ nhầm cho người Việt: ';
+    pit.appendChild(strong);
+    appendAppStructuredText(pit, guide.vn_pitfall_vi, { enableScriptSwitch: true });
+    containerEl.appendChild(pit);
+  }
+
+  if (guide.compare_note_vi) {
+    const cmp = document.createElement('div');
+    cmp.className = 'grammar-register-box vp-vi';
+    const strong = document.createElement('strong');
+    strong.textContent = '⚖️ So sánh thực tế: ';
+    cmp.appendChild(strong);
+    appendAppStructuredText(cmp, guide.compare_note_vi, { enableScriptSwitch: true });
+    containerEl.appendChild(cmp);
+  }
+}
+
 function renderDetailInlineGrammar(w, pack = null) {
   const sec = $('detailInlineGrammar');
   if (!sec) return;
@@ -2192,12 +2545,13 @@ function renderDetailInlineGrammar(w, pack = null) {
     : [(w.pos_defs?.[0]?.pos || 'Từ vựng')];
   const hskLabel = w.hsk || effectivePack?.hsk || '';
   const patterns = (Array.isArray(guide.patterns) ? guide.patterns : []).slice(0, 2);
-  const usageNotes = Array.isArray(effectivePack?.usage_notes) && effectivePack.usage_notes.length > 0
-    ? effectivePack.usage_notes
-    : (Array.isArray(guide.usage_notes) ? guide.usage_notes : []);
-  const commonMistakes = Array.isArray(effectivePack?.common_mistakes_vi) && effectivePack.common_mistakes_vi.length > 0
+  const usageNotes = Array.isArray(guide.usage_notes) && guide.usage_notes.length > 0
+    ? guide.usage_notes
+    : (Array.isArray(effectivePack?.usage_notes) ? effectivePack.usage_notes : []);
+  const hasStructuredMistakes = Array.isArray(guide.common_mistakes) && guide.common_mistakes.some((m) => m && typeof m === 'object' && (m.wrong || m.right));
+  const commonMistakes = !hasStructuredMistakes && Array.isArray(effectivePack?.common_mistakes_vi) && effectivePack.common_mistakes_vi.length > 0
     ? effectivePack.common_mistakes_vi
-    : (Array.isArray(guide.common_mistakes_vi) ? guide.common_mistakes_vi : []);
+    : (!hasStructuredMistakes && Array.isArray(guide.common_mistakes_vi) ? guide.common_mistakes_vi : []);
 
   const mws = Array.isArray(w.mw) ? w.mw.slice(0, 3) : [];
   const cmps = Array.isArray(w.cmp) ? w.cmp.slice(0, 4) : [];
@@ -2317,11 +2671,11 @@ function renderDetailInlineGrammar(w, pack = null) {
     sec.appendChild(grid);
   }
 
-  // 4. Usage notes
+  // 4. Concrete Usage Notes
   if (usageNotes.length > 0) {
     const notesBlock = document.createElement('div');
     notesBlock.className = 'hc-usage-desc';
-    notesBlock.style.marginBottom = commonMistakes.length > 0 ? '8px' : '0';
+    notesBlock.style.marginBottom = '8px';
 
     const label = document.createElement('strong');
     label.textContent = '💡 Lưu ý cách dùng:';
@@ -2340,7 +2694,10 @@ function renderDetailInlineGrammar(w, pack = null) {
     sec.appendChild(notesBlock);
   }
 
-  // 5. Common mistakes for Vietnamese learners
+  // 5. Bespoke v8 Meta Pills, ❌ Sai -> ✅ Đúng Cards, 🇻🇳 Pitfall & ⚖️ Compare Box
+  appendV8GrammarMetaAndMistakes(sec, guide, { maxMistakes: 2, compact: true });
+
+  // Fallback legacy string common_mistakes_vi when no structured mistake pairs exist
   if (commonMistakes.length > 0) {
     const mistakeBox = document.createElement('div');
     mistakeBox.className = 'hc-usage-note';
@@ -2901,13 +3258,16 @@ function mountDetailHanziChar() {
   state.detailWritingBoard.mountChar(ch, { showOutline: true, startQuiz: true, scriptMode: mode });
 }
 
-/* Sub-tab 3: Ngữ pháp (Full Pre-Built Grammar Blueprint — NEVER empty) */
+/* Sub-tab 3: Ngữ pháp (Full Pre-Built Bespoke v8 Grammar Blueprint — NEVER empty) */
 function renderDetailGrammarTab(w, pack = null) {
   const el = $('detailGrammarContent');
-  const guide = pack?.grammar_guide || buildWordPracticePackV3(w).grammar_guide;
+  if (!el) return;
+  const effectivePack = pack || buildWordPracticePackV3(w, { seed: 0, scriptMode: getDisplayPrefs().scriptMode });
+  const guide = effectivePack?.grammar_guide || {};
   const posList = guide?.pos_list || (w.pos_defs || []).map((p) => p.pos).filter(Boolean);
   const patterns = Array.isArray(guide?.patterns) ? guide.patterns : [];
   const tips = Array.isArray(guide?.collocation_tips) ? guide.collocation_tips : [];
+  const usageNotes = Array.isArray(guide?.usage_notes) ? guide.usage_notes : [];
 
   const diffHtml = (w.diff || []).map((d) => {
     const title = Array.isArray(d.pair) ? d.pair.join(' ⇄ ') : (d.pair || '');
@@ -2919,7 +3279,7 @@ function renderDetailGrammarTab(w, pack = null) {
   el.innerHTML = `
     <div class="pane-head">
       <div>
-        <span class="kicker">CẨM NANG NGỮ PHÁP TỪNG TỪ</span>
+        <span class="kicker">CẨM NANG NGỮ PHÁP THỰC CHIẾN V8</span>
         <h3 style="margin:2px 0 0 0;">Ngữ pháp &amp; Cách dùng "${renderCnHtml(w.w, { tradText: w.tr || '' })}"</h3>
       </div>
       <button id="btnGrammarAskAi" class="btn btn-indigo-sm" type="button">✨ Hỏi Gemini mở rộng</button>
@@ -2929,12 +3289,36 @@ function renderDetailGrammarTab(w, pack = null) {
       ${posList.map((p) => `<span class="pill pill-indigo">${escapeHtml(p)}</span>`).join('')}
       ${guide?.core_meaning_vi ? `<span class="muted-sm vp-vi" style="margin:0;">• ${escapeHtml(guide.core_meaning_vi)}</span>` : ''}
     </div>
+    <div id="detailGrammarV8Meta"></div>
     <div id="detailGrammarPatterns"></div>
+    ${usageNotes.length ? `<div style="margin-top:12px;"><strong>💡 Lưu ý cách dùng thực tế:</strong><ul class="grammar-tips-list">${usageNotes.map((n) => `<li class="vp-vi">${escapeHtml(n)}</li>`).join('')}</ul></div>` : ''}
+    <div id="detailGrammarV8Mistakes"></div>
     ${guide?.polyphone_note ? `<div class="grammar-callout"><strong>🔊 Lưu ý phát âm / đa âm:</strong> ${escapeHtml(guide.polyphone_note)}</div>` : ''}
     ${guide?.radical_mnemonic ? `<div class="grammar-callout radical"><strong>🧩 Mẹo nhớ mặt chữ &amp; bộ thủ:</strong> ${escapeHtml(guide.radical_mnemonic)}</div>` : ''}
     ${tips.length ? `<div style="margin-top:12px;"><strong>Mẹo ghép cụm &amp; ngữ cảnh thực tế:</strong><ul class="grammar-tips-list">${tips.map((t) => `<li>${highlightTargetHtml(t, w.w)}</li>`).join('')}</ul></div>` : ''}
     ${diffHtml ? `<div style="margin-top:14px;"><strong>Phân biệt từ dễ nhầm:</strong><div style="margin-top:6px;">${diffHtml}</div></div>` : ''}
   `;
+
+  // Render meta pills (register, separable verb, reduplication, negation) above patterns
+  const metaWrap = el.querySelector('#detailGrammarV8Meta');
+  if (metaWrap) {
+    appendV8GrammarMetaAndMistakes(metaWrap, {
+      register: guide.register,
+      is_separable: guide.is_separable,
+      reduplication: guide.reduplication,
+      negation_rule: guide.negation_rule,
+    }, { maxMistakes: 0, compact: false });
+  }
+
+  // Render visual ❌ Sai -> ✅ Đúng cards + 🇻🇳 Vietnamese pitfall + ⚖️ Compare note below patterns
+  const mistakesWrap = el.querySelector('#detailGrammarV8Mistakes');
+  if (mistakesWrap) {
+    appendV8GrammarMetaAndMistakes(mistakesWrap, {
+      common_mistakes: guide.common_mistakes,
+      vn_pitfall_vi: guide.vn_pitfall_vi,
+      compare_note_vi: guide.compare_note_vi,
+    }, { maxMistakes: 4, compact: false });
+  }
 
   const patWrap = el.querySelector('#detailGrammarPatterns');
   patterns.forEach((pat, idx) => {
@@ -2963,98 +3347,191 @@ function renderDetailGrammarTab(w, pack = null) {
   });
 }
 
-/* Sub-tab 4: Mẫu câu (Full 10 Bilingual Examples + Hide Pinyin/Vi + In-Place Traditional + Self-Translation Drill) */
+/* Sub-tab 4: Mẫu câu (ALL 10+ Examples Grouped by Sense + Interactive Sense Filter Pills + Self-Translation Drill) */
 function renderDetailExamplesTab(w, pack = null) {
   const el = $('detailExamplesContent');
+  if (!el) return;
   const effectivePack = pack || buildWordPracticePackV3(w, { seed: 0, scriptMode: getDisplayPrefs().scriptMode });
-  const allEx = Array.isArray(effectivePack.examples) ? effectivePack.examples : [];
+  const enrichedPosDefs = getEnsuredPosDefsV8(w, effectivePack);
+  const allEx = getAllSenseExamplesFlat(enrichedPosDefs);
+
+  // Build sense metadata for interactive filter pills
+  const senseMetaList = [];
+  let runningSenseIdx = 0;
+  enrichedPosDefs.forEach((grp) => {
+    (grp.items || []).forEach((it) => {
+      const cnt = allEx.filter((e) => e.sense_idx === runningSenseIdx).length;
+      if (cnt > 0) {
+        senseMetaList.push({
+          senseIdx: runningSenseIdx,
+          pos: String(it.pos || grp.pos || '').trim(),
+          vi: String(it.vi || '').trim(),
+          count: cnt,
+        });
+      }
+      runningSenseIdx += 1;
+    });
+  });
+
+  let activeSenseFilter = 'all';
 
   el.innerHTML = `
     <div class="pane-head">
       <div>
-        <span class="kicker">MẪU CÂU SONG NGỮ V3 • 0ms KHÔNG CHỜ ĐỢI</span>
-        <h3 style="margin:2px 0 0 0;">Mẫu câu với "${renderCnHtml(w.w, { tradText: w.tr || '' })}" (${allEx.length} câu)</h3>
+        <span class="kicker">MẪU CÂU THEO TỪNG NGHĨA V8 • 10+ CÂU / NGHĨA</span>
+        <h3 style="margin:2px 0 0 0;">Mẫu câu với "${renderCnHtml(w.w, { tradText: w.tr || '' })}" (${allEx.length} câu · ${senseMetaList.length} nghĩa)</h3>
       </div>
       <button id="btnExamplesAskAi" class="btn btn-indigo-sm" type="button">✨ Thêm mẫu câu AI</button>
     </div>
+    <div id="detailExamplesSensePills" class="v8-explorer-pills" style="margin-bottom:12px;" role="group" aria-label="Lọc mẫu câu theo nghĩa"></div>
     <div id="detailAllExamplesList" class="quiz-list"></div>
   `;
 
+  const pillsWrap = el.querySelector('#detailExamplesSensePills');
   const list = el.querySelector('#detailAllExamplesList');
-  allEx.forEach((ex, idx) => {
-    const card = document.createElement('div');
-    card.className = 'ex-card-item';
-    card.innerHTML = `
-      <div class="ex-row">
-        <div class="ex-cn-line">
-          <span class="v3-q-num" style="flex-shrink:0;">${idx + 1}/${allEx.length}</span>
-          <button type="button" class="ex-spk-btn" title="Nghe câu ví dụ">🔊</button>
-          <span class="ex-cn-text">${renderCnHtml(ex.cn, { tradText: ex.tr || '', highlight: w.w })}</span>
-        </div>
-        ${ex.py ? `<div class="ex-py vp-pinyin">${escapeHtml(ex.py)}</div>` : ''}
-        ${ex.vi ? `<div class="ex-vi vp-vi">${escapeHtml(ex.vi)}</div>` : ''}
-      </div>
-      <div class="btn-row" style="margin-top:8px;">
-        <button type="button" class="btn btn-surface-sm ex-toggle-drill">✍️ Tự luyện dịch câu này</button>
-      </div>
-      <div class="ex-drill-box hidden">
-        <div class="muted-sm" style="margin-top:0;">Dịch lại sang tiếng Trung (có dùng từ <strong>${renderCnHtml(w.w, { tradText: w.tr || '' })}</strong>): "${escapeHtml(ex.vi || '')}"</div>
-        <textarea rows="2" class="ex-drill-input" placeholder="Gõ hoặc nói lại câu tiếng Trung của bạn (Giản thể hay Phồn thể đều được chấm)..."></textarea>
-        <div class="btn-row">
-          <button type="button" class="btn btn-indigo-sm ex-drill-grade">✨ Chấm câu dịch</button>
-          <button type="button" class="btn btn-surface-sm ex-drill-speak">🔊 Nghe câu gốc</button>
-        </div>
-        <div class="grade-result hidden ex-drill-res"></div>
-      </div>
-    `;
 
-    card.querySelector('.ex-spk-btn')?.addEventListener('click', () => speakChinese(ex.cn, 0.9));
-    card.querySelector('.ex-drill-speak')?.addEventListener('click', () => speakChinese(ex.cn, 0.9));
+  const renderFilteredExamples = () => {
+    const visibleEx = activeSenseFilter === 'all'
+      ? allEx
+      : allEx.filter((e) => e.sense_idx === Number(activeSenseFilter));
 
-    const toggleBtn = card.querySelector('.ex-toggle-drill');
-    const drillBox = card.querySelector('.ex-drill-box');
-    const inputEl = card.querySelector('.ex-drill-input');
-    const gradeBtn = card.querySelector('.ex-drill-grade');
-    const resBox = card.querySelector('.ex-drill-res');
+    list.innerHTML = '';
 
-    toggleBtn?.addEventListener('click', () => {
-      const hidden = drillBox.classList.toggle('hidden');
-      toggleBtn.textContent = hidden ? '✍️ Tự luyện dịch câu này' : '⌃ Ẩn khung tự luyện';
-      if (!hidden) inputEl?.focus();
-    });
-
-    gradeBtn?.addEventListener('click', async () => {
-      const userAns = (inputEl?.value || '').trim();
-      if (!userAns) {
-        showToast('Hãy gõ câu tiếng Trung bạn tự dịch trước khi chấm nhé!');
-        return;
-      }
-      gradeBtn.disabled = true;
-      gradeBtn.textContent = 'Đang chấm...';
-      try {
-        const res = await gradeTranslationWithGemini({
-          vietnamesePrompt: ex.vi || `Câu ví dụ ${idx + 1} với từ ${w.w}`,
-          requiredWords: [w.w],
-          userAnswerCn: userAns,
-          referenceCn: ex.cn,
-          settings: state.settings,
-        });
-        resBox.classList.remove('hidden');
-        resBox.innerHTML = `
-          <div class="grade-score">Điểm: ${escapeHtml(res.score_10)}/10</div>
-          <div><strong>Câu mẫu chuẩn:</strong> ${renderCnHtml(res.natural_cn || ex.cn)}</div>
-          <div style="margin-top:4px;">${escapeHtml(res.grammar_feedback_vi || '')}</div>
-          <div style="margin-top:4px;color:var(--indigo-text);font-weight:600;">${escapeHtml(res.encouragement_vi || '')}</div>
+    // Group visible examples by sense_idx for clean section headings
+    let lastSenseIdx = -1;
+    visibleEx.forEach((ex, idx) => {
+      if (activeSenseFilter === 'all' && ex.sense_idx !== lastSenseIdx) {
+        lastSenseIdx = ex.sense_idx;
+        const meta = senseMetaList.find((s) => s.senseIdx === ex.sense_idx);
+        const sHead = document.createElement('div');
+        sHead.className = 'sense-header-row';
+        sHead.style.marginTop = idx > 0 ? '10px' : '2px';
+        sHead.innerHTML = `
+          <div class="sense-header-left">
+            <span class="sense-count-badge">Nghĩa ${ex.sense_idx + 1}</span>
+            ${meta?.pos ? `<span class="sense-domain-pill">${escapeHtml(meta.pos)}</span>` : ''}
+            <span class="meaning-vi vp-vi">${escapeHtml(ex.sense_vi || meta?.vi || '')}</span>
+          </div>
+          <span class="sense-count-badge">${meta?.count || 10} ví dụ</span>
         `;
-        recordTodayActivity('word_practice', false);
-      } finally {
-        gradeBtn.disabled = false;
-        gradeBtn.textContent = '✨ Chấm câu dịch';
+        list.appendChild(sHead);
       }
-    });
 
-    list.appendChild(card);
-  });
+      const card = document.createElement('div');
+      card.className = 'ex-card-item';
+      card.innerHTML = `
+        <div class="ex-row">
+          <div class="ex-cn-line">
+            <span class="v3-q-num" style="flex-shrink:0;">${idx + 1}/${visibleEx.length}</span>
+            <button type="button" class="ex-spk-btn" title="Nghe câu ví dụ">🔊</button>
+            ${ex.context_vi ? `<span class="ex-ctx-tag">${escapeHtml(ex.context_vi)}</span>` : ''}
+            <span class="ex-cn-text">${renderCnHtml(ex.cn, { tradText: ex.tr || '', highlight: w.w })}</span>
+          </div>
+          ${ex.py ? `<div class="ex-py vp-pinyin">${escapeHtml(ex.py)}</div>` : ''}
+          ${ex.vi ? `<div class="ex-vi vp-vi">${escapeHtml(ex.vi)}</div>` : ''}
+        </div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button type="button" class="btn btn-surface-sm ex-toggle-drill">✍️ Tự luyện dịch câu này</button>
+        </div>
+        <div class="ex-drill-box hidden">
+          <div class="muted-sm" style="margin-top:0;">Dịch lại sang tiếng Trung (có dùng từ <strong>${renderCnHtml(w.w, { tradText: w.tr || '' })}</strong>): "${escapeHtml(ex.vi || '')}"</div>
+          <textarea rows="2" class="ex-drill-input" placeholder="Gõ hoặc nói lại câu tiếng Trung của bạn (Giản thể hay Phồn thể đều được chấm)..."></textarea>
+          <div class="btn-row">
+            <button type="button" class="btn btn-indigo-sm ex-drill-grade">✨ Chấm câu dịch</button>
+            <button type="button" class="btn btn-surface-sm ex-drill-speak">🔊 Nghe câu gốc</button>
+          </div>
+          <div class="grade-result hidden ex-drill-res"></div>
+        </div>
+      `;
+
+      card.querySelector('.ex-spk-btn')?.addEventListener('click', () => speakChinese(ex.cn, 0.9));
+      card.querySelector('.ex-drill-speak')?.addEventListener('click', () => speakChinese(ex.cn, 0.9));
+
+      const toggleBtn = card.querySelector('.ex-toggle-drill');
+      const drillBox = card.querySelector('.ex-drill-box');
+      const inputEl = card.querySelector('.ex-drill-input');
+      const gradeBtn = card.querySelector('.ex-drill-grade');
+      const resBox = card.querySelector('.ex-drill-res');
+
+      toggleBtn?.addEventListener('click', () => {
+        const hidden = drillBox.classList.toggle('hidden');
+        toggleBtn.textContent = hidden ? '✍️ Tự luyện dịch câu này' : '⌃ Ẩn khung tự luyện';
+        if (!hidden) inputEl?.focus();
+      });
+
+      gradeBtn?.addEventListener('click', async () => {
+        const userAns = (inputEl?.value || '').trim();
+        if (!userAns) {
+          showToast('Hãy gõ câu tiếng Trung bạn tự dịch trước khi chấm nhé!');
+          return;
+        }
+        gradeBtn.disabled = true;
+        gradeBtn.textContent = 'Đang chấm...';
+        try {
+          const res = await gradeTranslationWithGemini({
+            vietnamesePrompt: ex.vi || `Câu ví dụ ${idx + 1} với từ ${w.w}`,
+            requiredWords: [w.w],
+            userAnswerCn: userAns,
+            referenceCn: ex.cn,
+            settings: state.settings,
+          });
+          resBox.classList.remove('hidden');
+          resBox.innerHTML = `
+            <div class="grade-score">Điểm: ${escapeHtml(res.score_10)}/10</div>
+            <div><strong>Câu mẫu chuẩn:</strong> ${renderCnHtml(res.natural_cn || ex.cn)}</div>
+            <div style="margin-top:4px;">${escapeHtml(res.grammar_feedback_vi || '')}</div>
+            <div style="margin-top:4px;color:var(--indigo-text);font-weight:600;">${escapeHtml(res.encouragement_vi || '')}</div>
+          `;
+          recordTodayActivity('word_practice', false);
+        } finally {
+          gradeBtn.disabled = false;
+          gradeBtn.textContent = '✨ Chấm câu dịch';
+        }
+      });
+
+      list.appendChild(card);
+    });
+  };
+
+  if (pillsWrap) {
+    const syncPills = () => {
+      pillsWrap.querySelectorAll('.v8-filter-pill').forEach((b) => {
+        const on = b.dataset.senseFilter === String(activeSenseFilter);
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    };
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'v8-filter-pill active';
+    allBtn.dataset.senseFilter = 'all';
+    allBtn.textContent = `Tất cả (${allEx.length})`;
+    allBtn.addEventListener('click', () => {
+      activeSenseFilter = 'all';
+      syncPills();
+      renderFilteredExamples();
+    });
+    pillsWrap.appendChild(allBtn);
+
+    senseMetaList.forEach((s, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'v8-filter-pill';
+      btn.dataset.senseFilter = String(s.senseIdx);
+      const shortGloss = s.vi ? ` · ${s.vi.slice(0, 22)}${s.vi.length > 22 ? '…' : ''}` : '';
+      btn.textContent = `Nghĩa ${i + 1} (${s.count})${senseMetaList.length <= 6 ? shortGloss : ''}`;
+      btn.title = s.vi || `Nghĩa ${i + 1}`;
+      btn.addEventListener('click', () => {
+        activeSenseFilter = String(s.senseIdx);
+        syncPills();
+        renderFilteredExamples();
+      });
+      pillsWrap.appendChild(btn);
+    });
+  }
+
+  renderFilteredExamples();
 
   el.querySelector('#btnExamplesAskAi')?.addEventListener('click', () => {
     switchTab('translate');
@@ -4580,10 +5057,34 @@ function renderQuiz() {
     const card = document.createElement('div');
     card.className = 'quiz-card';
 
+    const qHeadRow = document.createElement('div');
+    qHeadRow.style.display = 'flex';
+    qHeadRow.style.alignItems = 'center';
+    qHeadRow.style.gap = '10px';
+    qHeadRow.style.marginBottom = '6px';
+
+    if (q.target_hanzi && HANZI_ANY_RE.test(q.target_hanzi)) {
+      const thumbWrap = document.createElement('div');
+      thumbWrap.className = 'nb-list-thumb-wrap';
+      const thumbImg = document.createElement('img');
+      thumbImg.className = 'nb-list-thumb';
+      const showWordFallback = q.type !== 'fill_blank' && String(q.question_vi || '').includes(q.target_hanzi);
+      attachR2WebpImg(thumbImg, q.target_hanzi, {
+        alt: '',
+        badgeLabel: 'Từ vựng',
+        lazy: true,
+        fallbackLabel: showWordFallback ? q.target_hanzi : '汉典',
+      });
+      thumbWrap.appendChild(thumbImg);
+      qHeadRow.appendChild(thumbWrap);
+    }
+
     const qTitle = document.createElement('div');
     qTitle.className = 'quiz-q vp-vi';
+    qTitle.style.marginBottom = '0';
     appendAppStructuredText(qTitle, `Câu ${idx + 1}: ${q.question_vi || q.target_hanzi}`, { enableScriptSwitch: true });
-    card.appendChild(qTitle);
+    qHeadRow.appendChild(qTitle);
+    card.appendChild(qHeadRow);
 
     if (q.sentence_cn) {
       const sent = document.createElement('div');
@@ -4665,11 +5166,24 @@ function getFlashcardPool() {
   }));
 }
 
+function syncFlashcardImageToggleUI() {
+  const mediaWrap = $('fcMediaWrap');
+  const toggleBtn = $('btnFcToggleImg');
+  if (mediaWrap) {
+    mediaWrap.classList.toggle('hidden', !state.fcShowImage);
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-pressed', state.fcShowImage ? 'true' : 'false');
+    toggleBtn.textContent = state.fcShowImage ? '🖼️ Ẩn ảnh' : '🖼️ Hiện ảnh';
+  }
+}
+
 function renderFlashcard() {
   const pool = getFlashcardPool();
   if (pool.length === 0) {
     $('fcCounter').textContent = '0 / 0';
     $('fcHanzi').textContent = '—';
+    $('fcMediaWrap')?.classList.add('hidden');
     return;
   }
   state.fcIndex = ((state.fcIndex % pool.length) + pool.length) % pool.length;
@@ -4683,6 +5197,17 @@ function renderFlashcard() {
     node.classList.remove('vp-peeked');
     node.removeAttribute('data-vp-peeked');
   });
+
+  // Update R2 WebP flashcard visual with crisp offline inline SVG fallback
+  const fcImg = $('fcWebpImg');
+  if (fcImg) {
+    attachR2WebpImg(fcImg, item.target_hanzi, {
+      alt: item.target_hanzi || '',
+      badgeLabel: 'Flashcard',
+      lazy: false,
+    });
+  }
+  syncFlashcardImageToggleUI();
 
   $('fcCounter').textContent = `${state.fcIndex + 1} / ${pool.length}`;
   setCnElement($('fcHanzi'), item.target_hanzi);
@@ -5008,7 +5533,7 @@ async function loadVersionBadge() {
       $('appVersionBadge').textContent = data.version;
     }
   } catch {
-    // keep static v5.0.0 fallback badge
+    // keep static v8.0.0 fallback badge
   }
 }
 
@@ -5226,6 +5751,10 @@ function bindEvents() {
     switchTab('homework');
     switchHomeworkSubpane('catalog720k');
   });
+  $('btnHomeOpenIdioms')?.addEventListener('click', openV8IdiomsExplorer);
+  $('btnHomeOpenColloquial2027')?.addEventListener('click', openV8Colloquial2027Explorer);
+  $('btnV8IdiomsBack')?.addEventListener('click', showDictHomeView);
+  $('btnV8ColloquialBack')?.addEventListener('click', showDictHomeView);
 
   $('btnHomeRestoreStreak')?.addEventListener('click', () => {
     const res = restoreStreak();
@@ -5300,8 +5829,15 @@ function bindEvents() {
     if (state.detailReturnTab && state.detailReturnTab !== 'dict') {
       const target = state.detailReturnTab;
       state.detailReturnTab = 'dict';
+      state.detailReturnSubView = 'home';
       showDictHomeView();
       switchTab(target);
+    } else if (state.detailReturnSubView === 'idioms') {
+      state.detailReturnSubView = 'home';
+      openV8IdiomsExplorer();
+    } else if (state.detailReturnSubView === 'colloquial') {
+      state.detailReturnSubView = 'home';
+      openV8Colloquial2027Explorer();
     } else {
       showDictHomeView();
     }
@@ -5702,6 +6238,11 @@ function bindEvents() {
   // Flashcards
   $('flashcardBox')?.addEventListener('click', flipFlashcard);
   $('btnFcFlip')?.addEventListener('click', flipFlashcard);
+  $('btnFcToggleImg')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    state.fcShowImage = !state.fcShowImage;
+    syncFlashcardImageToggleUI();
+  });
   $('btnFcSpeak')?.addEventListener('click', () => {
     const pool = getFlashcardPool();
     const item = pool[state.fcIndex];
@@ -6443,16 +6984,24 @@ async function init() {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Lazily load bilingual dictionary index + curated rich entries + 214 radicals + 72k extended index
+  // Lazily load bilingual dictionary index + curated rich entries + 214 radicals + v8 mega lexicon + 72k extended index
   initDictionary('./data/dict')
     .then(() => {
       updateDictStatusPill();
       renderHomeWordShowcase();
       renderHwWordPicker();
       refreshNotebookStudioSafe();
+      state.v8IdiomsCtrl?.refresh?.();
+      state.v8ColloquialCtrl?.refresh?.();
       syncAllScriptNodes(document.body);
-      // Warm up full 72,000-entry search index in background (0 blocking)
-      ensureFullIndexLoaded('./data/dict').catch(() => {});
+      // Warm up full 72,000-entry search index & v8 mega lexicon in background (0 blocking)
+      ensureFullIndexLoaded('./data/dict')
+        .then(() => {
+          updateDictStatusPill();
+          state.v8IdiomsCtrl?.refresh?.();
+          state.v8ColloquialCtrl?.refresh?.();
+        })
+        .catch(() => {});
     })
     .catch(() => {
       updateDictStatusPill();
