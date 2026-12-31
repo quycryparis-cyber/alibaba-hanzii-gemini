@@ -43,7 +43,7 @@ test('meta.json exists and satisfies >= 40,000 real Chinese-Vietnamese entries',
   assert.ok(fs.existsSync(metaPath), 'data/dict/meta.json must exist');
   const meta = readJson(metaPath);
 
-  assert.equal(meta.version, '2.0.0');
+  assert.equal(meta.version, '3.0.0');
   assert.equal(meta.shard_count, 32);
   assert.ok(meta.total_entries >= 40000, `Expected >= 40000 entries, got ${meta.total_entries}`);
   assert.ok(meta.vi_coverage_entries >= 40000, `Expected >= 40000 VI entries, got ${meta.vi_coverage_entries}`);
@@ -196,4 +196,155 @@ test('data/dict total size is < 45 MB (and < 100 MB) and every single file is <=
     `Total data/dict size ${(totalBytes / 1e6).toFixed(2)} MB exceeds 45 MB budget`
   );
   assert.ok(totalBytes < 100 * 1024 * 1024);
+
+  const meta = readJson(path.join(DICT_DIR, 'meta.json'));
+  assert.equal(meta.total_bytes, totalBytes, 'meta.total_bytes must equal exact byte sum of all files in data/dict');
+  assert.equal(meta.search_index_ext_entries, 24000);
+  assert.equal(meta.search_index_total_entries, 72000);
+  assert.ok(meta.s2t_map_bytes > 0 && meta.s2t_map_bytes <= 130_000);
+});
+
+test('search_index_ext.json has exact 24,000 4-col tuples and disjoint 72,000 union with search_index.json', () => {
+  const extPath = path.join(DICT_DIR, 'search_index_ext.json');
+  assert.ok(fs.existsSync(extPath), 'data/dict/search_index_ext.json must exist');
+  const stat = fs.statSync(extPath);
+  assert.ok(stat.size <= 5_000_000, `search_index_ext.json too large: ${stat.size} B`);
+
+  const primary = readJson(path.join(DICT_DIR, 'search_index.json'));
+  const ext = readJson(extPath);
+  assert.equal(primary.length, 48000);
+  assert.equal(ext.length, 24000);
+
+  for (const sample of ext.slice(0, 50)) {
+    assert.equal(sample.length, 4, 'search_index_ext tuples must be 4 columns [w, py, hv, vi]');
+    for (let i = 0; i < 4; i += 1) {
+      assert.equal(typeof sample[i], 'string');
+    }
+  }
+
+  const primarySet = new Set(primary.map((r) => r[0]));
+  const extSet = new Set(ext.map((r) => r[0]));
+  assert.equal(primarySet.size, 48000);
+  assert.equal(extSet.size, 24000);
+
+  let overlap = 0;
+  for (const w of extSet) {
+    if (primarySet.has(w)) overlap += 1;
+  }
+  assert.equal(overlap, 0, `Expected 0 overlap between search_index and search_index_ext, got ${overlap}`);
+  assert.equal(primarySet.size + extSet.size, 72000);
+});
+
+test('s2t_map.json has 4 complete S2T/T2S tables (<= 130 KB) and preserves brand & multi-sense accuracy', () => {
+  const mapPath = path.join(DICT_DIR, 's2t_map.json');
+  assert.ok(fs.existsSync(mapPath), 'data/dict/s2t_map.json must exist');
+  const stat = fs.statSync(mapPath);
+  assert.ok(stat.size <= 130_000, `s2t_map.json must be <= 130,000 B, got ${stat.size} B`);
+
+  const rawText = fs.readFileSync(mapPath, 'utf8');
+  assert.ok(!rawText.includes('阿裡巴巴'), 's2t_map.json must NEVER contain 阿裡巴巴');
+
+  const s2t = JSON.parse(rawText);
+  assert.ok(s2t.s2t_chars && typeof s2t.s2t_chars === 'object');
+  assert.ok(s2t.s2t_phrases && typeof s2t.s2t_phrases === 'object');
+  assert.ok(s2t.t2s_chars && typeof s2t.t2s_chars === 'object');
+  assert.ok(s2t.t2s_phrases && typeof s2t.t2s_phrases === 'object');
+
+  assert.equal(s2t.s2t_chars['里'], '里');
+  assert.equal(s2t.s2t_chars['面'], '面');
+  assert.equal(s2t.s2t_chars['干'], '干');
+  assert.equal(s2t.s2t_chars['后'], '後');
+  assert.equal(s2t.s2t_chars['发'], '發');
+  assert.equal(s2t.s2t_chars['台'], '台');
+
+  assert.ok(Object.keys(s2t.t2s_chars).length >= 3000, `Expected >= 3000 t2s_chars, got ${Object.keys(s2t.t2s_chars).length}`);
+  assert.ok(Object.keys(s2t.t2s_phrases).length >= 11);
+
+  const locativeLiCount = Object.entries(s2t.s2t_phrases).filter(
+    ([k, v]) => k.includes('里') && v.includes('裡')
+  ).length;
+  assert.ok(locativeLiCount >= 75, `Expected >= 75 locative 里→裡 phrases, got ${locativeLiCount}`);
+
+  function fmmConvert(text, charMap, phraseMap) {
+    let out = '';
+    for (let i = 0; i < text.length; ) {
+      let matched = false;
+      const maxLen = Math.min(8, text.length - i);
+      for (let len = maxLen; len >= 2; len -= 1) {
+        const sub = text.slice(i, i + len);
+        if (Object.prototype.hasOwnProperty.call(phraseMap, sub)) {
+          out += phraseMap[sub];
+          i += len;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        const ch = text[i];
+        out += Object.prototype.hasOwnProperty.call(phraseMap, ch)
+          ? phraseMap[ch]
+          : (charMap[ch] || ch);
+        i += 1;
+      }
+    }
+    return out;
+  }
+
+  // S2T spot checks
+  const s2tExpected = [
+    ['阿里巴巴', '阿里巴巴'],
+    ['面子', '面子'],
+    ['下面', '下面'],
+    ['里面', '裡面'],
+    ['这里', '這裡'],
+    ['那里', '那裡'],
+    ['哪里', '哪裡'],
+    ['家里', '家裡'],
+    ['心里', '心裡'],
+    ['公里', '公里'],
+    ['十里', '十里'],
+    ['里程碑', '里程碑'],
+    ['松花江', '松花江'],
+    ['台风', '颱風'],
+    ['台湾', '台灣'],
+    ['台北', '台北'],
+    ['头发', '頭髮'],
+    ['发货', '發貨'],
+    ['面条', '麵條'],
+    ['干净', '乾淨'],
+    ['干活', '幹活'],
+    ['皇后', '皇后'],
+    ['以后', '以後'],
+    ['复习', '複習'],
+    ['钟表', '鐘錶'],
+    ['一只', '一隻'],
+    ['只有', '只有'],
+  ];
+  for (const [src, exp] of s2tExpected) {
+    assert.equal(fmmConvert(src, s2t.s2t_chars, s2t.s2t_phrases), exp, `S2T failed for ${src}`);
+  }
+
+  // T2S spot checks
+  const t2sExpected = [
+    ['學習', '学习'],
+    ['供應商', '供应商'],
+    ['縫', '缝'],
+    ['採購', '采购'],
+    ['頭髮', '头发'],
+    ['頭髪', '头发'],
+    ['麵條', '面条'],
+    ['裡面', '里面'],
+    ['裏面', '里面'],
+    ['乾淨', '干净'],
+    ['幹活', '干活'],
+    ['乾隆', '乾隆'],
+    ['妳好', '你好'],
+    ['颱風', '台风'],
+    ['臺灣', '台湾'],
+    ['鐘錶', '钟表'],
+    ['鬆餅', '松饼'],
+  ];
+  for (const [src, exp] of t2sExpected) {
+    assert.equal(fmmConvert(src, s2t.t2s_chars, s2t.t2s_phrases), exp, `T2S failed for ${src}`);
+  }
 });

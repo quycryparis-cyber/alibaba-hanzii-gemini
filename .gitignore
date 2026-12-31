@@ -7,3 +7,5 @@ bug-reports/
 tmp/
 .DS_Store
 Thumbs.db
+
+.agents/swarm_state/

@@ -37,10 +37,13 @@ import {
 import {
   WritingBoardController,
   extractHanziChars,
+  extractHanziCharsForScript,
 } from './services/writing_board.js';
 import {
   addUserNote,
   enrichWordWithGemini,
+  ensureFullIndexLoaded,
+  formatScriptText,
   getCuratedShowcaseWords,
   getDictMeta,
   getLookupCount,
@@ -50,6 +53,8 @@ import {
   lookupWordFull,
   searchBilingual,
   searchByRadical,
+  toSimplified,
+  toTraditional,
 } from './services/dict_engine.js';
 import {
   CULTURAL_TOPICS,
@@ -70,9 +75,34 @@ import {
   saveUserProfile,
 } from './services/reminder_streak.js';
 import {
-  buildWordPracticePack,
   gradeWordOrderAttempt,
 } from './services/word_studio_engine.js';
+import {
+  applyDisplayPrefsToDocument,
+  formatHanziHtml,
+  getDisplayPrefs,
+} from './services/display_prefs.js';
+import {
+  buildWordPracticePackV3,
+} from './services/procedural_exercise_engine.js';
+import {
+  mountDisplayToolbar,
+  syncAllScriptNodes,
+} from './ui/display_toolbar.js';
+import {
+  renderVisualCardV3,
+} from './ui/visual_card_ui.js';
+import {
+  renderRandomCatalogStudio,
+  renderWordPracticeV3Pane,
+} from './ui/word_practice_v3_ui.js';
+import {
+  attachVanPhongAuditBadge,
+  renderVanPhongWidget,
+} from './ui/vanphong_badge_ui.js';
+import {
+  cleanDictGlossNatural,
+} from './core/van_phong_tu_nhien.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGE_SIZE = 24;
@@ -132,7 +162,142 @@ const state = {
   autoplayIndex: -1,
   pendingCsvEntries: [],
   pendingCsvSource: 'hanzii_csv_upload',
+
+  // v3.0.0 UI Controllers & Adapter
+  uiHostAdapter: null,
+  displayToolbarCtrl: null,
+  visualCardCtrl: null,
+  wordPracticeV3Ctrl: null,
+  randomCatalogCtrl: null,
 };
+
+const HANZI_ANY_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+
+function renderCnHtml(
+  simpText,
+  { tradText = '', highlight = '', className = '', tag = 'span', markClass = 'hl-word' } = {}
+) {
+  const simp = String(simpText ?? '');
+  if (!simp) return '';
+  const trad = String(tradText || (HANZI_ANY_RE.test(simp) ? toTraditional(simp) : simp));
+  const mode = getDisplayPrefs().scriptMode;
+  const highlightTrad = highlight ? toTraditional(String(highlight)) : '';
+  return formatHanziHtml(simp, trad, mode, {
+    wrap: true,
+    tag,
+    className,
+    highlight,
+    highlightTrad,
+    markClass,
+  });
+}
+
+function setCnElement(el, simpText, tradText = '', { highlight = '', markClass = 'hl-word' } = {}) {
+  if (!el) return;
+  const simp = String(simpText ?? '');
+  const trad = String(tradText || (HANZI_ANY_RE.test(simp) ? toTraditional(simp) : simp));
+  el.setAttribute('data-cn-simp', simp);
+  if (trad !== simp) {
+    el.setAttribute('data-cn-trad', trad);
+  } else {
+    el.removeAttribute('data-cn-trad');
+  }
+  if (highlight) {
+    el.setAttribute('data-cn-highlight', String(highlight));
+  } else {
+    el.removeAttribute('data-cn-highlight');
+  }
+  const mode = getDisplayPrefs().scriptMode;
+  const highlightTrad = highlight ? toTraditional(String(highlight)) : '';
+  el.innerHTML = formatHanziHtml(simp, trad, mode, {
+    highlight,
+    highlightTrad,
+    markClass,
+  });
+}
+
+function createUiHostAdapter() {
+  return {
+    speakChinese(text, rate = 0.9) {
+      return speakChinese(text, rate);
+    },
+    openWordDetail(hanzi, opts = {}) {
+      const requestedTab = opts?.initialSubtab || opts?.subtab || 'vocab';
+      const normalizedSubtab = requestedTab === 'dict' ? 'vocab' : requestedTab;
+      return openWordDetail(hanzi, {
+        returnTab: opts?.returnTab ?? state.activeTab ?? 'dict',
+        initialSubtab: normalizedSubtab,
+      });
+    },
+    openWordPractice(hanzi) {
+      return openWordDetail(hanzi, {
+        returnTab: state.activeTab || 'dict',
+        initialSubtab: 'practice',
+      });
+    },
+    gradeTranslation(payload = {}) {
+      return gradeTranslationWithGemini({
+        vietnamesePrompt: payload.vietnamesePrompt || '',
+        requiredWords: payload.requiredWords || [],
+        userAnswerCn: payload.userAnswerCn || '',
+        referenceCn: payload.referenceCn || '',
+        settings: state.settings,
+      });
+    },
+    recordActivity(activityLabel = 'word_practice', showFeedback = false) {
+      recordTodayActivity(activityLabel, Boolean(showFeedback));
+    },
+    showToast(msg) {
+      showToast(msg);
+    },
+    openPronounceModal(wordObj) {
+      openPronounceModal(wordObj);
+    },
+    switchDetailSubtab(subtab) {
+      switchDetailSubtab(subtab === 'dict' ? 'vocab' : subtab);
+    },
+    startChineseListening(cbOrOpts) {
+      if (typeof cbOrOpts === 'function') {
+        return startChineseListening({
+          onInterim: (t) => cbOrOpts(t),
+          onFinal: (t) => cbOrOpts(t),
+          onError: (msg) => showToast(msg),
+        });
+      }
+      return startChineseListening(cbOrOpts || {});
+    },
+    renderWordOrderPuzzleList(containerEl, puzzles, opts = {}) {
+      return renderWordOrderPuzzleList(containerEl, puzzles, opts);
+    },
+    getAlibabaWords() {
+      return activeNotebookWords();
+    },
+    getLearningWords() {
+      return activeNotebookWords().filter((w) => Number(w?.mastery_score ?? 0) < 70);
+    },
+    isWordInAlibaba(hanzi) {
+      return isWordInAlibaba(hanzi);
+    },
+    applyWordReview(hanzi, rating) {
+      return applyWordReview(hanzi, rating);
+    },
+    onScriptModeChange(mode) {
+      syncAllScriptNodes(document.body, mode);
+      if (state.currentWord) {
+        renderDetailHanziTab(state.currentWord);
+        if (state.currentDetailSubtab === 'hanzi') {
+          mountDetailHanziChar();
+        }
+      }
+      if (state.writingTasks.length > 0) {
+        renderWritingChars();
+        if (state.activeTab === 'study' && $('skill-writing')?.classList.contains('active')) {
+          mountCurrentWritingChar();
+        }
+      }
+    },
+  };
+}
 
 let toastTimer = null;
 function showToast(msg) {
@@ -168,8 +333,12 @@ function activeNotebookWords() {
 }
 
 function isWordInAlibaba(hanzi) {
-  const key = String(hanzi || '').trim();
-  return activeNotebookWords().some((w) => w.hanzi === key || w.hanzi_key === key);
+  const raw = String(hanzi || '').trim();
+  if (!raw) return false;
+  const simp = toSimplified(raw);
+  return activeNotebookWords().some(
+    (w) => w.hanzi_key === simp || w.hanzi === simp || w.hanzi === raw || w.hanzi_key === raw
+  );
 }
 
 function formatNumberVi(n) {
@@ -340,11 +509,11 @@ function renderHomeWordShowcase() {
     const top = document.createElement('div');
     top.innerHTML = `
       <div class="swc-top">
-        <div class="swc-hanzi" title="Tra từ điển Hanzii">${escapeHtml(item.w)}</div>
+        <div class="swc-hanzi" title="Tra từ điển Hanzii">${renderCnHtml(item.w, { tradText: item.tr || '' })}</div>
         ${item.hsk ? `<span class="ac-hsk">${escapeHtml(item.hsk)}</span>` : ''}
       </div>
-      <div class="swc-py">${escapeHtml(item.py || '')}${item.hv ? ` · ${escapeHtml(item.hv)}` : ''}</div>
-      <div class="swc-vi">${escapeHtml(item.vi || 'Bấm để tra nghĩa & luyện bài tập A–Z')}</div>
+      <div class="swc-py">${item.py ? `<span class="vp-pinyin">${escapeHtml(item.py)}</span>` : ''}${item.hv ? ` · ${escapeHtml(item.hv)}` : ''}</div>
+      <div class="swc-vi vp-vi">${escapeHtml(item.vi || 'Bấm để tra nghĩa & luyện bài tập A–Z')}</div>
     `;
     top.querySelector('.swc-hanzi')?.addEventListener('click', () =>
       openWordDetail(item.w, { returnTab: 'dict', initialSubtab: 'vocab' })
@@ -406,8 +575,8 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
     const header = document.createElement('div');
     header.className = 'wo-prompt-row';
     header.innerHTML = `
-      <div class="wo-meaning">Bài ${idx + 1}: ${escapeHtml(puzzle.meaning_vi || 'Sắp xếp thành câu tiếng Trung hoàn chỉnh')}</div>
-      ${puzzle.target_hanzi ? `<span class="pill pill-coral">Từ khóa: ${escapeHtml(puzzle.target_hanzi)}</span>` : ''}
+      <div class="wo-meaning vp-no-hide">Bài ${idx + 1}: ${escapeHtml(puzzle.meaning_vi || 'Sắp xếp thành câu tiếng Trung hoàn chỉnh')}</div>
+      ${puzzle.target_hanzi ? `<span class="pill pill-coral">Từ khóa: ${renderCnHtml(puzzle.target_hanzi)}</span>` : ''}
     `;
 
     const tray = document.createElement('div');
@@ -417,7 +586,7 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
     bank.className = 'wo-bank';
 
     const feedback = document.createElement('div');
-    feedback.className = 'wo-feedback hidden';
+    feedback.className = 'wo-feedback vp-no-hide hidden';
 
     const renderChips = () => {
       tray.innerHTML = '';
@@ -431,7 +600,7 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
           const chip = document.createElement('button');
           chip.type = 'button';
           chip.className = 'wo-chip in-tray';
-          chip.textContent = tokensShuffled[srcIdx];
+          setCnElement(chip, tokensShuffled[srcIdx]);
           chip.title = 'Chạm để bỏ thẻ này khỏi câu';
           chip.addEventListener('click', () => {
             selectedIndices.splice(pos, 1);
@@ -450,7 +619,7 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
         btn.type = 'button';
         btn.className = `wo-chip${used ? ' used' : ''}`;
         btn.disabled = used;
-        btn.textContent = tok;
+        setCnElement(btn, tok);
         btn.addEventListener('click', () => {
           if (selectedIndices.includes(srcIdx)) return;
           selectedIndices.push(srcIdx);
@@ -480,8 +649,9 @@ function renderWordOrderPuzzleList(containerEl, puzzles, { scoreEl = null, activ
       feedback.innerHTML = `
         <div><strong>${res.ok ? '🎉 Chính xác!' : '💡 Thử điều chỉnh nhé:'}</strong> ${escapeHtml(res.feedback_vi)}</div>
         <div class="wo-feedback-meta">
-          ${puzzle.target_py ? `<div><strong>Pinyin:</strong> ${escapeHtml(puzzle.target_py)}</div>` : ''}
-          ${puzzle.meaning_vi ? `<div><strong>Nghĩa Việt:</strong> ${escapeHtml(puzzle.meaning_vi)}</div>` : ''}
+          ${puzzle.target_cn ? `<div><strong>Câu chuẩn:</strong> ${renderCnHtml(puzzle.target_cn)}</div>` : ''}
+          ${puzzle.target_py ? `<div><strong>Pinyin:</strong> <span class="vp-pinyin">${escapeHtml(puzzle.target_py)}</span></div>` : ''}
+          ${puzzle.meaning_vi ? `<div><strong>Nghĩa Việt:</strong> <span class="vp-vi">${escapeHtml(puzzle.meaning_vi)}</span></div>` : ''}
         </div>
         <div class="btn-row" style="margin-top:8px;">
           <button type="button" class="btn btn-surface-sm wo-spk-ans">🔊 Nghe câu chuẩn</button>
@@ -651,11 +821,11 @@ function renderAutocomplete(query, containerEl) {
     btn.innerHTML = `
       <div class="ac-left">
         <div class="ac-top-line">
-          <span class="ac-hanzi">${escapeHtml(item.w)}</span>
-          ${item.py ? `<span class="ac-pinyin">${escapeHtml(item.py)}</span>` : ''}
+          ${renderCnHtml(item.w, { tradText: item.tr || '', className: 'ac-hanzi' })}
+          ${item.py ? `<span class="ac-pinyin vp-pinyin">${escapeHtml(item.py)}</span>` : ''}
           ${item.hv ? `<span class="ac-hv">[${escapeHtml(item.hv)}]</span>` : ''}
         </div>
-        <div class="ac-vi">${escapeHtml(item.vi || '(Bấm để xem chi tiết đầy đủ)')}</div>
+        <div class="ac-vi vp-vi">${escapeHtml(item.vi || '(Bấm để xem chi tiết đầy đủ)')}</div>
       </div>
       <div class="ac-right">
         ${item.hsk ? `<span class="ac-hsk">${escapeHtml(item.hsk)}</span>` : ''}
@@ -733,12 +903,17 @@ function updateBookmarkButtonUI(hanzi) {
 async function bookmarkWordToAlibaba(wordObj) {
   const w = typeof wordObj === 'string' ? { w: wordObj } : wordObj;
   if (!w?.w) return;
+  const rawWord = String(w.w).trim();
+  const simpKey = toSimplified(rawWord) || rawWord;
+  const tradWord = String(w.tr || '').trim() || toTraditional(simpKey);
   const firstEx = w.pos_defs?.[0]?.items?.[0]?.examples?.[0];
   const entry = {
-    hanzi: w.w,
+    hanzi_key: simpKey,
+    hanzi: simpKey,
+    traditional: tradWord && tradWord !== simpKey ? tradWord : '',
     pinyin: w.py || (Array.isArray(w.pys) ? w.pys[0] : '') || '',
     sino_vi: w.hv || '',
-    meaning_vi: w.vi || w.pos_defs?.[0]?.items?.[0]?.vi || '',
+    meaning_vi: cleanDictGlossNatural(w.vi || w.pos_defs?.[0]?.items?.[0]?.vi || ''),
     example_cn: firstEx?.cn || '',
     example_vi: firstEx?.vi || '',
   };
@@ -746,20 +921,21 @@ async function bookmarkWordToAlibaba(wordObj) {
   if (res.local.ok) {
     state.vocab = res.local.merged;
     refreshHeaderAndStats();
-    updateBookmarkButtonUI(w.w);
+    updateBookmarkButtonUI(simpKey);
     showToast(
       res.cloud?.ok
-        ? `🔖 Đã lưu "${w.w}" vào sổ alibaba & đồng bộ Google Sheet + Gemini Doc!`
-        : `🔖 Đã lưu "${w.w}" vào sổ tay alibaba!`
+        ? `🔖 Đã lưu "${simpKey}" vào sổ alibaba & đồng bộ Google Sheet + Gemini Doc!`
+        : `🔖 Đã lưu "${simpKey}" vào sổ tay alibaba!`
     );
   }
 }
 
 function renderWordDetail(w) {
-  // 0. Build complete 0ms A-Z Pre-built Study Pack for THIS word
-  const pack = buildWordPracticePack(w);
+  // 0. Build complete 0ms v3.0.0 Procedural Practice Pack (10 ex + 10 MC + 10 trans + 4 order + 5 variants + related)
+  const prefs = getDisplayPrefs();
+  const pack = buildWordPracticePackV3(w, { seed: 0, scriptMode: prefs.scriptMode });
   state.currentWordPack = pack;
-  state.currentVisualMode = 'illustration';
+  state.currentVisualMode = 'web';
 
   // 1. Polyphones pills
   const polyWrap = $('detailPolyphones');
@@ -770,7 +946,7 @@ function renderWordDetail(w) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `poly-pill${idx === state.currentPolyIdx ? ' active' : ''}`;
-      btn.textContent = py;
+      btn.innerHTML = `<span class="vp-pinyin">${escapeHtml(py)}</span>`;
       btn.addEventListener('click', () => {
         state.currentPolyIdx = idx;
         polyWrap.querySelectorAll('.poly-pill').forEach((b, bi) => b.classList.toggle('active', bi === idx));
@@ -781,11 +957,12 @@ function renderWordDetail(w) {
     });
   }
 
-  // 2. Headword Block
-  $('detailWord').textContent = w.w;
+  // 2. Headword Block (script-aware with in-place data-cn-simp / data-cn-trad)
+  const resolvedTrad = String(w.tr || '').trim() || toTraditional(w.w);
+  setCnElement($('detailWord'), w.w, resolvedTrad);
   const tradEl = $('detailTradBadge');
-  if (w.tr && w.tr !== w.w) {
-    tradEl.textContent = `Phồn thể: ${w.tr}`;
+  if (resolvedTrad && resolvedTrad !== w.w) {
+    tradEl.textContent = `Phồn thể: ${resolvedTrad}`;
     tradEl.classList.remove('hidden');
   } else {
     tradEl.classList.add('hidden');
@@ -883,10 +1060,12 @@ function renderWordDetail(w) {
 }
 
 function renderPhoneticLine(w, activePy) {
+  const el = $('detailPhonetic');
+  if (!el) return;
   const parts = [];
-  if (activePy) parts.push(`[${activePy}]`);
-  if (w.hv) parts.push(`[${w.hv.toUpperCase()}]`);
-  $('detailPhonetic').textContent = parts.join(' ');
+  if (activePy) parts.push(`<span class="vp-pinyin">[${escapeHtml(activePy)}]</span>`);
+  if (w.hv) parts.push(`<span>[${escapeHtml(w.hv.toUpperCase())}]</span>`);
+  el.innerHTML = parts.join(' ');
 }
 
 function renderPosDefinitions(w, pack = null) {
@@ -942,14 +1121,14 @@ function renderPosDefinitions(w, pack = null) {
       itemEl.className = 'meaning-item';
 
       const viTitle = document.createElement('div');
-      viTitle.className = 'meaning-vi';
+      viTitle.className = 'meaning-vi vp-vi';
       viTitle.textContent = `${idx + 1}. ${item.vi || ''}`;
       itemEl.appendChild(viTitle);
 
       if (item.cn_gloss) {
         const gloss = document.createElement('div');
         gloss.className = 'meaning-cn-gloss';
-        gloss.innerHTML = highlightTargetHtml(item.cn_gloss, w.w);
+        setCnElement(gloss, item.cn_gloss, '', { highlight: w.w });
         itemEl.appendChild(gloss);
       }
 
@@ -970,20 +1149,20 @@ function renderPosDefinitions(w, pack = null) {
           spk.title = 'Nghe câu ví dụ';
           spk.addEventListener('click', () => speakChinese(ex.cn, 0.9));
           const span = document.createElement('span');
-          span.innerHTML = highlightTargetHtml(ex.cn, w.w);
+          setCnElement(span, ex.cn, ex.tr || '', { highlight: w.w });
           cnLine.appendChild(spk);
           cnLine.appendChild(span);
           row.appendChild(cnLine);
 
           if (ex.py) {
             const py = document.createElement('div');
-            py.className = 'ex-py';
+            py.className = 'ex-py vp-pinyin';
             py.textContent = ex.py;
             row.appendChild(py);
           }
           if (ex.vi) {
             const vi = document.createElement('div');
-            vi.className = 'ex-vi';
+            vi.className = 'ex-vi vp-vi';
             vi.textContent = ex.vi;
             row.appendChild(vi);
           }
@@ -1058,8 +1237,8 @@ function renderMeasureWordsSection(w) {
 
     preview.innerHTML = `
       <div>
-        <div class="mw-phrase-cn">${highlightTargetHtml(phraseCn, mwChar)}</div>
-        <div class="mw-phrase-py">${escapeHtml(phrasePy)}</div>
+        <div class="mw-phrase-cn">${renderCnHtml(phraseCn, { highlight: mwChar })}</div>
+        <div class="mw-phrase-py vp-pinyin">${escapeHtml(phrasePy)}</div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <span class="mw-pattern">${escapeHtml(pattern)}</span>
@@ -1075,8 +1254,8 @@ function renderMeasureWordsSection(w) {
     tile.type = 'button';
     tile.className = `mw-tile${idx === 0 ? ' active' : ''}`;
     tile.innerHTML = `
-      <div class="mw-py">${escapeHtml(m.py || '')}</div>
-      <div class="mw-char">${escapeHtml(mwChar)}</div>
+      <div class="mw-py vp-pinyin">${escapeHtml(m.py || '')}</div>
+      <div class="mw-char">${renderCnHtml(mwChar)}</div>
       <div class="mw-hv">${escapeHtml(m.hv || '')}</div>
     `;
     tile.addEventListener('click', () => updatePreview(idx));
@@ -1112,10 +1291,10 @@ function renderSynonymsSection(w) {
     card.type = 'button';
     card.className = 'mini-word-card';
     card.innerHTML = `
-      <div class="mwc-py">${escapeHtml(obj.py || '')}</div>
-      <div class="mwc-hanzi">${escapeHtml(obj.w)}</div>
+      <div class="mwc-py vp-pinyin">${escapeHtml(obj.py || '')}</div>
+      <div class="mwc-hanzi">${renderCnHtml(obj.w, { tradText: obj.tr || '' })}</div>
       ${obj.hv ? `<div class="mwc-hv">${escapeHtml(obj.hv)}</div>` : ''}
-      ${obj.vi ? `<div class="mwc-vi">${escapeHtml(obj.vi)}</div>` : ''}
+      ${obj.vi ? `<div class="mwc-vi vp-vi">${escapeHtml(obj.vi)}</div>` : ''}
     `;
     card.addEventListener('click', () => openWordDetail(obj.w, { returnTab: state.detailReturnTab }));
     list.appendChild(card);
@@ -1147,10 +1326,10 @@ function renderCompoundsSection(w) {
     card.type = 'button';
     card.className = 'mini-word-card';
     card.innerHTML = `
-      <div class="mwc-py">${escapeHtml(obj.py || '')}</div>
-      <div class="mwc-hanzi">${highlightTargetHtml(obj.w, w.w)}</div>
+      <div class="mwc-py vp-pinyin">${escapeHtml(obj.py || '')}</div>
+      <div class="mwc-hanzi">${renderCnHtml(obj.w, { tradText: obj.tr || '', highlight: w.w })}</div>
       ${obj.hv ? `<div class="mwc-hv">${escapeHtml(obj.hv)}</div>` : ''}
-      ${obj.vi ? `<div class="mwc-vi">${escapeHtml(obj.vi)}</div>` : ''}
+      ${obj.vi ? `<div class="mwc-vi vp-vi">${escapeHtml(obj.vi)}</div>` : ''}
     `;
     card.addEventListener('click', () => openWordDetail(obj.w, { returnTab: state.detailReturnTab }));
     list.appendChild(card);
@@ -1179,13 +1358,13 @@ function renderDiffSection(w) {
     const itemCardsHtml = Array.isArray(d.items) && d.items.length > 0
       ? d.items.map((it, i) => `
           <div class="diff-card-item ${i === 0 ? 'side-a' : 'side-b'}">
-            <strong>${escapeHtml(it.w || '')}</strong>
-            <span>${escapeHtml(it.note_vi || '')}</span>
+            <strong>${renderCnHtml(it.w || '')}</strong>
+            <span class="vp-vi">${escapeHtml(it.note_vi || '')}</span>
           </div>
         `).join('')
       : `
-          ${d.a_note ? `<div class="diff-card-item side-a"><strong>${escapeHtml(wordA)}</strong><span>${escapeHtml(d.a_note)}</span></div>` : ''}
-          ${d.b_note ? `<div class="diff-card-item side-b"><strong>${escapeHtml(wordB)}</strong><span>${escapeHtml(d.b_note)}</span></div>` : ''}
+          ${d.a_note ? `<div class="diff-card-item side-a"><strong>${renderCnHtml(wordA)}</strong><span class="vp-vi">${escapeHtml(d.a_note)}</span></div>` : ''}
+          ${d.b_note ? `<div class="diff-card-item side-b"><strong>${renderCnHtml(wordB)}</strong><span class="vp-vi">${escapeHtml(d.b_note)}</span></div>` : ''}
         `;
     const summaryText = d.summary_vi || d.explain_vi || d.note_vi || '';
 
@@ -1196,13 +1375,13 @@ function renderDiffSection(w) {
         <span class="sec-caret">▾</span>
         <h3>Phân biệt</h3>
         <span class="diff-header-tags">
-          ${wordA ? `<span class="diff-tag-a">${escapeHtml(wordA)}</span>` : ''}
+          ${wordA ? `<span class="diff-tag-a">${renderCnHtml(wordA)}</span>` : ''}
           <span>⇄</span>
-          ${wordB ? `<span class="diff-tag-b">${escapeHtml(wordB)}</span>` : ''}
+          ${wordB ? `<span class="diff-tag-b">${renderCnHtml(wordB)}</span>` : ''}
         </span>
       </div>
       ${itemCardsHtml}
-      ${summaryText ? `<div class="diff-explain">${highlightTargetHtml(summaryText, w.w)}</div>` : ''}
+      ${summaryText ? `<div class="diff-explain vp-vi">${highlightTargetHtml(summaryText, w.w)}</div>` : ''}
     `;
     sec.appendChild(wrap);
   });
@@ -1211,46 +1390,16 @@ function renderDiffSection(w) {
 function renderDetailVisualCard(w, pack) {
   const sec = $('detailVisualCard');
   if (!sec) return;
-  const vc = pack?.visual_card;
-  if (!vc || (!vc.illustration_svg && !vc.decomp_svg)) {
-    sec.classList.add('hidden');
-    sec.innerHTML = '';
-    return;
+  if (state.visualCardCtrl && typeof state.visualCardCtrl.destroy === 'function') {
+    state.visualCardCtrl.destroy();
+    state.visualCardCtrl = null;
   }
-
-  sec.classList.remove('hidden');
-  sec.innerHTML = `
-    <div class="visual-card-header">
-      <div class="sec-toggle-head" id="visualCardToggleHead" style="margin-bottom:0;">
-        <span class="sec-caret">▾</span>
-        <h3>Hình ảnh</h3>
-        ${vc.category_vi ? `<span class="sec-count">${escapeHtml(vc.category_vi)}</span>` : ''}
-      </div>
-      <div class="visual-toggle-pills" role="group" aria-label="Chế độ hình ảnh">
-        <button type="button" class="visual-mode-btn active" data-vmode="illustration">Minh họa</button>
-        <button type="button" class="visual-mode-btn" data-vmode="decomp">Chiết tự</button>
-      </div>
-    </div>
-    <div id="visualCardBody" class="visual-svg-frame">${vc.illustration_svg || ''}</div>
-  `;
-
-  const bodyEl = sec.querySelector('#visualCardBody');
-  const headEl = sec.querySelector('#visualCardToggleHead');
-
-  headEl?.addEventListener('click', () => {
-    const collapsed = bodyEl.classList.toggle('hidden');
-    headEl.querySelector('.sec-caret').textContent = collapsed ? '▸' : '▾';
-  });
-
-  sec.querySelectorAll('.visual-mode-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const mode = btn.dataset.vmode === 'decomp' ? 'decomp' : 'illustration';
+  const adapter = state.uiHostAdapter || createUiHostAdapter();
+  state.visualCardCtrl = renderVisualCardV3(sec, w, pack, {
+    ...adapter,
+    onModeChange(mode) {
       state.currentVisualMode = mode;
-      sec.querySelectorAll('.visual-mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      bodyEl.classList.remove('hidden');
-      if (headEl?.querySelector('.sec-caret')) headEl.querySelector('.sec-caret').textContent = '▾';
-      bodyEl.innerHTML = mode === 'decomp' ? (vc.decomp_svg || vc.illustration_svg || '') : (vc.illustration_svg || vc.decomp_svg || '');
-    });
+    },
   });
 }
 
@@ -1262,8 +1411,8 @@ function renderDetailInlinePracticeBanner(w, pack) {
   sec.innerHTML = `
     <div class="dip-head">
       <div class="dip-title-wrap">
-        <h3>Luyện từ "${escapeHtml(w.w)}" ngay</h3>
-        <span class="pill pill-jade">Có sẵn A–Z</span>
+        <h3>Luyện từ "${renderCnHtml(w.w, { tradText: w.tr || '' })}" ngay</h3>
+        <span class="pill pill-jade">10+10+10 · 0-AI</span>
       </div>
       <div class="dip-actions">
         <button type="button" class="btn btn-surface-sm" id="btnInlineGoHanzi">✍️ Tập viết</button>
@@ -1281,21 +1430,26 @@ function renderDetailInlinePracticeBanner(w, pack) {
   warm.className = 'dip-warmup-box';
   warm.innerHTML = `
     <div class="dip-warmup-tag">⚡ Khởi động nhanh 1 câu tại chỗ</div>
-    <div class="quiz-q">${escapeHtml(q0.question_vi || '')}</div>
-    ${q0.sentence_cn ? `<div class="quiz-sent">${highlightTargetHtml(q0.sentence_cn, w.w)}</div>` : ''}
+    <div class="quiz-q vp-no-hide">${escapeHtml(q0.question_vi || '')}</div>
+    ${q0.sentence_cn ? `<div class="quiz-sent vp-no-hide">${renderCnHtml(q0.sentence_cn, { highlight: q0.type === 'fill_blank' ? '' : w.w })}</div>` : ''}
   `;
 
   const optsWrap = document.createElement('div');
   optsWrap.className = 'quiz-opts';
   const expEl = document.createElement('div');
-  expEl.className = 'quiz-exp hidden';
+  expEl.className = 'quiz-exp vp-no-hide hidden';
   let answered = false;
 
   (q0.options || []).forEach((optText) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'quiz-opt';
-    b.textContent = optText;
+    b.className = 'quiz-opt vp-no-hide';
+    b.dataset.val = String(optText);
+    if (q0.type !== 'simp_trad' && HANZI_ANY_RE.test(String(optText))) {
+      setCnElement(b, String(optText));
+    } else {
+      b.textContent = optText;
+    }
     b.addEventListener('click', () => {
       if (answered) return;
       answered = true;
@@ -1305,7 +1459,7 @@ function renderDetailInlinePracticeBanner(w, pack) {
       } else {
         b.classList.add('wrong');
         optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => {
-          if (ob.textContent.trim() === String(q0.answer).trim()) ob.classList.add('correct');
+          if (String(ob.dataset.val || ob.textContent).trim() === String(q0.answer).trim()) ob.classList.add('correct');
         });
       }
       optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => { ob.disabled = true; });
@@ -1373,11 +1527,11 @@ function renderRelatedWordsList(w) {
     main.className = 'related-word-main';
     main.innerHTML = `
       <div class="related-word-top">
-        <span class="related-hanzi">${highlightTargetHtml(item.w, w.w)}</span>
-        ${item.py ? `<span class="related-py">[${escapeHtml(item.py)}]</span>` : ''}
+        <span class="related-hanzi">${renderCnHtml(item.w, { tradText: item.tr || '', highlight: w.w })}</span>
+        ${item.py ? `<span class="related-py vp-pinyin">[${escapeHtml(item.py)}]</span>` : ''}
         ${item.hv ? `<span class="related-hv">[${escapeHtml(item.hv)}]</span>` : ''}
       </div>
-      <div class="related-vi">${escapeHtml(item.vi || 'Bấm để tra từ ghép này')}</div>
+      <div class="related-vi vp-vi">${escapeHtml(item.vi || 'Bấm để tra từ ghép này')}</div>
     `;
     main.addEventListener('click', () => openWordDetail(item.w, { returnTab: state.detailReturnTab }));
 
@@ -1409,12 +1563,26 @@ function renderRelatedWordsList(w) {
   });
 }
 
-/* Sub-tab 2: Hán tự (Hanzi Writer + Radical Decomposition) */
+function getDetailHanziCharsForCurrentScript(w) {
+  if (!w?.w) return [];
+  const mode = getDisplayPrefs().scriptMode;
+  const tradWord = String(w.tr || '').trim() || toTraditional(w.w, w.tr);
+  const chars = extractHanziCharsForScript(w.w, mode, tradWord, (s) => toTraditional(s, w.tr));
+  return chars.length > 0 ? chars : extractHanziChars(w.w);
+}
+
+/* Sub-tab 2: Hán tự (Hanzi Writer + Traditional Script Support + Radical Decomposition) */
 function renderDetailHanziTab(w) {
-  const chars = extractHanziChars(w.w);
+  const mode = getDisplayPrefs().scriptMode;
+  const chars = getDetailHanziCharsForCurrentScript(w);
+  if (state.detailHanziCharIdx >= chars.length) {
+    state.detailHanziCharIdx = 0;
+  }
   const pillWrap = $('detailHanziCharPills');
   pillWrap.innerHTML = '';
-  $('detailHanziInfo').textContent = `${w.w} • ${chars.length} chữ Hán`;
+  const displayWord = formatScriptText(w.w, w.tr || '', mode);
+  const modeTag = mode === 'traditional' ? ' · Phồn thể' : mode === 'both' ? ' · Song song' : '';
+  $('detailHanziInfo').textContent = `${displayWord} • ${chars.length} chữ Hán${modeTag}`;
 
   chars.forEach((ch, idx) => {
     const btn = document.createElement('button');
@@ -1435,12 +1603,12 @@ function renderDetailHanziTab(w) {
     const card = document.createElement('div');
     card.className = 'breakdown-card';
     card.innerHTML = `
-      <div class="bd-char">${escapeHtml(c.ch)}</div>
+      <div class="bd-char">${renderCnHtml(c.ch)}</div>
       <div class="bd-info">
-        <div><strong>Hán Việt:</strong> ${escapeHtml(c.hv || '—')} ${c.py ? `(${escapeHtml(c.py)})` : ''}</div>
-        <div><strong>Bộ thủ:</strong> ${escapeHtml(c.rad_hv || '')} ${escapeHtml(c.rad || '—')} ${c.rad_vi ? `(${escapeHtml(c.rad_vi)})` : ''}</div>
+        <div><strong>Hán Việt:</strong> ${escapeHtml(c.hv || '—')} ${c.py ? `(<span class="vp-pinyin">${escapeHtml(c.py)}</span>)` : ''}</div>
+        <div><strong>Bộ thủ:</strong> ${escapeHtml(c.rad_hv || '')} ${escapeHtml(c.rad || '—')} ${c.rad_vi ? `(<span class="vp-vi">${escapeHtml(c.rad_vi)}</span>)` : ''}</div>
         ${c.decomp ? `<div><strong>Chiết tự:</strong> ${escapeHtml(c.decomp)}</div>` : ''}
-        ${c.vi ? `<div><strong>Nghĩa gốc:</strong> ${escapeHtml(c.vi)}</div>` : ''}
+        ${c.vi ? `<div><strong>Nghĩa gốc:</strong> <span class="vp-vi">${escapeHtml(c.vi)}</span></div>` : ''}
       </div>
     `;
     bdGrid.appendChild(card);
@@ -1449,7 +1617,8 @@ function renderDetailHanziTab(w) {
 
 function mountDetailHanziChar() {
   if (!state.currentWord) return;
-  const chars = extractHanziChars(state.currentWord.w);
+  const mode = getDisplayPrefs().scriptMode;
+  const chars = getDetailHanziCharsForCurrentScript(state.currentWord);
   const ch = chars[state.detailHanziCharIdx] || chars[0] || '';
   if (!state.detailWritingBoard) {
     state.detailWritingBoard = new WritingBoardController(
@@ -1458,16 +1627,17 @@ function mountDetailHanziChar() {
       (summary) => {
         showToast(`Viết xong chữ "${summary.char}" (${summary.score}/100 điểm)!`);
         recordTodayActivity('writing', false);
-      }
+      },
+      { scriptMode: mode }
     );
   }
-  state.detailWritingBoard.mountChar(ch, { showOutline: true, startQuiz: true });
+  state.detailWritingBoard.mountChar(ch, { showOutline: true, startQuiz: true, scriptMode: mode });
 }
 
 /* Sub-tab 3: Ngữ pháp (Full Pre-Built Grammar Blueprint — NEVER empty) */
 function renderDetailGrammarTab(w, pack = null) {
   const el = $('detailGrammarContent');
-  const guide = pack?.grammar_guide || buildWordPracticePack(w).grammar_guide;
+  const guide = pack?.grammar_guide || buildWordPracticePackV3(w).grammar_guide;
   const posList = guide?.pos_list || (w.pos_defs || []).map((p) => p.pos).filter(Boolean);
   const patterns = Array.isArray(guide?.patterns) ? guide.patterns : [];
   const tips = Array.isArray(guide?.collocation_tips) ? guide.collocation_tips : [];
@@ -1476,21 +1646,21 @@ function renderDetailGrammarTab(w, pack = null) {
     const title = Array.isArray(d.pair) ? d.pair.join(' ⇄ ') : (d.pair || '');
     const notes = Array.isArray(d.items) ? d.items.map((it) => `${it.w}: ${it.note_vi}`).join(' | ') : '';
     const explain = d.summary_vi || d.explain_vi || '';
-    return `<div class="diff-card-item"><strong>${escapeHtml(title)}</strong>${notes ? `<div style="margin-bottom:4px;">${escapeHtml(notes)}</div>` : ''}<div>${escapeHtml(explain)}</div></div>`;
+    return `<div class="diff-card-item"><strong>${escapeHtml(title)}</strong>${notes ? `<div class="vp-vi" style="margin-bottom:4px;">${escapeHtml(notes)}</div>` : ''}<div class="vp-vi">${escapeHtml(explain)}</div></div>`;
   }).join('');
 
   el.innerHTML = `
     <div class="pane-head">
       <div>
         <span class="kicker">CẨM NANG NGỮ PHÁP TỪNG TỪ</span>
-        <h3 style="margin:2px 0 0 0;">Ngữ pháp &amp; Cách dùng "${escapeHtml(w.w)}"</h3>
+        <h3 style="margin:2px 0 0 0;">Ngữ pháp &amp; Cách dùng "${renderCnHtml(w.w, { tradText: w.tr || '' })}"</h3>
       </div>
       <button id="btnGrammarAskAi" class="btn btn-indigo-sm" type="button">✨ Hỏi Gemini mở rộng</button>
     </div>
     <div class="meta-line" style="margin-bottom:10px;">
       <span class="meta-label">Từ loại:</span>
       ${posList.map((p) => `<span class="pill pill-indigo">${escapeHtml(p)}</span>`).join('')}
-      ${guide?.core_meaning_vi ? `<span class="muted-sm" style="margin:0;">• ${escapeHtml(guide.core_meaning_vi)}</span>` : ''}
+      ${guide?.core_meaning_vi ? `<span class="muted-sm vp-vi" style="margin:0;">• ${escapeHtml(guide.core_meaning_vi)}</span>` : ''}
     </div>
     <div id="detailGrammarPatterns"></div>
     ${guide?.polyphone_note ? `<div class="grammar-callout"><strong>🔊 Lưu ý phát âm / đa âm:</strong> ${escapeHtml(guide.polyphone_note)}</div>` : ''}
@@ -1507,11 +1677,11 @@ function renderDetailGrammarTab(w, pack = null) {
       <div class="grammar-formula">Mẫu ${idx + 1}: ${escapeHtml(pat.formula || '')}</div>
       <div class="ex-cn-line">
         <button type="button" class="ex-spk-btn" title="Nghe câu mẫu">🔊</button>
-        <span>${highlightTargetHtml(pat.example_cn || '', w.w)}</span>
+        <span>${renderCnHtml(pat.example_cn || '', { highlight: w.w })}</span>
       </div>
-      ${pat.example_py ? `<div class="ex-py">${escapeHtml(pat.example_py)}</div>` : ''}
-      ${pat.example_vi ? `<div class="ex-vi">${escapeHtml(pat.example_vi)}</div>` : ''}
-      ${pat.note_vi ? `<div class="muted-sm" style="margin:6px 0 0 24px;">💡 ${escapeHtml(pat.note_vi)}</div>` : ''}
+      ${pat.example_py ? `<div class="ex-py vp-pinyin">${escapeHtml(pat.example_py)}</div>` : ''}
+      ${pat.example_vi ? `<div class="ex-vi vp-vi">${escapeHtml(pat.example_vi)}</div>` : ''}
+      ${pat.note_vi ? `<div class="muted-sm vp-vi" style="margin:6px 0 0 24px;">💡 ${escapeHtml(pat.note_vi)}</div>` : ''}
     `;
     card.querySelector('.ex-spk-btn')?.addEventListener('click', () => speakChinese(pat.example_cn || '', 0.9));
     patWrap.appendChild(card);
@@ -1526,17 +1696,17 @@ function renderDetailGrammarTab(w, pack = null) {
   });
 }
 
-/* Sub-tab 4: Mẫu câu (Guaranteed >= 3 Examples + Inline Practice Drill) */
+/* Sub-tab 4: Mẫu câu (Full 10 Bilingual Examples + Hide Pinyin/Vi + In-Place Traditional + Self-Translation Drill) */
 function renderDetailExamplesTab(w, pack = null) {
   const el = $('detailExamplesContent');
-  const effectivePack = pack || buildWordPracticePack(w);
+  const effectivePack = pack || buildWordPracticePackV3(w, { seed: 0, scriptMode: getDisplayPrefs().scriptMode });
   const allEx = Array.isArray(effectivePack.examples) ? effectivePack.examples : [];
 
   el.innerHTML = `
     <div class="pane-head">
       <div>
-        <span class="kicker">MẪU CÂU SONG NGỮ CÓ SẴN</span>
-        <h3 style="margin:2px 0 0 0;">Mẫu câu với "${escapeHtml(w.w)}" (${allEx.length} câu)</h3>
+        <span class="kicker">MẪU CÂU SONG NGỮ V3 • 0ms KHÔNG CHỜ ĐỢI</span>
+        <h3 style="margin:2px 0 0 0;">Mẫu câu với "${renderCnHtml(w.w, { tradText: w.tr || '' })}" (${allEx.length} câu)</h3>
       </div>
       <button id="btnExamplesAskAi" class="btn btn-indigo-sm" type="button">✨ Thêm mẫu câu AI</button>
     </div>
@@ -1550,23 +1720,24 @@ function renderDetailExamplesTab(w, pack = null) {
     card.innerHTML = `
       <div class="ex-row">
         <div class="ex-cn-line">
+          <span class="v3-q-num" style="flex-shrink:0;">${idx + 1}/${allEx.length}</span>
           <button type="button" class="ex-spk-btn" title="Nghe câu ví dụ">🔊</button>
-          <span>${highlightTargetHtml(ex.cn, w.w)}</span>
+          <span class="ex-cn-text">${renderCnHtml(ex.cn, { tradText: ex.tr || '', highlight: w.w })}</span>
         </div>
-        ${ex.py ? `<div class="ex-py">${escapeHtml(ex.py)}</div>` : ''}
-        ${ex.vi ? `<div class="ex-vi">${escapeHtml(ex.vi)}</div>` : ''}
+        ${ex.py ? `<div class="ex-py vp-pinyin">${escapeHtml(ex.py)}</div>` : ''}
+        ${ex.vi ? `<div class="ex-vi vp-vi">${escapeHtml(ex.vi)}</div>` : ''}
       </div>
       <div class="btn-row" style="margin-top:8px;">
         <button type="button" class="btn btn-surface-sm ex-toggle-drill">✍️ Tự luyện dịch câu này</button>
       </div>
       <div class="ex-drill-box hidden">
-        <div class="muted-sm" style="margin-top:0;">Dịch lại sang tiếng Trung (có dùng từ <strong>${escapeHtml(w.w)}</strong>): "${escapeHtml(ex.vi || '')}"</div>
-        <textarea rows="2" class="ex-drill-input" placeholder="Gõ hoặc nói lại câu tiếng Trung của bạn..."></textarea>
+        <div class="muted-sm vp-no-hide" style="margin-top:0;">Dịch lại sang tiếng Trung (có dùng từ <strong>${renderCnHtml(w.w, { tradText: w.tr || '' })}</strong>): "${escapeHtml(ex.vi || '')}"</div>
+        <textarea rows="2" class="ex-drill-input" placeholder="Gõ hoặc nói lại câu tiếng Trung của bạn (Giản thể hay Phồn thể đều được chấm)..."></textarea>
         <div class="btn-row">
           <button type="button" class="btn btn-indigo-sm ex-drill-grade">✨ Chấm câu dịch</button>
           <button type="button" class="btn btn-surface-sm ex-drill-speak">🔊 Nghe câu gốc</button>
         </div>
-        <div class="grade-result hidden ex-drill-res"></div>
+        <div class="grade-result vp-no-hide hidden ex-drill-res"></div>
       </div>
     `;
 
@@ -1604,7 +1775,7 @@ function renderDetailExamplesTab(w, pack = null) {
         resBox.classList.remove('hidden');
         resBox.innerHTML = `
           <div class="grade-score">Điểm: ${escapeHtml(res.score_10)}/10</div>
-          <div><strong>Câu mẫu chuẩn:</strong> ${escapeHtml(res.natural_cn || ex.cn)}</div>
+          <div><strong>Câu mẫu chuẩn:</strong> ${renderCnHtml(res.natural_cn || ex.cn)}</div>
           <div style="margin-top:4px;">${escapeHtml(res.grammar_feedback_vi || '')}</div>
           <div style="margin-top:4px;color:var(--indigo-text);font-weight:600;">${escapeHtml(res.encouragement_vi || '')}</div>
         `;
@@ -1643,7 +1814,7 @@ function renderDetailCombosTab(w, pack = null) {
 
   el.innerHTML = `
     <div class="pane-head">
-      <h3>Từ ghép &amp; Kết hợp phổ biến với "${escapeHtml(w.w)}" (${combined.length})</h3>
+      <h3>Từ ghép &amp; Kết hợp phổ biến với "${renderCnHtml(w.w, { tradText: w.tr || '' })}" (${combined.length})</h3>
       <button type="button" class="btn btn-coral-sm" id="btnCombosGoPractice">📝 Làm bài tập từ này</button>
     </div>
   `;
@@ -1665,10 +1836,10 @@ function renderDetailCombosTab(w, pack = null) {
     card.className = 'mini-word-card';
     card.style.maxWidth = 'none';
     card.innerHTML = `
-      <div class="mwc-py">${escapeHtml(obj.py || '')}</div>
-      <div class="mwc-hanzi">${highlightTargetHtml(obj.w, w.w)}</div>
+      <div class="mwc-py vp-pinyin">${escapeHtml(obj.py || '')}</div>
+      <div class="mwc-hanzi">${renderCnHtml(obj.w, { tradText: obj.tr || '', highlight: w.w })}</div>
       ${obj.hv ? `<div class="mwc-hv">${escapeHtml(obj.hv)}</div>` : ''}
-      ${obj.vi ? `<div class="mwc-vi">${escapeHtml(obj.vi)}</div>` : ''}
+      ${obj.vi ? `<div class="mwc-vi vp-vi">${escapeHtml(obj.vi)}</div>` : ''}
     `;
     card.addEventListener('click', () => openWordDetail(obj.w, { returnTab: state.detailReturnTab }));
     grid.appendChild(card);
@@ -1676,267 +1847,20 @@ function renderDetailCombosTab(w, pack = null) {
   el.appendChild(grid);
 }
 
-/* Sub-tab 6: Bài tập (Complete Pre-built A-Z Per-Word Workbook) */
+/* Sub-tab 6: Bài tập (v3.0.0 5-Pill Procedural Workbook: 10 MC | 10 Dịch | 4 Xếp câu | 5 Biến thể | Từ liên quan) */
 function renderDetailPracticeTab(w, pack = null) {
   const pane = $('dpane-practice');
   if (!pane) return;
-  const p = pack || buildWordPracticePack(w);
-  const mcQuizzes = Array.isArray(p.mc_quizzes) ? p.mc_quizzes : [];
-  const wordOrderPuzzles = Array.isArray(p.word_order_puzzles) ? p.word_order_puzzles : [];
-  const translationDrills = Array.isArray(p.translation_drills) ? p.translation_drills : [];
-
-  pane.innerHTML = `
-    <!-- Workbook Header Summary -->
-    <div class="card practice-hero-card">
-      <div class="pane-head" style="margin-bottom:8px;">
-        <div>
-          <span class="kicker">BÀI TẬP CÓ SẴN A–Z • 0ms KHÔNG CHỜ ĐỢI</span>
-          <h3 style="margin:2px 0 0 0;">Luyện trọn bộ từ "${escapeHtml(w.w)}" (${escapeHtml(p.py || w.py || '')})</h3>
-        </div>
-        <span class="pill pill-orange">4 Trắc nghiệm · 2 Xếp câu · 2 Dịch câu · Tập viết</span>
-      </div>
-      <div class="btn-row" style="margin-top:8px;">
-        <button type="button" class="btn btn-surface-sm" id="btnWpSpeak">🔊 Nghe từ</button>
-        <button type="button" class="btn btn-surface-sm" id="btnWpPronounce">🎤 Phát âm</button>
-        <button type="button" class="btn btn-coral-sm" id="btnWpHanzi">✍️ Tập viết nét</button>
-      </div>
-    </div>
-
-    <!-- Section 1: Trắc nghiệm nhanh (4 câu) -->
-    <div class="card">
-      <div class="pane-head">
-        <h3>1. Trắc nghiệm nhanh (${mcQuizzes.length} câu)</h3>
-        <span id="wordPracticeMcScore" class="pill pill-indigo">0 / ${mcQuizzes.length} đúng</span>
-      </div>
-      <div id="wordPracticeMcList" class="quiz-list"></div>
-    </div>
-
-    <!-- Section 2: Xếp từ thành câu (2 bài) -->
-    <div class="card">
-      <div class="pane-head">
-        <h3>2. Xếp từ thành câu (${wordOrderPuzzles.length} bài)</h3>
-        <span id="wordPracticeWoScore" class="pill pill-jade">0 / ${wordOrderPuzzles.length} câu đúng</span>
-      </div>
-      <div id="wordPracticeWoList" class="wo-list"></div>
-    </div>
-
-    <!-- Section 3: Tự luận Dịch Việt -> Trung (2 câu) -->
-    <div class="card">
-      <div class="pane-head">
-        <h3>3. Tự luận Dịch Việt → Trung (${translationDrills.length} câu)</h3>
-        <span class="pill pill-coral">Chấm bài ngay /10</span>
-      </div>
-      <div id="wordPracticeTransList" class="trans-task-list"></div>
-    </div>
-  `;
-
-  pane.querySelector('#btnWpSpeak')?.addEventListener('click', () => speakChinese(w.w, 0.88));
-  pane.querySelector('#btnWpPronounce')?.addEventListener('click', () => openPronounceModal(w));
-  pane.querySelector('#btnWpHanzi')?.addEventListener('click', () => switchDetailSubtab('hanzi'));
-
-  // Populate Section 1: 4 MC Quizzes
-  const mcListEl = pane.querySelector('#wordPracticeMcList');
-  const mcScoreEl = pane.querySelector('#wordPracticeMcScore');
-  const mcAnswered = new Set();
-  let mcCorrect = 0;
-
-  mcQuizzes.forEach((q, idx) => {
-    const card = document.createElement('div');
-    card.className = 'quiz-card';
-    card.innerHTML = `<div class="quiz-q">Câu ${idx + 1}: ${escapeHtml(q.question_vi || '')}</div>`;
-    if (q.sentence_cn) {
-      const sent = document.createElement('div');
-      sent.className = 'quiz-sent';
-      sent.innerHTML = q.type === 'fill_blank' ? escapeHtml(q.sentence_cn) : highlightTargetHtml(q.sentence_cn, w.w);
-      card.appendChild(sent);
-    }
-
-    const optsWrap = document.createElement('div');
-    optsWrap.className = 'quiz-opts';
-    const expEl = document.createElement('div');
-    expEl.className = 'quiz-exp hidden';
-
-    (q.options || []).forEach((optText) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'quiz-opt';
-      b.textContent = optText;
-      b.addEventListener('click', () => {
-        if (mcAnswered.has(idx)) return;
-        mcAnswered.add(idx);
-        const ok = String(optText).trim() === String(q.answer).trim();
-        if (ok) {
-          b.classList.add('correct');
-          mcCorrect += 1;
-        } else {
-          b.classList.add('wrong');
-          optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => {
-            if (ob.textContent.trim() === String(q.answer).trim()) ob.classList.add('correct');
-          });
-        }
-        optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => { ob.disabled = true; });
-        expEl.textContent = (ok ? '🎉 Chính xác! ' : `Đáp án đúng: ${q.answer}. `) + (q.explanation_vi || '');
-        expEl.classList.remove('hidden');
-        mcScoreEl.textContent = `${mcCorrect} / ${mcQuizzes.length} đúng`;
-
-        recordTodayActivity('word_practice', false);
-        if (isWordInAlibaba(w.w)) {
-          applyWordReview(w.w, ok ? 2 : 0);
-        }
-      });
-      optsWrap.appendChild(b);
-    });
-
-    card.appendChild(optsWrap);
-    card.appendChild(expEl);
-    mcListEl.appendChild(card);
-  });
-
-  // Populate Section 2: 2 Word Order Puzzles
-  renderWordOrderPuzzleList(pane.querySelector('#wordPracticeWoList'), wordOrderPuzzles, {
-    scoreEl: pane.querySelector('#wordPracticeWoScore'),
-    activityTag: 'word_practice',
-  });
-
-  // Populate Section 3: 2 VI -> ZH Translation Drills
-  const transListEl = pane.querySelector('#wordPracticeTransList');
-  translationDrills.forEach((drill, idx) => {
-    const card = document.createElement('div');
-    card.className = 'trans-task-card';
-
-    const promptEl = document.createElement('div');
-    promptEl.className = 'trans-task-prompt';
-    promptEl.textContent = `Câu ${idx + 1}: "${drill.vietnamese_prompt || ''}"`;
-    card.appendChild(promptEl);
-
-    const reqRow = document.createElement('div');
-    reqRow.className = 'req-words-row';
-    reqRow.innerHTML = '<span class="muted-sm" style="margin:0;">Từ bắt buộc:</span>';
-    (drill.required_words || [w.w]).forEach((rw) => {
-      const pill = document.createElement('span');
-      pill.className = 'req-pill';
-      pill.textContent = rw;
-      reqRow.appendChild(pill);
-    });
-    card.appendChild(reqRow);
-
-    if (drill.hint_pinyin) {
-      const hintEl = document.createElement('div');
-      hintEl.className = 'muted-sm';
-      hintEl.textContent = `Gợi ý Pinyin: ${drill.hint_pinyin}`;
-      card.appendChild(hintEl);
-    }
-
-    const ta = document.createElement('textarea');
-    ta.rows = 2;
-    ta.placeholder = 'Gõ câu tiếng Trung của bạn hoặc bấm 🎤 Nói tiếng Trung...';
-    card.appendChild(ta);
-
-    const btnRow = document.createElement('div');
-    btnRow.className = 'btn-row';
-
-    const micBtn = document.createElement('button');
-    micBtn.type = 'button';
-    micBtn.className = 'btn btn-surface-sm';
-    micBtn.textContent = '🎤 Nói tiếng Trung';
-    let localMic = null;
-    micBtn.addEventListener('click', () => {
-      if (localMic) {
-        localMic.stop();
-        localMic = null;
-        micBtn.textContent = '🎤 Nói tiếng Trung';
-        return;
-      }
-      micBtn.textContent = '⏹ Đang nghe...';
-      localMic = startChineseListening({
-        onInterim: (t) => { ta.value = t; },
-        onFinal: (t) => { ta.value = t; },
-        onError: (msg) => showToast(msg),
-        onEnd: () => {
-          localMic = null;
-          micBtn.textContent = '🎤 Nói tiếng Trung';
-        },
-      });
-    });
-
-    const gradeBtn = document.createElement('button');
-    gradeBtn.type = 'button';
-    gradeBtn.className = 'btn btn-indigo-sm';
-    gradeBtn.textContent = '✨ Chấm bài ngay';
-
-    const refBtn = document.createElement('button');
-    refBtn.type = 'button';
-    refBtn.className = 'btn btn-surface-sm';
-    refBtn.textContent = 'Xem câu mẫu + 🔊 Nghe';
-
-    const resultBox = document.createElement('div');
-    resultBox.className = 'grade-result hidden';
-
-    refBtn.addEventListener('click', () => {
-      resultBox.classList.remove('hidden');
-      resultBox.innerHTML = `
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <strong>Câu mẫu chuẩn:</strong>
-          <span>${highlightTargetHtml(drill.reference_cn || '', w.w)}</span>
-          <button type="button" class="ex-spk-btn" title="Nghe câu mẫu">🔊</button>
-        </div>
-        ${drill.reference_pinyin ? `<div class="ex-py" style="padding-left:0;">${escapeHtml(drill.reference_pinyin)}</div>` : ''}
-        ${drill.grammar_note_vi ? `<div class="muted-sm">${escapeHtml(drill.grammar_note_vi)}</div>` : ''}
-      `;
-      resultBox.querySelector('.ex-spk-btn')?.addEventListener('click', () => speakChinese(drill.reference_cn || '', 0.9));
-      if (drill.reference_cn) speakChinese(drill.reference_cn, 0.9);
-    });
-
-    gradeBtn.addEventListener('click', async () => {
-      const userAns = ta.value.trim();
-      if (!userAns) {
-        showToast('Hãy gõ hoặc nói câu dịch tiếng Trung trước khi chấm nhé!');
-        return;
-      }
-      gradeBtn.disabled = true;
-      gradeBtn.textContent = 'Đang chấm...';
-      try {
-        const res = await gradeTranslationWithGemini({
-          vietnamesePrompt: drill.vietnamese_prompt,
-          requiredWords: drill.required_words || [w.w],
-          userAnswerCn: userAns,
-          referenceCn: drill.reference_cn || '',
-          settings: state.settings,
-        });
-        resultBox.classList.remove('hidden');
-        resultBox.innerHTML = `
-          <div class="grade-score">Điểm: ${escapeHtml(res.score_10)}/10</div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-            <strong>Câu chuẩn bản xứ:</strong>
-            <span>${escapeHtml(res.natural_cn || drill.reference_cn || '')}</span>
-            <button type="button" class="ex-spk-btn" title="Nghe câu chuẩn">🔊</button>
-          </div>
-          ${res.natural_pinyin || drill.reference_pinyin ? `<div class="ex-py" style="padding-left:0;margin-bottom:4px;">${escapeHtml(res.natural_pinyin || drill.reference_pinyin)}</div>` : ''}
-          <div style="margin-bottom:4px;"><strong>Nhận xét:</strong> ${escapeHtml(res.grammar_feedback_vi || '')}</div>
-          <div style="color:var(--indigo-text);font-weight:600;">${escapeHtml(res.encouragement_vi || '')}</div>
-        `;
-        resultBox.querySelector('.ex-spk-btn')?.addEventListener('click', () =>
-          speakChinese(res.natural_cn || drill.reference_cn || '', 0.9)
-        );
-        recordTodayActivity('word_practice', false);
-        if (isWordInAlibaba(w.w) && Number(res.score_10) >= 7) {
-          applyWordReview(w.w, 2);
-        }
-      } catch (err) {
-        showToast('Lỗi chấm bài dịch: ' + (err?.message || String(err)));
-      } finally {
-        gradeBtn.disabled = false;
-        gradeBtn.textContent = '✨ Chấm bài ngay';
-      }
-    });
-
-    btnRow.appendChild(micBtn);
-    btnRow.appendChild(gradeBtn);
-    btnRow.appendChild(refBtn);
-    card.appendChild(btnRow);
-    card.appendChild(resultBox);
-    transListEl.appendChild(card);
-  });
+  if (state.wordPracticeV3Ctrl && typeof state.wordPracticeV3Ctrl.destroy === 'function') {
+    state.wordPracticeV3Ctrl.destroy();
+    state.wordPracticeV3Ctrl = null;
+  }
+  const effectivePack =
+    pack && Array.isArray(pack.mc_quizzes) && pack.mc_quizzes.length > 0
+      ? pack
+      : buildWordPracticePackV3(w, { seed: 0, scriptMode: getDisplayPrefs().scriptMode });
+  const adapter = state.uiHostAdapter || createUiHostAdapter();
+  state.wordPracticeV3Ctrl = renderWordPracticeV3Pane(pane, w, effectivePack, adapter);
 }
 
 /* ==========================================================================
@@ -2000,10 +1924,10 @@ function selectRadicalInModal(radChar, radHv = '') {
     btn.className = 'mini-word-card';
     btn.style.maxWidth = 'none';
     btn.innerHTML = `
-      <div class="mwc-py">${escapeHtml(item.py || '')} ${item.hsk ? `• ${escapeHtml(item.hsk)}` : ''}</div>
-      <div class="mwc-hanzi">${escapeHtml(item.w)}</div>
+      <div class="mwc-py vp-pinyin">${escapeHtml(item.py || '')} ${item.hsk ? `• ${escapeHtml(item.hsk)}` : ''}</div>
+      <div class="mwc-hanzi">${renderCnHtml(item.w, { tradText: item.tr || '' })}</div>
       ${item.hv ? `<div class="mwc-hv">${escapeHtml(item.hv)}</div>` : ''}
-      <div class="mwc-vi">${escapeHtml(item.vi || '')}</div>
+      <div class="mwc-vi vp-vi">${escapeHtml(item.vi || '')}</div>
     `;
     btn.addEventListener('click', () => {
       closeModal('radicalsModal');
@@ -2049,8 +1973,11 @@ function mountHandwritingModalChar() {
 
 function openPronounceModal(wordObj) {
   if (!wordObj?.w) return;
-  $('pronWord').textContent = wordObj.w;
-  $('pronPinyin').textContent = `[${wordObj.py || ''}]${wordObj.hv ? ` [${wordObj.hv}]` : ''}`;
+  setCnElement($('pronWord'), wordObj.w, wordObj.tr || '');
+  const parts = [];
+  if (wordObj.py) parts.push(`<span class="vp-pinyin">[${escapeHtml(wordObj.py)}]</span>`);
+  if (wordObj.hv) parts.push(`<span>[${escapeHtml(wordObj.hv)}]</span>`);
+  $('pronPinyin').innerHTML = parts.join(' ');
   $('pronResultBox').classList.add('hidden');
   $('pronResultBox').textContent = '';
   openModal('pronounceModal');
@@ -2081,10 +2008,44 @@ async function handleRunTranslate() {
 
     state.lastTransText = res.translated_text || '';
     $('transResultCard').classList.remove('hidden');
-    $('transOutputMain').textContent = res.translated_text || '(Không có bản dịch)';
+    const mainOut = $('transOutputMain');
+    if (HANZI_ANY_RE.test(state.lastTransText)) {
+      setCnElement(mainOut, state.lastTransText);
+    } else {
+      mainOut.removeAttribute('data-cn-simp');
+      mainOut.removeAttribute('data-cn-trad');
+      mainOut.textContent = state.lastTransText || '(Không có bản dịch)';
+    }
     $('transOutputPinyin').textContent = res.pinyin || '';
     $('transOutputLiteral').textContent = res.literal_vi ? `Dịch sát nghĩa: ${res.literal_vi}` : '';
     $('transOutputNote').textContent = res.usage_note_vi || '';
+
+    // Mount VanPhongTuNhien 1-click audit & naturalizer on Tab 2 translation output
+    const vpMount = $('transVanPhongMount');
+    if (vpMount) {
+      const isViOutput = Boolean(state.lastTransText && !HANZI_ANY_RE.test(state.lastTransText));
+      const auditText = isViOutput
+        ? state.lastTransText
+        : (res.usage_note_vi || res.literal_vi || '');
+      if (auditText.trim()) {
+        renderVanPhongWidget(vpMount, auditText, {
+          compact: false,
+          showIssues: true,
+          showPreview: true,
+          onPolished(polished) {
+            if (isViOutput) {
+              state.lastTransText = polished;
+              $('transOutputMain').textContent = polished;
+            } else {
+              $('transOutputNote').textContent = polished;
+            }
+            showToast('✨ Đã chuẩn hóa bản dịch sang Văn Phong Tự Nhiên!');
+          },
+        });
+      } else {
+        vpMount.textContent = '';
+      }
+    }
 
     const chipsWrap = $('transWordChips');
     chipsWrap.innerHTML = '';
@@ -2092,7 +2053,7 @@ async function handleRunTranslate() {
       const btnChip = document.createElement('button');
       btnChip.type = 'button';
       btnChip.className = 'trans-word-chip';
-      btnChip.innerHTML = `<strong>${escapeHtml(kw.w)}</strong> <span>${escapeHtml(kw.py || '')} ${kw.vi ? `— ${escapeHtml(kw.vi)}` : ''}</span>`;
+      btnChip.innerHTML = `<strong>${renderCnHtml(kw.w)}</strong> <span>${kw.py ? `<span class="vp-pinyin">${escapeHtml(kw.py)}</span>` : ''}${kw.vi ? ` — <span class="vp-vi">${escapeHtml(kw.vi)}</span>` : ''}</span>`;
       btnChip.addEventListener('click', () => openWordDetail(kw.w, { returnTab: 'translate' }));
       chipsWrap.appendChild(btnChip);
     });
@@ -2130,21 +2091,22 @@ async function handleAskTutor() {
     const aiBubble = document.createElement('div');
     aiBubble.className = 'bubble ai';
 
+    let ansEl = null;
     if (res.answer_vi) {
-      const ans = document.createElement('div');
-      ans.className = 'bubble-vi';
-      ans.textContent = res.answer_vi;
-      aiBubble.appendChild(ans);
+      ansEl = document.createElement('div');
+      ansEl.className = 'bubble-vi';
+      ansEl.textContent = res.answer_vi;
+      aiBubble.appendChild(ansEl);
     }
     if (res.summary_cn) {
       const cn = document.createElement('div');
       cn.className = 'bubble-cn';
       cn.style.marginTop = '6px';
-      cn.textContent = res.summary_cn;
+      setCnElement(cn, res.summary_cn);
       aiBubble.appendChild(cn);
       if (res.summary_pinyin) {
         const py = document.createElement('div');
-        py.className = 'bubble-py';
+        py.className = 'bubble-py vp-pinyin';
         py.textContent = res.summary_pinyin;
         aiBubble.appendChild(py);
       }
@@ -2162,7 +2124,7 @@ async function handleAskTutor() {
       res.examples.forEach((ex) => {
         const row = document.createElement('div');
         row.className = 'ex-row';
-        row.innerHTML = `<div class="ex-cn-line"><button type="button" class="ex-spk-btn">🔊</button><span>${escapeHtml(ex.cn)}</span></div><div class="ex-py">${escapeHtml(ex.py || '')}</div><div class="ex-vi">${escapeHtml(ex.vi || '')}</div>`;
+        row.innerHTML = `<div class="ex-cn-line"><button type="button" class="ex-spk-btn">🔊</button><span>${renderCnHtml(ex.cn)}</span></div><div class="ex-py vp-pinyin">${escapeHtml(ex.py || '')}</div><div class="ex-vi vp-vi">${escapeHtml(ex.vi || '')}</div>`;
         row.querySelector('.ex-spk-btn').addEventListener('click', () => speakChinese(ex.cn, 0.9));
         exBox.appendChild(row);
       });
@@ -2176,7 +2138,7 @@ async function handleAskTutor() {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'trans-word-chip';
-        b.innerHTML = `<strong>${escapeHtml(kw.w)}</strong> <span>${escapeHtml(kw.vi || kw.py || '')}</span>`;
+        b.innerHTML = `<strong>${renderCnHtml(kw.w)}</strong> <span class="vp-vi">${escapeHtml(kw.vi || kw.py || '')}</span>`;
         b.addEventListener('click', () => openWordDetail(kw.w, { returnTab: 'translate' }));
         chipWrap.appendChild(b);
       });
@@ -2187,6 +2149,16 @@ async function handleAskTutor() {
       tip.className = 'bubble-fb';
       tip.textContent = `💡 ${res.tips_vi}`;
       aiBubble.appendChild(tip);
+    }
+    if (ansEl && res.answer_vi) {
+      attachVanPhongAuditBadge(
+        aiBubble,
+        () => ansEl.textContent || '',
+        (polished) => {
+          ansEl.textContent = polished;
+          showToast('✨ Đã chuẩn hóa câu trả lời Gia sư AI sang Văn Phong Tự Nhiên!');
+        }
+      );
     }
 
     logEl.appendChild(aiBubble);
@@ -2279,7 +2251,7 @@ function renderHwWordPicker() {
     const shortMeaning = shortBase.length > 22
       ? `${shortBase.slice(0, 21).trim()}…`
       : shortBase;
-    btn.innerHTML = `<strong>${escapeHtml(item.w)}</strong><span>${escapeHtml(shortMeaning || item.py || 'Luyện ngay')}</span>`;
+    btn.innerHTML = `<strong>${renderCnHtml(item.w)}</strong><span class="vp-vi">${escapeHtml(shortMeaning || item.py || 'Luyện ngay')}</span>`;
     btn.title = `Mở trọn bộ bài tập A–Z cho từ "${item.w}"`;
     btn.addEventListener('click', () =>
       openWordDetail(item.w, { returnTab: 'homework', initialSubtab: 'practice' })
@@ -2374,24 +2346,27 @@ function renderHomeworkMcSection(quizzes) {
   quizzes.forEach((q, idx) => {
     const card = document.createElement('div');
     card.className = 'quiz-card';
-    card.innerHTML = `<div class="quiz-q">Câu ${idx + 1}: ${escapeHtml(q.question_vi || '')}</div>`;
+    card.innerHTML = `<div class="quiz-q vp-no-hide">Câu ${idx + 1}: ${escapeHtml(q.question_vi || '')}</div>`;
     if (q.sentence_cn) {
       const sent = document.createElement('div');
-      sent.className = 'quiz-sent';
-      sent.textContent = q.sentence_cn;
+      sent.className = 'quiz-sent vp-no-hide';
+      if (HANZI_ANY_RE.test(q.sentence_cn)) setCnElement(sent, q.sentence_cn);
+      else sent.textContent = q.sentence_cn;
       card.appendChild(sent);
     }
 
     const optsWrap = document.createElement('div');
     optsWrap.className = 'quiz-opts';
     const expEl = document.createElement('div');
-    expEl.className = 'quiz-exp hidden';
+    expEl.className = 'quiz-exp vp-no-hide hidden';
 
     (q.options || []).forEach((optText) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'quiz-opt';
-      b.textContent = optText;
+      b.className = 'quiz-opt vp-no-hide';
+      b.dataset.val = String(optText);
+      if (HANZI_ANY_RE.test(String(optText))) setCnElement(b, String(optText));
+      else b.textContent = optText;
       b.addEventListener('click', () => {
         if (state.hwMcScore.answered.has(idx)) return;
         state.hwMcScore.answered.add(idx);
@@ -2403,7 +2378,7 @@ function renderHomeworkMcSection(quizzes) {
         } else {
           b.classList.add('wrong');
           optsWrap.querySelectorAll('.quiz-opt').forEach((ob) => {
-            if (ob.textContent.trim() === String(q.answer).trim()) ob.classList.add('correct');
+            if (String(ob.dataset.val || ob.textContent).trim() === String(q.answer).trim()) ob.classList.add('correct');
           });
           if (q.target_hanzi) applyWordReview(q.target_hanzi, 0);
         }
@@ -2434,7 +2409,7 @@ function renderHomeworkTransSection(tasks) {
     card.className = 'trans-task-card';
 
     const prompt = document.createElement('div');
-    prompt.className = 'trans-task-prompt';
+    prompt.className = 'trans-task-prompt vp-no-hide';
     prompt.textContent = `Câu ${idx + 1}: "${task.vietnamese_prompt || ''}"`;
     card.appendChild(prompt);
 
@@ -2446,7 +2421,7 @@ function renderHomeworkTransSection(tasks) {
         const pill = document.createElement('button');
         pill.type = 'button';
         pill.className = 'req-pill';
-        pill.textContent = rw;
+        setCnElement(pill, rw);
         pill.addEventListener('click', () => openWordDetail(rw, { returnTab: 'homework' }));
         reqRow.appendChild(pill);
       });
@@ -2456,7 +2431,7 @@ function renderHomeworkTransSection(tasks) {
     if (task.hint_pinyin) {
       const hint = document.createElement('div');
       hint.className = 'muted-sm';
-      hint.textContent = `Gợi ý Pinyin: ${task.hint_pinyin}`;
+      hint.innerHTML = `Gợi ý Pinyin: <span class="vp-pinyin">${escapeHtml(task.hint_pinyin)}</span>`;
       card.appendChild(hint);
     }
 
@@ -2503,13 +2478,13 @@ function renderHomeworkTransSection(tasks) {
     refBtn.textContent = 'Xem câu mẫu';
 
     const resultBox = document.createElement('div');
-    resultBox.className = 'grade-result hidden';
+    resultBox.className = 'grade-result vp-no-hide hidden';
 
     refBtn.addEventListener('click', () => {
       resultBox.classList.remove('hidden');
       resultBox.innerHTML = `
-        <div><strong>Câu tham khảo:</strong> ${escapeHtml(task.reference_cn || '')}</div>
-        ${task.reference_pinyin ? `<div class="ex-py" style="padding-left:0;">${escapeHtml(task.reference_pinyin)}</div>` : ''}
+        <div><strong>Câu tham khảo:</strong> ${renderCnHtml(task.reference_cn || '')}</div>
+        ${task.reference_pinyin ? `<div class="ex-py vp-pinyin" style="padding-left:0;">${escapeHtml(task.reference_pinyin)}</div>` : ''}
         ${task.grammar_note_vi ? `<div class="muted-sm">${escapeHtml(task.grammar_note_vi)}</div>` : ''}
       `;
     });
@@ -2536,10 +2511,10 @@ function renderHomeworkTransSection(tasks) {
           <div class="grade-score">Điểm: ${escapeHtml(res.score_10)}/10</div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
             <strong>Câu tự nhiên chuẩn bản xứ:</strong>
-            <span>${escapeHtml(res.natural_cn || '')}</span>
+            <span>${renderCnHtml(res.natural_cn || '')}</span>
             <button type="button" class="ex-spk-btn" title="Nghe câu chuẩn">🔊</button>
           </div>
-          ${res.natural_pinyin ? `<div class="ex-py" style="padding-left:0;margin-bottom:4px;">${escapeHtml(res.natural_pinyin)}</div>` : ''}
+          ${res.natural_pinyin ? `<div class="ex-py vp-pinyin" style="padding-left:0;margin-bottom:4px;">${escapeHtml(res.natural_pinyin)}</div>` : ''}
           <div style="margin-bottom:4px;"><strong>Nhận xét ngữ pháp:</strong> ${escapeHtml(res.grammar_feedback_vi || '')}</div>
           <div style="color:var(--indigo-text);font-weight:600;">${escapeHtml(res.encouragement_vi || '')}</div>
         `;
@@ -2568,7 +2543,9 @@ function buildInteractivePassageFragment(passageCn, highlightedWords) {
     .sort((a, b) => b.length - a.length);
 
   if (words.length === 0) {
-    frag.appendChild(document.createTextNode(passageCn || ''));
+    const span = document.createElement('span');
+    setCnElement(span, passageCn || '');
+    frag.appendChild(span);
     return frag;
   }
 
@@ -2582,10 +2559,14 @@ function buildInteractivePassageFragment(passageCn, highlightedWords) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'passage-hl-btn';
-      btn.textContent = part;
+      setCnElement(btn, part);
       btn.title = `Bấm để tra từ điển Hanzii: ${part}`;
       btn.addEventListener('click', () => openWordDetail(part, { returnTab: 'homework' }));
       frag.appendChild(btn);
+    } else if (HANZI_ANY_RE.test(part)) {
+      const span = document.createElement('span');
+      setCnElement(span, part);
+      frag.appendChild(span);
     } else {
       frag.appendChild(document.createTextNode(part));
     }
@@ -2596,8 +2577,12 @@ function buildInteractivePassageFragment(passageCn, highlightedWords) {
 function renderHomeworkCultureSection(reading) {
   if (!reading) return;
   $('hwCultureRegion').textContent = `🌏 ${reading.region_tag || 'VĂN HÓA ĐỘC LẠ'}`;
-  $('hwCultureTitleCn').textContent = reading.title_cn || 'Đoạn văn văn hóa';
-  $('hwCultureTitleVi').textContent = reading.title_vi || '';
+  setCnElement($('hwCultureTitleCn'), reading.title_cn || 'Đoạn văn văn hóa');
+  const titleViEl = $('hwCultureTitleVi');
+  if (titleViEl) {
+    titleViEl.classList.add('vp-vi');
+    titleViEl.textContent = reading.title_vi || '';
+  }
 
   const cnBox = $('hwCulturePassageCn');
   cnBox.innerHTML = '';
@@ -2613,6 +2598,26 @@ function renderHomeworkCultureSection(reading) {
   viBox.classList.add('hidden');
   $('btnToggleCultureVi').textContent = 'Hiện Dịch Việt';
 
+  // Mount VanPhongTuNhien widget for cultural passage Vietnamese translation
+  const cultureVpMount = $('hwCultureVanPhongMount');
+  if (cultureVpMount) {
+    if (reading.passage_vi) {
+      renderVanPhongWidget(cultureVpMount, reading.passage_vi, {
+        compact: true,
+        showIssues: true,
+        showPreview: true,
+        onPolished(polished) {
+          viBox.textContent = polished;
+          viBox.classList.remove('hidden');
+          $('btnToggleCultureVi').textContent = 'Ẩn Dịch Việt';
+          showToast('✨ Đã chuẩn hóa bản dịch văn hóa theo Văn Phong Tự Nhiên!');
+        },
+      });
+    } else {
+      cultureVpMount.textContent = '';
+    }
+  }
+
   // Reading Comprehension MC Questions
   const mcList = $('hwCultureMcList');
   mcList.innerHTML = '';
@@ -2622,16 +2627,16 @@ function renderHomeworkCultureSection(reading) {
   mcs.forEach((q, idx) => {
     const card = document.createElement('div');
     card.className = 'quiz-card';
-    card.innerHTML = `<div class="quiz-q">Đọc hiểu ${idx + 1}: ${escapeHtml(q.question_vi || '')}</div>`;
+    card.innerHTML = `<div class="quiz-q vp-no-hide">Đọc hiểu ${idx + 1}: ${escapeHtml(q.question_vi || '')}</div>`;
     const optsWrap = document.createElement('div');
     optsWrap.className = 'quiz-opts';
     const expEl = document.createElement('div');
-    expEl.className = 'quiz-exp hidden';
+    expEl.className = 'quiz-exp vp-no-hide hidden';
 
     (q.options || []).forEach((optText) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'quiz-opt';
+      b.className = 'quiz-opt vp-no-hide';
       b.textContent = optText;
       b.addEventListener('click', () => {
         if (state.hwCultureScore.answered.has(idx)) return;
@@ -2691,7 +2696,11 @@ function switchSkill(skillName) {
 }
 
 async function applyWordReview(hanziKey, rating) {
-  const idx = state.vocab.findIndex((w) => w.hanzi_key === hanziKey || w.hanzi === hanziKey);
+  const rawKey = String(hanziKey || '').trim();
+  const simpKey = toSimplified(rawKey) || rawKey;
+  const idx = state.vocab.findIndex(
+    (w) => w.hanzi_key === simpKey || w.hanzi === simpKey || w.hanzi_key === rawKey || w.hanzi === rawKey
+  );
   if (idx < 0) return;
   const updated = reviewWord(state.vocab[idx], rating, Date.now());
   state.vocab[idx] = updated;
@@ -2907,7 +2916,9 @@ function renderVocabList() {
     thumb.addEventListener('click', () => openWordDetail(w.hanzi, { returnTab: 'notebook' }));
     const thumbChar = document.createElement('div');
     thumbChar.className = 'hz-thumb-char';
-    thumbChar.textContent = w.hanzi.length <= 2 ? w.hanzi : w.hanzi.slice(0, 2);
+    const thumbSimp = w.hanzi.length <= 2 ? w.hanzi : w.hanzi.slice(0, 2);
+    const thumbTrad = w.traditional ? (w.traditional.length <= 2 ? w.traditional : w.traditional.slice(0, 2)) : '';
+    setCnElement(thumbChar, thumbSimp, thumbTrad);
     const bar = document.createElement('div');
     bar.className = 'hz-thumb-bar';
     const fill = document.createElement('span');
@@ -2923,7 +2934,7 @@ function renderVocabList() {
     head.className = 'hz-head';
     const wordEl = document.createElement('div');
     wordEl.className = 'hz-word';
-    wordEl.textContent = w.hanzi;
+    setCnElement(wordEl, w.hanzi, w.traditional || '');
     wordEl.title = 'Bấm để tra chi tiết Hanzii';
     wordEl.addEventListener('click', () => openWordDetail(w.hanzi, { returnTab: 'notebook' }));
 
@@ -2937,7 +2948,12 @@ function renderVocabList() {
 
     const pyLine = document.createElement('div');
     pyLine.className = 'hz-py-line';
-    pyLine.textContent = w.pinyin || '';
+    if (w.pinyin) {
+      const pySpan = document.createElement('span');
+      pySpan.className = 'vp-pinyin';
+      pySpan.textContent = w.pinyin;
+      pyLine.appendChild(pySpan);
+    }
     if (w.sino_vi) {
       const sinoSpan = document.createElement('span');
       sinoSpan.className = 'hz-sino';
@@ -2946,7 +2962,7 @@ function renderVocabList() {
     }
 
     const meanEl = document.createElement('div');
-    meanEl.className = 'hz-meaning';
+    meanEl.className = 'hz-meaning vp-vi';
     meanEl.textContent = w.meaning_vi || '(Chưa có nghĩa tiếng Việt)';
 
     body.appendChild(head);
@@ -2956,7 +2972,17 @@ function renderVocabList() {
     if (w.example_cn) {
       const exEl = document.createElement('div');
       exEl.className = 'hz-example';
-      exEl.textContent = w.example_cn + (w.example_vi ? ` — ${w.example_vi}` : '');
+      const exCnSpan = document.createElement('span');
+      setCnElement(exCnSpan, w.example_cn);
+      exEl.appendChild(exCnSpan);
+      if (w.example_vi) {
+        const sep = document.createTextNode(' — ');
+        const exViSpan = document.createElement('span');
+        exViSpan.className = 'vp-vi';
+        exViSpan.textContent = w.example_vi;
+        exEl.appendChild(sep);
+        exEl.appendChild(exViSpan);
+      }
       body.appendChild(exEl);
     }
 
@@ -3029,27 +3055,30 @@ function renderQuiz() {
     card.className = 'quiz-card';
 
     const qTitle = document.createElement('div');
-    qTitle.className = 'quiz-q';
+    qTitle.className = 'quiz-q vp-no-hide';
     qTitle.textContent = `Câu ${idx + 1}: ${q.question_vi || q.target_hanzi}`;
     card.appendChild(qTitle);
 
     if (q.sentence_cn) {
       const sent = document.createElement('div');
-      sent.className = 'quiz-sent';
-      sent.textContent = q.sentence_cn;
+      sent.className = 'quiz-sent vp-no-hide';
+      if (HANZI_ANY_RE.test(q.sentence_cn)) setCnElement(sent, q.sentence_cn);
+      else sent.textContent = q.sentence_cn;
       card.appendChild(sent);
     }
 
     const optsWrap = document.createElement('div');
     optsWrap.className = 'quiz-opts';
     const expEl = document.createElement('div');
-    expEl.className = 'quiz-exp hidden';
+    expEl.className = 'quiz-exp vp-no-hide hidden';
 
     (q.options || []).forEach((optText) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'quiz-opt';
-      btn.textContent = optText;
+      btn.className = 'quiz-opt vp-no-hide';
+      btn.dataset.val = String(optText);
+      if (HANZI_ANY_RE.test(String(optText))) setCnElement(btn, String(optText));
+      else btn.textContent = optText;
       btn.addEventListener('click', () => {
         if (state.quizScore.answered.has(idx)) return;
         state.quizScore.answered.add(idx);
@@ -3061,7 +3090,7 @@ function renderQuiz() {
         } else {
           btn.classList.add('wrong');
           optsWrap.querySelectorAll('.quiz-opt').forEach((b) => {
-            if (b.textContent.trim() === String(q.answer).trim()) b.classList.add('correct');
+            if (String(b.dataset.val || b.textContent).trim() === String(q.answer).trim()) b.classList.add('correct');
           });
           applyWordReview(q.target_hanzi, 0);
         }
@@ -3116,7 +3145,7 @@ function renderFlashcard() {
   state.fcFlipped = false;
 
   $('fcCounter').textContent = `${state.fcIndex + 1} / ${pool.length}`;
-  $('fcHanzi').textContent = item.target_hanzi;
+  setCnElement($('fcHanzi'), item.target_hanzi);
   $('fcPinyin').textContent = item.pinyin || '';
   $('fcMeaning').textContent = item.meaning_vi || '(Chưa có nghĩa)';
   $('fcMnemonic').textContent = item.mnemonic_vi || '';
@@ -3147,7 +3176,7 @@ function renderWritingSetup() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'w-pill' + (i === 0 ? ' active' : '');
-    btn.textContent = t.target_hanzi;
+    setCnElement(btn, t.target_hanzi);
     btn.addEventListener('click', () => {
       state.writingWordIdx = i;
       state.writingCharIdx = 0;
@@ -3167,10 +3196,13 @@ function renderWritingChars() {
   cSel.innerHTML = '';
   if (!task) return;
 
-  $('writingWordInfo').textContent = `${task.target_hanzi} • ${task.pinyin || ''}`;
+  const mode = getDisplayPrefs().scriptMode;
+  const displayWord = formatScriptText(task.target_hanzi, '', mode);
+  $('writingWordInfo').textContent = `${displayWord} • ${task.pinyin || ''}`;
   $('writingPromptText').textContent = task.prompt_vi || `${task.meaning_vi || ''} (${task.pinyin || ''})`;
 
-  const chars = extractHanziChars(task.target_hanzi);
+  const chars = extractHanziCharsForScript(task.target_hanzi, mode, '', toTraditional);
+  if (state.writingCharIdx >= chars.length) state.writingCharIdx = 0;
   chars.forEach((ch, ci) => {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -3188,7 +3220,8 @@ function renderWritingChars() {
 function mountCurrentWritingChar() {
   const task = state.writingTasks[state.writingWordIdx];
   if (!task) return;
-  const chars = extractHanziChars(task.target_hanzi);
+  const mode = getDisplayPrefs().scriptMode;
+  const chars = extractHanziCharsForScript(task.target_hanzi, mode, '', toTraditional);
   const ch = chars[state.writingCharIdx] || chars[0] || '';
   if (!state.writingBoard) {
     state.writingBoard = new WritingBoardController(
@@ -3198,10 +3231,11 @@ function mountCurrentWritingChar() {
         showToast(`Viết xong chữ "${summary.char}" (${summary.score}/100 điểm)!`);
         if (summary.score >= 80) applyWordReview(task.target_hanzi, 2);
         recordTodayActivity('writing', false);
-      }
+      },
+      { scriptMode: mode }
     );
   }
-  state.writingBoard.mountChar(ch, { showOutline: true, startQuiz: true });
+  state.writingBoard.mountChar(ch, { showOutline: true, startQuiz: true, scriptMode: mode });
 }
 
 function renderSpeakingSetup() {
@@ -3222,7 +3256,7 @@ function renderSpeakingSetup() {
     const pill = document.createElement('button');
     pill.type = 'button';
     pill.className = 'w-pill';
-    pill.textContent = `${w} 🔊`;
+    pill.innerHTML = `${renderCnHtml(w)} 🔊`;
     pill.addEventListener('click', () => speakChinese(w, Number($('speechRateSelect').value)));
     twEl.appendChild(pill);
   });
@@ -3243,23 +3277,25 @@ function appendSpeakingBubble(role, msg) {
   if (role === 'user') {
     const cn = document.createElement('div');
     cn.className = 'bubble-cn';
-    cn.textContent = msg.cn;
+    if (HANZI_ANY_RE.test(msg.cn || '')) setCnElement(cn, msg.cn);
+    else cn.textContent = msg.cn;
     div.appendChild(cn);
   } else {
     const cn = document.createElement('div');
     cn.className = 'bubble-cn';
-    cn.textContent = msg.cn || '';
+    if (HANZI_ANY_RE.test(msg.cn || '')) setCnElement(cn, msg.cn);
+    else cn.textContent = msg.cn || '';
     div.appendChild(cn);
 
     if (msg.pinyin) {
       const py = document.createElement('div');
-      py.className = 'bubble-py';
+      py.className = 'bubble-py vp-pinyin';
       py.textContent = msg.pinyin;
       div.appendChild(py);
     }
     if (msg.vi) {
       const vi = document.createElement('div');
-      vi.className = 'bubble-vi';
+      vi.className = 'bubble-vi vp-vi';
       vi.textContent = msg.vi;
       div.appendChild(vi);
     }
@@ -3715,6 +3751,7 @@ function bindEvents() {
   $('btnTransClear')?.addEventListener('click', () => {
     $('transInput').value = '';
     $('transResultCard').classList.add('hidden');
+    if ($('transVanPhongMount')) $('transVanPhongMount').textContent = '';
   });
   $('btnTransVoice')?.addEventListener('click', () => {
     showToast('🎤 Đang thu âm câu tiếng Trung...');
@@ -4194,6 +4231,10 @@ function bindEvents() {
    ========================================================================== */
 async function init() {
   applyProfileAndTheme();
+  applyDisplayPrefsToDocument();
+  state.uiHostAdapter = createUiHostAdapter();
+  state.displayToolbarCtrl = mountDisplayToolbar($('globalDisplayToolbar'), state.uiHostAdapter);
+
   syncLangToggleUI();
   hydrateHomeworkTopics();
   hydrateSettingsForm();
@@ -4204,8 +4245,14 @@ async function init() {
   renderVocabList();
   loadVersionBadge();
 
-  // Auto-hydrate Tab 3 immediately (0ms pre-built cultural homework ready without clicking)
+  // Auto-hydrate Tab 3 immediately (0ms pre-built cultural homework + 720,000 Random Catalog Studio)
   loadPrebuiltHomeworkInstant('unique_china');
+  if ($('hwRandomCatalogMount')) {
+    state.randomCatalogCtrl = renderRandomCatalogStudio($('hwRandomCatalogMount'), state.uiHostAdapter);
+  }
+
+  // Sync any static [data-cn-simp] nodes to persisted script mode
+  syncAllScriptNodes(document.body);
 
   // Auto-hydrate Tab 4 4-skill exercises immediately if alibaba notebook has words
   if (activeNotebookWords().length > 0) {
@@ -4229,17 +4276,20 @@ async function init() {
     }
   }
 
-  // Register Service Worker (v2.0.0)
+  // Register Service Worker
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Lazily load bilingual dictionary index + curated rich entries + 214 radicals
+  // Lazily load bilingual dictionary index + curated rich entries + 214 radicals + 72k extended index
   initDictionary('./data/dict')
     .then(() => {
       updateDictStatusPill();
       renderHomeWordShowcase();
       renderHwWordPicker();
+      syncAllScriptNodes(document.body);
+      // Warm up full 72,000-entry search index in background (0 blocking)
+      ensureFullIndexLoaded('./data/dict').catch(() => {});
     })
     .catch(() => {
       updateDictStatusPill();

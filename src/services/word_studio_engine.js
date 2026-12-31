@@ -13,7 +13,8 @@
  *   - Hanzii-style Visual Card (semantic SVG illustration + radical decomposition diagram)
  */
 
-import { getDictionarySamplePool, getSingleCharPinyin } from './dict_engine.js';
+import { getDictionarySamplePool, getSingleCharPinyin, toSimplified, toTraditional } from './dict_engine.js';
+import { cleanDictGlossNatural } from '../core/van_phong_tu_nhien.js';
 
 const HANZI_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const PUNCT_STRIP_RE = /[，。！？、；：""''「」『』《》〈〉（）()【】\[\]—…·,\.!?;:'"\s]/g;
@@ -1233,7 +1234,7 @@ function buildWordOrderPuzzles(wordObj, examples) {
  */
 export function gradeWordOrderAttempt(puzzle, userTokens) {
   const answerTokens = Array.isArray(puzzle?.tokens_answer) ? puzzle.tokens_answer : [];
-  const expectedClean = answerTokens.join('').replace(PUNCT_STRIP_RE, '');
+  const expectedClean = toSimplified(answerTokens.join('').replace(PUNCT_STRIP_RE, ''));
   const expectedDisplay = String(puzzle?.target_cn || answerTokens.join('')).trim();
 
   const userArr = Array.isArray(userTokens)
@@ -1242,7 +1243,7 @@ export function gradeWordOrderAttempt(puzzle, userTokens) {
       ? [String(userTokens).trim()]
       : [];
   const userCn = userArr.join('');
-  const userClean = userCn.replace(PUNCT_STRIP_RE, '');
+  const userClean = toSimplified(userCn.replace(PUNCT_STRIP_RE, ''));
 
   if (!userClean) {
     return {
@@ -1263,10 +1264,10 @@ export function gradeWordOrderAttempt(puzzle, userTokens) {
     };
   }
 
-  // Helpful mismatch pinpointing
+  // Helpful mismatch pinpointing (supports both Simplified and Traditional user tokens)
   let matchedPrefix = 0;
   for (let i = 0; i < Math.min(answerTokens.length, userArr.length); i += 1) {
-    if (answerTokens[i] === userArr[i]) matchedPrefix += 1;
+    if (toSimplified(answerTokens[i]) === toSimplified(userArr[i])) matchedPrefix += 1;
     else break;
   }
 
@@ -1723,12 +1724,192 @@ function renderCategorySceneSvg(catKey, accent, accentSoft) {
   ].join('');
 }
 
-function buildVisualCard(wordObj, breakdown) {
-  const w = wordObj.w;
-  const py = wordObj.py || synthesizePinyinForSentence(w, wordObj);
-  const hv = wordObj.hv || '';
-  const shortVi = truncateText(cleanMeaningVi(wordObj.vi), 48);
-  const cat = classifyVisualCategory(wordObj, breakdown);
+function renderBlindCategorySceneSvg(catKey, accent, accentSoft) {
+  if (catKey !== 'universal_calligraphy') {
+    return renderCategorySceneSvg(catKey, accent, accentSoft);
+  }
+  // Calligraphy grid with a purely geometric red seal (ZERO Hanzi characters, prevents leaking '汉')
+  return [
+    `<g opacity="0.95" transform="translate(466, 52)">`,
+    `<rect x="10" y="10" width="108" height="108" rx="14" fill="${accent}" fill-opacity="0.14" stroke="${accent}" stroke-width="2"/>`,
+    `<line x1="64" y1="10" x2="64" y2="118" stroke="${accentSoft}" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.6"/>`,
+    `<line x1="10" y1="64" x2="118" y2="64" stroke="${accentSoft}" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.6"/>`,
+    `<circle cx="64" cy="64" r="22" fill="none" stroke="${accentSoft}" stroke-width="2" stroke-dasharray="4 3" opacity="0.75"/>`,
+    `<rect x="86" y="82" width="24" height="24" rx="4" fill="#dc2626" opacity="0.9"/>`,
+    `<polygon points="98,87 104,94 98,101 92,94" fill="#ffffff" opacity="0.92"/>`,
+    `</g>`,
+  ].join('');
+}
+
+function escapeRegExpStr(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function scrubBlindClueText(text, forbiddenList) {
+  let out = String(text || '')
+    // Never allow any Hanzi character inside the blind clue SVG
+    .replace(/[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u{20000}-\u{2FA1F}]+/gu, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  for (const token of forbiddenList) {
+    const clean = String(token || '').trim();
+    if (!clean) continue;
+    const re = new RegExp(escapeRegExpStr(clean), 'gi');
+    out = out.replace(re, ' ');
+  }
+  return out
+    .replace(/[()（）\[\]{}]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s,;:.·\-–—]+|[\s,;:.·\-–—]+$/g, '')
+    .trim();
+}
+
+/**
+ * Generates a leak-proof visual clue SVG card for the `image_guess` drill:
+ * - Thematic gradient + semantic vector scene (0 Hanzi)
+ * - Mystery `[?]` Tianzige tiles showing exact character length
+ * - Vietnamese radical clue (meaning only, never the Hanzi radical char)
+ * - Cleaned Vietnamese meaning hint
+ * STRICT INVARIANT: NEVER leaks `wordObj.w`, Traditional `tr`, or `wordObj.py` inside the SVG!
+ */
+export function buildBlindVisualClueSvg(wordObj, breakdown) {
+  const norm = normalizeWordInput(wordObj);
+  const w = norm.w || '学习';
+  const tr = toTraditional(w, norm.tr || '');
+  const py = norm.py || synthesizePinyinForSentence(w, norm) || '';
+  const hv = norm.hv || '';
+  const effBreakdown = Array.isArray(breakdown) && breakdown.length > 0
+    ? breakdown
+    : buildEffectiveBreakdown(norm);
+
+  const cat = classifyVisualCategory(norm, effBreakdown);
+  const gradId = `blind_${hashString(`b:${w}:${cat.key}`).toString(36)}`;
+  const hanziChars = Array.from(w).filter((ch) => HANZI_CHAR_RE.test(ch));
+  const charCount = Math.max(1, hanziChars.length || Array.from(w).length);
+
+  // Build strict forbidden-token list so w, tr, py, hv can never leak into SVG text
+  const forbidden = [];
+  if (w) forbidden.push(w);
+  if (tr && tr !== w) forbidden.push(tr);
+  if (py && py.length >= 2) {
+    forbidden.push(py);
+    const compactPy = py.replace(/\s+/g, '');
+    if (compactPy && compactPy !== py && compactPy.length >= 2) forbidden.push(compactPy);
+  }
+  if (hv && hv.length >= 2) forbidden.push(hv);
+
+  // Safe Vietnamese radical hint (meaning only, zero Hanzi)
+  const radMeanings = [];
+  const seenRadVi = new Set();
+  for (const c of effBreakdown) {
+    const rVi = c?.rad_vi || RADICAL_FALLBACK_GLOSS[c?.rad]?.vi || '';
+    const safeRVi = scrubBlindClueText(rVi, forbidden);
+    if (safeRVi && !seenRadVi.has(safeRVi.toLowerCase())) {
+      seenRadVi.add(safeRVi.toLowerCase());
+      radMeanings.push(safeRVi);
+    }
+    if (radMeanings.length >= 2) break;
+  }
+  const radicalClueLine = radMeanings.length > 0
+    ? truncateText(`Gợi ý bộ thủ: ${radMeanings.join(' · ')}`, 44)
+    : truncateText(`Nhóm chủ đề: ${cat.category_vi}`, 44);
+
+  // Safe Vietnamese meaning clue
+  const naturalVi = cleanDictGlossNatural(norm.vi) || cleanMeaningVi(norm.vi);
+  const safeViClue = truncateText(
+    scrubBlindClueText(naturalVi, forbidden) || 'Đoán từ tiếng Trung qua chủ đề & gợi ý',
+    46,
+  );
+  const safeCategory = scrubBlindClueText(cat.category_vi, forbidden) || 'Từ vựng tiếng Trung';
+
+  const catBadgeW = Math.round(Math.min(260, Math.max(120, safeCategory.length * 7.2 + 28)));
+  const catBadgeCenterX = 178 + Math.round(catBadgeW / 2);
+
+  // Draw mystery `[?]` Tianzige tiles matching exact character count (capped at 5 tiles + "+N")
+  const tileCount = Math.min(5, charCount);
+  const tileSize = tileCount <= 3 ? 52 : tileCount === 4 ? 46 : 40;
+  const tileGap = 10;
+  const tilesSvg = [];
+  for (let i = 0; i < tileCount; i += 1) {
+    const tx = 28 + i * (tileSize + tileGap);
+    const ty = 64;
+    const midX = tx + Math.round(tileSize / 2);
+    const midY = ty + Math.round(tileSize / 2);
+    tilesSvg.push(
+      `<rect x="${tx}" y="${ty}" width="${tileSize}" height="${tileSize}" rx="10" fill="#0f172a" fill-opacity="0.55" stroke="${cat.accent}" stroke-width="1.8"/>`,
+      `<line x1="${midX}" y1="${ty}" x2="${midX}" y2="${ty + tileSize}" stroke="${cat.accentSoft}" stroke-opacity="0.35" stroke-dasharray="3 3"/>`,
+      `<line x1="${tx}" y1="${midY}" x2="${tx + tileSize}" y2="${midY}" stroke="${cat.accentSoft}" stroke-opacity="0.35" stroke-dasharray="3 3"/>`,
+      `<text x="${midX}" y="${midY + 9}" text-anchor="middle" fill="#ffffff" font-size="${tileCount <= 4 ? 26 : 22}" font-family="system-ui,-apple-system,sans-serif" font-weight="800">?</text>`,
+    );
+  }
+  const lenBadgeX = 28 + tileCount * (tileSize + tileGap) + 6;
+  const lenLabel = `${charCount} ký tự`;
+
+  let svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="100%" role="img" aria-label="Thẻ gợi ý trực quan đoán từ tiếng Trung">`,
+    `<defs>`,
+    `<linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">`,
+    `<stop offset="0%" stop-color="${cat.bg1}"/>`,
+    `<stop offset="100%" stop-color="${cat.bg2}"/>`,
+    `</linearGradient>`,
+    `</defs>`,
+    `<rect x="0" y="0" width="640" height="240" rx="18" fill="url(#${gradId})"/>`,
+    `<circle cx="540" cy="40" r="110" fill="${cat.accent}" fill-opacity="0.08"/>`,
+    `<circle cx="80" cy="220" r="90" fill="${cat.accentSoft}" fill-opacity="0.06"/>`,
+    // Top pills
+    `<rect x="24" y="20" width="144" height="26" rx="13" fill="#ffffff" fill-opacity="0.16"/>`,
+    `<text x="96" y="37" text-anchor="middle" fill="#ffffff" font-size="12" font-family="system-ui,-apple-system,sans-serif" font-weight="700">Nhìn Hình Đoán Từ</text>`,
+    `<rect x="178" y="20" width="${catBadgeW}" height="26" rx="13" fill="${cat.accent}" fill-opacity="0.24" stroke="${cat.accent}" stroke-opacity="0.5"/>`,
+    `<text x="${catBadgeCenterX}" y="37" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="system-ui,-apple-system,sans-serif" font-weight="600">${escapeXml(safeCategory)}</text>`,
+    // Mystery tiles + length badge
+    tilesSvg.join(''),
+    `<rect x="${Math.min(lenBadgeX, 326)}" y="77" width="90" height="26" rx="13" fill="#ffffff" fill-opacity="0.14"/>`,
+    `<text x="${Math.min(lenBadgeX, 326) + 45}" y="94" text-anchor="middle" fill="${cat.accentSoft}" font-size="12" font-family="system-ui,-apple-system,sans-serif" font-weight="700">${escapeXml(lenLabel)}</text>`,
+    // Radical clue line
+    `<text x="28" y="146" fill="${cat.accentSoft}" font-size="14" font-family="system-ui,-apple-system,sans-serif" font-weight="600">${escapeXml(radicalClueLine)}</text>`,
+    // Meaning hint box
+    `<rect x="28" y="164" width="388" height="48" rx="12" fill="#000000" fill-opacity="0.30" stroke="#ffffff" stroke-opacity="0.16"/>`,
+    `<text x="42" y="193" fill="#f8fafc" font-size="15" font-family="system-ui,-apple-system,sans-serif" font-weight="600">${escapeXml(safeViClue)}</text>`,
+    // Semantic vector scene (zero Hanzi)
+    renderBlindCategorySceneSvg(cat.key, cat.accent, cat.accentSoft),
+    `</svg>`,
+  ].join('');
+
+  // Final fail-closed leak guard: scrub w, tr, and py (case-insensitive) inside all <text> nodes
+  const leakPatterns = [];
+  for (const leak of [w, tr, py]) {
+    const cleanLeak = String(leak || '').trim();
+    if (!cleanLeak) continue;
+    const hasToneOrHanzi = HANZI_CHAR_RE.test(cleanLeak) || /[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]/i.test(cleanLeak);
+    if (cleanLeak.length >= 2 || hasToneOrHanzi) {
+      leakPatterns.push(new RegExp(escapeRegExpStr(cleanLeak), 'gi'));
+      const escapedLeak = escapeXml(cleanLeak);
+      if (escapedLeak !== cleanLeak) {
+        leakPatterns.push(new RegExp(escapeRegExpStr(escapedLeak), 'gi'));
+      }
+    }
+  }
+  if (leakPatterns.length > 0) {
+    svg = svg.replace(/(<text\b[^>]*>)([\s\S]*?)(<\/text>)/gi, (_, openTag, inner, closeTag) => {
+      let safeInner = inner;
+      for (let i = 0; i < leakPatterns.length; i += 1) {
+        safeInner = safeInner.replace(leakPatterns[i], '•••');
+      }
+      return `${openTag}${safeInner}${closeTag}`;
+    });
+  }
+  return svg;
+}
+
+export function buildVisualCard(wordObj, breakdown, existingBlindSvg = '') {
+  const norm = wordObj && wordObj.w && Array.isArray(wordObj.char_breakdown) ? wordObj : normalizeWordInput(wordObj);
+  const effBreakdown = Array.isArray(breakdown) && breakdown.length > 0
+    ? breakdown
+    : buildEffectiveBreakdown(norm);
+  const w = norm.w || '学习';
+  const py = norm.py || synthesizePinyinForSentence(w, norm);
+  const hv = norm.hv || '';
+  const shortVi = truncateText(cleanMeaningVi(norm.vi), 48);
+  const cat = classifyVisualCategory(norm, effBreakdown);
   const gradId = `g_${hashString(w).toString(36)}`;
   const heroFontSize = w.length <= 2 ? 56 : w.length === 3 ? 44 : 34;
 
@@ -1763,8 +1944,8 @@ function buildVisualCard(wordObj, breakdown) {
   ].join('');
 
   // 2. Structural Radical Decomposition SVG (640 x 240)
-  const visibleChars = breakdown.slice(0, 4);
-  const extraCount = Math.max(0, breakdown.length - 4);
+  const visibleChars = effBreakdown.slice(0, 4);
+  const extraCount = Math.max(0, effBreakdown.length - 4);
   const cardCount = Math.max(1, visibleChars.length);
   const gap = 14;
   const sidePad = 24;
@@ -1820,6 +2001,7 @@ function buildVisualCard(wordObj, breakdown) {
     badge_text: 'Alibaba Hanzii',
     illustration_svg: illustrationSvg,
     decomp_svg: decompSvg,
+    blind_clue_svg: existingBlindSvg || buildBlindVisualClueSvg(norm, effBreakdown),
   };
 }
 
@@ -1864,3 +2046,10 @@ export function buildWordPracticePack(wordObj, options = {}) {
     visual_card: visualCard,
   };
 }
+
+export {
+  buildWordPracticePackV3,
+  generateRandomExerciseVariant,
+  buildRelatedWordsPack,
+  buildRandomCatalogDrill,
+} from './procedural_exercise_engine.js';

@@ -15,18 +15,27 @@ const ROOT = path.resolve(__dirname, '..');
 test('PWA Assets, Manifest, Service Worker & Bottom-Left Version Badge Invariants', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'src/styles.css'), 'utf8');
+  const stylesV3Path = path.join(ROOT, 'src/styles_v3.css');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.webmanifest'), 'utf8'));
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const versionJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
   assert.equal(manifest.display, 'standalone');
-  assert.match(html, /id="appVersionBadge"/);
+  assert.equal(fs.existsSync(stylesV3Path), true, 'src/styles_v3.css must exist');
+  assert.match(html, /styles_v3\.css/, 'index.html must include styles_v3.css');
+  assert.match(html, /id="globalDisplayToolbar"/, 'index.html must mount #globalDisplayToolbar');
+  assert.match(html, /id="appVersionBadge"/, 'index.html must preserve #appVersionBadge');
   assert.match(html, /hanzi-writer/);
   assert.match(css, /\.version-badge[\s\S]*pointer-events:\s*none/);
   assert.match(css, /@media print[\s\S]*\.version-badge/);
   assert.match(css, /bottom:\s*66px/, 'Mobile version badge must sit cleanly above bottom nav');
   assert.match(sw, /version\.json/, 'Service Worker must never stale-cache version.json');
-  assert.equal(versionJson.version, 'v2.0.0');
+  assert.match(sw, /alibaba-hanzii-gemini-v3\.0\.0/, 'Service Worker shell cache must be v3.0.0');
+  assert.match(sw, /alibaba-hanzii-dict-index-v3\.0\.0/, 'Service Worker dict index cache must be v3.0.0');
+  assert.match(sw, /alibaba-hanzii-shards-v2/, 'Service Worker must preserve alibaba-hanzii-shards-v2 cache tier');
+  assert.equal(versionJson.version, 'v3.0.0');
+  assert.equal(pkg.version, '3.0.0');
 });
 
 test('Writing Board char extractor & Starter Alibaba pack integrity', () => {

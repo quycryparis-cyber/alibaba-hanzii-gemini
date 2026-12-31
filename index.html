@@ -10,6 +10,7 @@
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./src/styles.css" />
+  <link rel="stylesheet" href="./src/styles_v3.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
 </head>
 <body>
@@ -44,6 +45,7 @@
 
   <main class="container">
     <div id="globalToast" class="toast hidden" role="status" aria-live="polite"></div>
+    <div id="globalDisplayToolbar" class="global-display-bar-wrap" style="margin-bottom:12px;"></div>
 
     <!-- ================================================================
          TAB 1 (DEFAULT): TỪ ĐIỂN (HOME DASHBOARD + FULL WORD DETAIL VIEW)
@@ -166,13 +168,13 @@
         <!-- Hanzii-Style Feature Highlight Promo Banner -->
         <div class="hz-feature-banner">
           <div class="hz-fb-copy">
-            <div class="hz-fb-kicker">✨ SẴN SÀNG A–Z • 0ms KHÔNG CHỜ ĐỢI</div>
-            <h2 class="hz-fb-title">Từ điển 72.000 từ &amp; Bài tập có sẵn A–Z từng từ</h2>
-            <p class="hz-fb-sub">Mỗi từ đều có sẵn câu mẫu, trắc nghiệm, xếp câu, dịch Việt→Trung &amp; 7 chủ đề văn hóa — bấm là học ngay!</p>
+            <div class="hz-fb-kicker">✨ v3.0.0 • 0ms KHÔNG CHỜ ĐỢI</div>
+            <h2 class="hz-fb-title">72.000 từ • 720.000+ bài tập 0-AI • Ảnh Web • Phồn thể • Văn Phong Tự Nhiên</h2>
+            <p class="hz-fb-sub">Mỗi từ đều có sẵn 10 câu mẫu, 10 trắc nghiệm, 10 dịch câu, 4 xếp câu, 5 dạng biến thể 0-AI, ảnh thật Wikimedia &amp; đổi Phồn thể tức thì!</p>
           </div>
           <div class="hz-fb-actions">
             <button id="btnBannerWordPractice" class="btn btn-coral-sm" type="button">📝 Làm bài từng từ</button>
-            <button id="btnBannerCulture" class="btn btn-indigo-sm" type="button">🏮 7 bài đọc văn hóa</button>
+            <button id="btnBannerCulture" class="btn btn-indigo-sm" type="button">🎲 Kho 720k &amp; Văn hóa</button>
           </div>
         </div>
 
@@ -194,13 +196,13 @@
         <!-- Quick Popular Word Chips (1-tap rich Hanzii detail) -->
         <div class="popular-strip" aria-label="Từ tra nhanh phổ biến">
           <span class="popular-label">Tra nhanh:</span>
-          <button class="pop-chip" data-lookup="肚子" type="button"><strong>肚子</strong> <span>bụng</span></button>
-          <button class="pop-chip" data-lookup="缝" type="button"><strong>缝</strong> <span>kẽ hở / khâu</span></button>
-          <button class="pop-chip" data-lookup="阿里巴巴" type="button"><strong>阿里巴巴</strong> <span>Alibaba</span></button>
-          <button class="pop-chip" data-lookup="供应商" type="button"><strong>供应商</strong> <span>nhà cung cấp</span></button>
-          <button class="pop-chip" data-lookup="采购" type="button"><strong>采购</strong> <span>thu mua</span></button>
-          <button class="pop-chip" data-lookup="学习" type="button"><strong>学习</strong> <span>học tập</span></button>
-          <button class="pop-chip" data-lookup="文化" type="button"><strong>文化</strong> <span>văn hóa</span></button>
+          <button class="pop-chip" data-lookup="肚子" type="button"><strong data-cn-simp="肚子">肚子</strong> <span class="vp-vi">bụng</span></button>
+          <button class="pop-chip" data-lookup="缝" type="button"><strong data-cn-simp="缝">缝</strong> <span class="vp-vi">kẽ hở / khâu</span></button>
+          <button class="pop-chip" data-lookup="阿里巴巴" type="button"><strong data-cn-simp="阿里巴巴">阿里巴巴</strong> <span class="vp-vi">Alibaba</span></button>
+          <button class="pop-chip" data-lookup="供应商" type="button"><strong data-cn-simp="供应商">供应商</strong> <span class="vp-vi">nhà cung cấp</span></button>
+          <button class="pop-chip" data-lookup="采购" type="button"><strong data-cn-simp="采购">采购</strong> <span class="vp-vi">thu mua</span></button>
+          <button class="pop-chip" data-lookup="学习" type="button"><strong data-cn-simp="学习">学习</strong> <span class="vp-vi">học tập</span></button>
+          <button class="pop-chip" data-lookup="文化" type="button"><strong data-cn-simp="文化">文化</strong> <span class="vp-vi">văn hóa</span></button>
         </div>
 
         <!-- Desktop 2-Column Home Dashboard Grid -->
@@ -516,9 +518,10 @@
               </div>
             </div>
             <div id="transOutputMain" class="trans-main-text"></div>
-            <div id="transOutputPinyin" class="trans-pinyin"></div>
-            <div id="transOutputLiteral" class="trans-literal"></div>
+            <div id="transOutputPinyin" class="trans-pinyin vp-pinyin"></div>
+            <div id="transOutputLiteral" class="trans-literal vp-vi"></div>
             <div id="transOutputNote" class="trans-note"></div>
+            <div id="transVanPhongMount"></div>
 
             <div class="trans-chips-block">
               <div class="field-label">Từ vựng nổi bật (chạm để tra từ điển Hanzii):</div>
@@ -617,10 +620,13 @@
             <span class="kicker">LUYỆN SÂU TỪNG TỪ VỰNG</span>
             <h3 style="margin:2px 0 0 0;">Chọn nhanh Bài tập theo từng từ vựng (có sẵn A–Z)</h3>
           </div>
-          <span class="pill pill-orange">4 Trắc nghiệm · 2 Xếp câu · 2 Dịch</span>
+          <span class="pill pill-orange">10 Trắc nghiệm · 10 Dịch · 4 Xếp câu · 5 Biến thể</span>
         </div>
         <div id="hwWordPickerList" class="hw-word-picker-list"></div>
       </div>
+
+      <!-- 🎲 Kho 720.000 Bài Tập Random 0-AI (v3.0.0) -->
+      <div id="hwRandomCatalogMount" class="card" style="padding:0;border:none;background:transparent;box-shadow:none;"></div>
 
       <!-- Generated Homework Pack Container (Auto-hydrated on init!) -->
       <div id="hwWorkspace">
@@ -670,8 +676,9 @@
 
           <p class="muted-sm">Mẹo: Chạm vào bất kỳ <strong>từ màu đỏ san hô</strong> nào trong đoạn văn để tra ngay nghĩa &amp; ví dụ Hanzii!</p>
           <div id="hwCulturePassageCn" class="culture-passage-cn"></div>
-          <div id="hwCulturePassagePy" class="culture-passage-py hidden"></div>
-          <div id="hwCulturePassageVi" class="culture-passage-vi hidden"></div>
+          <div id="hwCulturePassagePy" class="culture-passage-py vp-pinyin hidden"></div>
+          <div id="hwCulturePassageVi" class="culture-passage-vi vp-vi hidden"></div>
+          <div id="hwCultureVanPhongMount"></div>
 
           <div id="hwCultureMcList" class="quiz-list" style="margin-top:14px;"></div>
 
@@ -782,8 +789,8 @@
                 <div class="fc-hint">Chạm vào thẻ để xem Pinyin, Nghĩa &amp; Mẹo nhớ</div>
               </div>
               <div id="fcBack" class="fc-back hidden">
-                <div id="fcPinyin" class="fc-pinyin"></div>
-                <div id="fcMeaning" class="fc-meaning"></div>
+                <div id="fcPinyin" class="fc-pinyin vp-pinyin"></div>
+                <div id="fcMeaning" class="fc-meaning vp-vi"></div>
                 <div id="fcMnemonic" class="fc-mnemonic"></div>
               </div>
             </div>
@@ -1038,7 +1045,7 @@
           <div class="hanzii-promo-card">
             <div class="promo-top">
               <span class="promo-title">Gia sư Gemini AI</span>
-              <span class="badge-new">v2.0</span>
+              <span class="badge-new">v3.0</span>
             </div>
             <p class="promo-meta"><span id="promoWordCount">0</span> từ trong sổ alibaba • Tự ưu tiên từ mới &amp; hay quên</p>
             <button id="btnPromoStartGemini" class="btn btn-coral full-w" type="button">Ra bài tập 4 kỹ năng &gt;</button>
@@ -1178,7 +1185,7 @@
             <button class="btn btn-coral" type="submit">Lưu toàn bộ cài đặt</button>
             <button id="btnTestBridge" class="btn btn-surface" type="button">Kiểm tra Cloud</button>
             <button id="btnSyncNow" class="btn btn-surface" type="button">Đồng bộ 2 chiều</button>
-            <a class="btn btn-surface" href="./releases/hanzii-alibaba-extension-v2.0.0.zip" download>Tải Extension Chrome (.zip)</a>
+            <a class="btn btn-surface" href="./releases/hanzii-alibaba-extension-v3.0.0.zip" download>Tải Extension Chrome (.zip)</a>
           </div>
           <div id="settingsStatus" class="muted-sm" style="margin-top:8px;"></div>
         </form>
@@ -1272,7 +1279,7 @@
   </div>
 
   <!-- Mandatory Bottom-Left Version Badge (pointer-events: none, hidden on print, zero nav overlap) -->
-  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v2.0.0</div>
+  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v3.0.0</div>
 
   <script type="module" src="./src/app.js"></script>
 </body>

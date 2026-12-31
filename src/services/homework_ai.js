@@ -8,7 +8,11 @@
  */
 
 import { extractJsonFromAiText } from '../core/gemini_guard.js';
-import { searchBilingual } from './dict_engine.js';
+import {
+  auditVietnameseNaturalness,
+  naturalizeVietnameseText,
+} from '../core/van_phong_tu_nhien.js';
+import { searchBilingual, toSimplified } from './dict_engine.js';
 
 const MODEL_FALLBACK_CHAIN = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 const HANZI_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
@@ -779,27 +783,34 @@ function sanitizeAiHomeworkPack(parsed, fallbackPack) {
     : null;
 
   const culturalReading = cr && cr.passage_cn
-    ? {
-        title_cn: String(cr.title_cn || fallbackPack.cultural_reading.title_cn),
-        title_vi: String(cr.title_vi || fallbackPack.cultural_reading.title_vi),
-        region_tag: String(cr.region_tag || fallbackPack.cultural_reading.region_tag),
-        passage_cn: String(cr.passage_cn),
-        passage_pinyin: String(cr.passage_pinyin || ''),
-        passage_vi: String(cr.passage_vi || ''),
-        highlighted_words: Array.isArray(cr.highlighted_words) ? cr.highlighted_words.map(String).filter(Boolean) : [],
-        mc_questions: Array.isArray(cr.mc_questions) && cr.mc_questions.length > 0
-          ? cr.mc_questions.map((q, idx) => ({
-              id: String(q.id || `cr_mc_${idx + 1}`),
-              question_vi: String(q.question_vi || ''),
-              options: Array.isArray(q.options) ? q.options.map(String) : [],
-              answer: String(q.answer || ''),
-              explanation_vi: String(q.explanation_vi || ''),
-            }))
-          : fallbackPack.cultural_reading.mc_questions,
-        essay_question_vi: String(cr.essay_question_vi || fallbackPack.cultural_reading.essay_question_vi),
-        essay_hint_vi: String(cr.essay_hint_vi || fallbackPack.cultural_reading.essay_hint_vi),
-      }
-    : fallbackPack.cultural_reading;
+    ? (() => {
+        const passageVi = naturalizeVietnameseText(String(cr.passage_vi || ''));
+        return {
+          title_cn: String(cr.title_cn || fallbackPack.cultural_reading.title_cn),
+          title_vi: naturalizeVietnameseText(String(cr.title_vi || fallbackPack.cultural_reading.title_vi)),
+          region_tag: String(cr.region_tag || fallbackPack.cultural_reading.region_tag),
+          passage_cn: String(cr.passage_cn),
+          passage_pinyin: String(cr.passage_pinyin || ''),
+          passage_vi: passageVi,
+          van_phong_audit: auditVietnameseNaturalness(passageVi),
+          highlighted_words: Array.isArray(cr.highlighted_words) ? cr.highlighted_words.map(String).filter(Boolean) : [],
+          mc_questions: Array.isArray(cr.mc_questions) && cr.mc_questions.length > 0
+            ? cr.mc_questions.map((q, idx) => ({
+                id: String(q.id || `cr_mc_${idx + 1}`),
+                question_vi: String(q.question_vi || ''),
+                options: Array.isArray(q.options) ? q.options.map(String) : [],
+                answer: String(q.answer || ''),
+                explanation_vi: naturalizeVietnameseText(String(q.explanation_vi || '')),
+              }))
+            : fallbackPack.cultural_reading.mc_questions,
+          essay_question_vi: String(cr.essay_question_vi || fallbackPack.cultural_reading.essay_question_vi),
+          essay_hint_vi: String(cr.essay_hint_vi || fallbackPack.cultural_reading.essay_hint_vi),
+        };
+      })()
+    : {
+        ...fallbackPack.cultural_reading,
+        van_phong_audit: auditVietnameseNaturalness(fallbackPack.cultural_reading?.passage_vi || ''),
+      };
 
   return {
     ...fallbackPack,
@@ -834,6 +845,12 @@ export async function generateHomeworkPack({
     topicObj,
     difficulty: diffLabel,
   });
+  if (offlinePack.cultural_reading && !offlinePack.cultural_reading.van_phong_audit) {
+    offlinePack.cultural_reading = {
+      ...offlinePack.cultural_reading,
+      van_phong_audit: auditVietnameseNaturalness(offlinePack.cultural_reading.passage_vi || ''),
+    };
+  }
 
   const apiKey = String(settings?.geminiApiKey || '').trim();
   if (!apiKey) {
@@ -911,37 +928,46 @@ function extractCjkChars(str) {
 }
 
 function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn, referenceCn }) {
-  const answer = String(userAnswerCn || '').trim();
+  const rawAnswer = String(userAnswerCn || '').trim();
+  const rawRef = String(referenceCn || '').trim();
   const reqList = Array.isArray(requiredWords) ? requiredWords.map(String).filter(Boolean) : [];
-  const ref = String(referenceCn || '').trim();
+
+  // Normalize both Simplified and Traditional Chinese inputs so Traditional answers grade 100% accurately
+  const answer = toSimplified(rawAnswer);
+  const ref = toSimplified(rawRef);
+  const usedTraditionalInput = rawAnswer.length > 0 && answer !== rawAnswer;
 
   if (!answer) {
+    const feedback = 'Chị chưa nhập câu dịch tiếng Trung. Hãy thử viết hoặc bấm micro để nói nhé!';
     return {
       source: 'offline_tier1',
       score_10: 0,
       used_required_words: [],
       missing_required_words: reqList,
-      natural_cn: ref,
+      natural_cn: rawRef,
       natural_pinyin: '',
-      grammar_feedback_vi: 'Chị chưa nhập câu dịch tiếng Trung. Hãy thử viết hoặc bấm micro để nói nhé!',
+      grammar_feedback_vi: feedback,
       encouragement_vi: 'Cứ mạnh dạn đặt câu từng bước — sai đâu mình sửa đó là nhớ rất lâu!',
+      van_phong_audit: auditVietnameseNaturalness(feedback),
     };
   }
 
   const userChars = extractCjkChars(answer);
-  const usedRequired = reqList.filter((w) => answer.includes(w));
-  const missingRequired = reqList.filter((w) => !answer.includes(w));
+  const usedRequired = reqList.filter((w) => answer.includes(toSimplified(w)));
+  const missingRequired = reqList.filter((w) => !answer.includes(toSimplified(w)));
 
   if (userChars.length === 0) {
+    const feedback = 'Câu trả lời hiện chưa có chữ Hán. Chị hãy gõ chữ Hán (Giản thể hoặc Phồn thể, hoặc dùng bàn phím Pinyin / Micro nói tiếng Trung).';
     return {
       source: 'offline_tier1',
       score_10: 1,
       used_required_words: [],
       missing_required_words: reqList,
-      natural_cn: ref || answer,
+      natural_cn: rawRef || rawAnswer,
       natural_pinyin: '',
-      grammar_feedback_vi: 'Câu trả lời hiện chưa có chữ Hán. Chị hãy gõ chữ Hán (hoặc dùng bàn phím Pinyin / Micro nói tiếng Trung).',
+      grammar_feedback_vi: feedback,
       encouragement_vi: 'Thử lại bằng chữ Hán nhé chị Hướng, chị làm được mà!',
+      van_phong_audit: auditVietnameseNaturalness(feedback),
     };
   }
 
@@ -963,18 +989,22 @@ function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn
   }
   const lengthPts = Math.min(1.5, (userChars.length / 6) * 1.5);
   const rawScore = Math.round(reqRatio * 5 + simRatio * 3.5 + lengthPts);
-  const score10 = Math.max(2, Math.min(10, answer === ref ? 10 : rawScore));
+  const exactMatch = Boolean(ref) && answer === ref;
+  const score10 = Math.max(2, Math.min(10, exactMatch ? 10 : rawScore));
 
   const feedbackParts = [];
+  if (usedTraditionalInput) {
+    feedbackParts.push('Đã tự động nhận diện và chấm chuẩn chữ Phồn thể chị nhập.');
+  }
   if (usedRequired.length > 0) {
     feedbackParts.push(`Đã lồng đúng từ bắt buộc: ${usedRequired.join(', ')}.`);
   }
   if (missingRequired.length > 0) {
     feedbackParts.push(`Còn thiếu từ bắt buộc: ${missingRequired.join(', ')}.`);
   }
-  if (ref && answer !== ref) {
-    feedbackParts.push(`So sánh với câu tham khảo để học thêm cách diễn đạt tự nhiên hơn (chế độ chấm Offline 0-Token; nhập Gemini API Key để AI sửa ngữ pháp chi tiết từng chữ).`);
-  } else if (ref && answer === ref) {
+  if (ref && !exactMatch) {
+    feedbackParts.push('So sánh với câu tham khảo để học thêm cách diễn đạt tự nhiên hơn (chế độ chấm Offline 0-Token; nhập Gemini API Key để AI sửa ngữ pháp chi tiết từng chữ).');
+  } else if (exactMatch) {
     feedbackParts.push('Khớp chuẩn 100% với câu mẫu tiếng Trung!');
   }
 
@@ -985,20 +1015,24 @@ function offlineGradeTranslation({ vietnamesePrompt, requiredWords, userAnswerCn
         ? 'Rất tốt! Chị đã nắm được khung câu, thử bổ sung thêm từ bắt buộc để đạt 9–10 điểm nhé!'
         : `Cố lên chị ơi! Câu gốc "${vietnamesePrompt || ''}" hơi dài một chút — chị xem câu mẫu bên trên rồi viết lại 1 lần là thuộc ngay!`;
 
+  const grammarFeedback = naturalizeVietnameseText(feedbackParts.join(' '));
+
   return {
     source: 'offline_tier1',
     score_10: score10,
     used_required_words: usedRequired,
     missing_required_words: missingRequired,
-    natural_cn: ref || answer,
+    natural_cn: rawRef || rawAnswer,
     natural_pinyin: '',
-    grammar_feedback_vi: feedbackParts.join(' '),
-    encouragement_vi: encouragement,
+    grammar_feedback_vi: grammarFeedback,
+    encouragement_vi: naturalizeVietnameseText(encouragement),
+    van_phong_audit: auditVietnameseNaturalness(grammarFeedback),
   };
 }
 
 /**
  * Grades chị Hướng's Vietnamese->Chinese translation via Gemini with deterministic offline fallback.
+ * Accepts both Simplified and Traditional Chinese seamlessly via `toSimplified()`.
  */
 export async function gradeTranslationWithGemini({
   vietnamesePrompt = '',
@@ -1014,12 +1048,15 @@ export async function gradeTranslationWithGemini({
     return offline;
   }
 
+  const normalizedUserCn = toSimplified(String(userAnswerCn || '').trim());
+  const normalizedRefCn = toSimplified(String(referenceCn || '').trim());
+
   const prompt = [
-    'Bạn là giáo viên tiếng Trung bản xứ chấm bài dịch Việt -> Trung cho học viên Việt Nam (chị Hướng).',
+    'Bạn là giáo viên tiếng Trung bản xứ chấm bài dịch Việt -> Trung cho học viên Việt Nam (chị Hướng). Chấp nhận cả chữ Giản thể lẫn chữ Phồn thể tương đương 100%.',
     `Đề tiếng Việt: "${vietnamesePrompt}"`,
     `Từ bắt buộc nên dùng: ${(requiredWords || []).join(', ') || '(không bắt buộc)'}`,
-    `Câu tham khảo: "${referenceCn}"`,
-    `Bài dịch của chị Hướng: "${userAnswerCn}"`,
+    `Câu tham khảo: "${normalizedRefCn || referenceCn}"`,
+    `Bài dịch của chị Hướng: "${userAnswerCn}"${normalizedUserCn !== String(userAnswerCn || '').trim() ? ` (quy đổi Giản thể: "${normalizedUserCn}")` : ''}`,
     'Hãy chấm điểm công tâm (0-10) và trả về DUY NHẤT 1 JSON:',
     '{',
     '  "score_10": 8,',
@@ -1027,7 +1064,7 @@ export async function gradeTranslationWithGemini({
     '  "missing_required_words": ["từ còn thiếu nếu có"],',
     '  "natural_cn": "Câu tiếng Trung tự nhiên như người bản xứ",',
     '  "natural_pinyin": "Pinyin của câu natural_cn",',
-    '  "grammar_feedback_vi": "Nhận xét rõ ràng bằng tiếng Việt: khen điểm đúng + giải thích lỗi trật tự từ/dùng từ nếu có",',
+    '  "grammar_feedback_vi": "Nhận xét rõ ràng bằng tiếng Việt tự nhiên: khen điểm đúng + giải thích lỗi trật tự từ/dùng từ nếu có",',
     '  "encouragement_vi": "1 câu động viên ấm áp ngắn gọn"',
     '}',
   ].join('\n');
@@ -1035,6 +1072,12 @@ export async function gradeTranslationWithGemini({
   try {
     const { parsed, model } = await callGeminiJson(apiKey, settings?.geminiModel, prompt, 0.3);
     const score = Math.max(0, Math.min(10, Math.round(Number(parsed.score_10) || offline.score_10)));
+    const grammarFeedback = naturalizeVietnameseText(
+      String(parsed.grammar_feedback_vi || offline.grammar_feedback_vi),
+    );
+    const encouragement = naturalizeVietnameseText(
+      String(parsed.encouragement_vi || offline.encouragement_vi),
+    );
     return {
       source: 'gemini_live',
       model,
@@ -1047,8 +1090,9 @@ export async function gradeTranslationWithGemini({
         : offline.missing_required_words,
       natural_cn: String(parsed.natural_cn || referenceCn || userAnswerCn),
       natural_pinyin: String(parsed.natural_pinyin || ''),
-      grammar_feedback_vi: String(parsed.grammar_feedback_vi || offline.grammar_feedback_vi),
-      encouragement_vi: String(parsed.encouragement_vi || offline.encouragement_vi),
+      grammar_feedback_vi: grammarFeedback,
+      encouragement_vi: encouragement,
+      van_phong_audit: auditVietnameseNaturalness(grammarFeedback),
     };
   } catch {
     return offline;
@@ -1156,6 +1200,8 @@ export async function askTutorOrTranslate({
               .map((k) => (resolvedDir === 'zh_to_vi' ? `${k.w} (${k.vi || k.hv || k.py})` : `${k.w} [${k.py}]`))
               .join(' · ')
           : '(Chế độ Offline: chưa tìm thấy cụm từ khớp trong từ điển cục bộ)';
+      const usageNote =
+        'Đang chạy tra cứu từ khóa Offline 0-Token. Nhập Gemini API Key miễn phí trong mục ⚙️ Cài đặt để dịch mượt cả đoạn văn 2 chiều Việt ⇄ Trung kèm phân tích ngữ pháp!';
       return {
         source: 'offline_tier1',
         mode: 'translate',
@@ -1165,23 +1211,25 @@ export async function askTutorOrTranslate({
         pinyin: offlineKeyWords.map((k) => k.py).filter(Boolean).join(' '),
         literal_vi: offlineKeyWords.map((k) => `${k.w}: ${k.vi || k.hv || '?'}`).join(' | '),
         key_words: offlineKeyWords,
-        usage_note_vi:
-          'Đang chạy tra cứu từ khóa Offline 0-Token. Nhập Gemini API Key miễn phí trong mục ⚙️ Cài đặt để dịch mượt cả đoạn văn 2 chiều Việt ⇄ Trung kèm phân tích ngữ pháp!',
+        usage_note_vi: usageNote,
+        van_phong_audit: auditVietnameseNaturalness(resolvedDir === 'zh_to_vi' ? glossText : usageNote),
       };
     }
 
+    const answerVi =
+      offlineKeyWords.length > 0
+        ? `Gia sư Offline tìm thấy ${offlineKeyWords.length} từ khóa liên quan trong từ điển/sổ tay alibaba. Hãy bấm vào từng thẻ từ bên dưới để xem chi tiết bộ thủ, lượng từ và ví dụ. Nhập Gemini API Key miễn phí trong ⚙️ Cài đặt để hỏi đáp ngữ pháp & sửa câu tự do!`
+        : 'Để hỏi đáp Gia sư AI (giải thích ngữ pháp, phân biệt từ gần nghĩa, sửa bài viết), chị hãy dán Gemini API Key miễn phí trong mục ⚙️ Cài đặt nhé!';
     return {
       source: 'offline_tier1',
       mode: 'ask',
-      answer_vi:
-        offlineKeyWords.length > 0
-          ? `Gia sư Offline tìm thấy ${offlineKeyWords.length} từ khóa liên quan trong từ điển/sổ tay alibaba. Hãy bấm vào từng thẻ từ bên dưới để xem chi tiết bộ thủ, lượng từ và ví dụ. Nhập Gemini API Key miễn phí trong ⚙️ Cài đặt để hỏi đáp ngữ pháp & sửa câu tự do!`
-          : 'Để hỏi đáp Gia sư AI (giải thích ngữ pháp, phân biệt từ gần nghĩa, sửa bài viết), chị hãy dán Gemini API Key miễn phí trong mục ⚙️ Cài đặt nhé!',
+      answer_vi: answerVi,
       summary_cn: offlineKeyWords.map((k) => k.w).join('、'),
       summary_pinyin: offlineKeyWords.map((k) => k.py).filter(Boolean).join(', '),
       examples: [],
       key_words: offlineKeyWords,
       tips_vi: 'Mẹo: Chị có thể bấm trực tiếp vào bất kỳ thẻ từ khóa nào để tra từ điển Hanzii đầy đủ ngay lập tức.',
+      van_phong_audit: auditVietnameseNaturalness(answerVi),
     };
   }
 
@@ -1212,15 +1260,24 @@ export async function askTutorOrTranslate({
 
     try {
       const { parsed, model } = await callGeminiJson(apiKey, settings?.geminiModel, prompt, 0.25);
+      const rawTranslated = String(parsed.translated_text || '');
+      const translatedText = resolvedDir === 'zh_to_vi'
+        ? naturalizeVietnameseText(rawTranslated)
+        : rawTranslated;
+      const usageNoteVi = naturalizeVietnameseText(String(parsed.usage_note_vi || ''));
+      const literalVi = naturalizeVietnameseText(String(parsed.literal_vi || ''));
+      const auditSample = resolvedDir === 'zh_to_vi'
+        ? (translatedText || usageNoteVi)
+        : (usageNoteVi || literalVi);
       return {
         source: 'gemini_live',
         model,
         mode: 'translate',
         direction: resolvedDir,
         input_text: input,
-        translated_text: String(parsed.translated_text || ''),
+        translated_text: translatedText,
         pinyin: String(parsed.pinyin || ''),
-        literal_vi: String(parsed.literal_vi || ''),
+        literal_vi: literalVi,
         key_words: Array.isArray(parsed.key_words)
           ? parsed.key_words.map((k) => ({
               w: String(k?.w || ''),
@@ -1229,9 +1286,11 @@ export async function askTutorOrTranslate({
               vi: String(k?.vi || ''),
             })).filter((k) => k.w)
           : offlineKeyWords,
-        usage_note_vi: String(parsed.usage_note_vi || ''),
+        usage_note_vi: usageNoteVi,
+        van_phong_audit: auditVietnameseNaturalness(auditSample),
       };
     } catch (err) {
+      const fallbackNote = `Gemini tạm bận (${err?.message || 'lỗi mạng'}). Đã hiển thị từ khóa tra nhanh ngoại tuyến.`;
       return {
         source: 'offline_fallback_on_error',
         mode: 'translate',
@@ -1241,7 +1300,8 @@ export async function askTutorOrTranslate({
         pinyin: offlineKeyWords.map((k) => k.py).filter(Boolean).join(' '),
         literal_vi: '',
         key_words: offlineKeyWords,
-        usage_note_vi: `Gemini tạm bận (${err?.message || 'lỗi mạng'}). Đã hiển thị từ khóa tra nhanh ngoại tuyến.`,
+        usage_note_vi: fallbackNote,
+        van_phong_audit: auditVietnameseNaturalness(fallbackNote),
       };
     }
   }
@@ -1268,18 +1328,20 @@ export async function askTutorOrTranslate({
 
   try {
     const { parsed, model } = await callGeminiJson(apiKey, settings?.geminiModel, prompt, 0.35);
+    const answerVi = naturalizeVietnameseText(String(parsed.answer_vi || ''));
+    const tipsVi = naturalizeVietnameseText(String(parsed.tips_vi || ''));
     return {
       source: 'gemini_live',
       model,
       mode: 'ask',
-      answer_vi: String(parsed.answer_vi || ''),
+      answer_vi: answerVi,
       summary_cn: String(parsed.summary_cn || ''),
       summary_pinyin: String(parsed.summary_pinyin || ''),
       examples: Array.isArray(parsed.examples)
         ? parsed.examples.map((ex) => ({
             cn: String(ex?.cn || ''),
             py: String(ex?.py || ''),
-            vi: String(ex?.vi || ''),
+            vi: naturalizeVietnameseText(String(ex?.vi || '')),
           })).filter((ex) => ex.cn)
         : [],
       key_words: Array.isArray(parsed.key_words)
@@ -1290,18 +1352,21 @@ export async function askTutorOrTranslate({
             vi: String(k?.vi || ''),
           })).filter((k) => k.w)
         : offlineKeyWords,
-      tips_vi: String(parsed.tips_vi || ''),
+      tips_vi: tipsVi,
+      van_phong_audit: auditVietnameseNaturalness(answerVi),
     };
   } catch (err) {
+    const fallbackAns = `Gemini tạm bận (${err?.message || 'lỗi mạng'}). Dưới đây là các từ khóa khớp trong từ điển cục bộ để chị tra nhanh.`;
     return {
       source: 'offline_fallback_on_error',
       mode: 'ask',
-      answer_vi: `Gemini tạm bận (${err?.message || 'lỗi mạng'}). Dưới đây là các từ khóa khớp trong từ điển cục bộ để chị tra nhanh.`,
+      answer_vi: fallbackAns,
       summary_cn: offlineKeyWords.map((k) => k.w).join('、'),
       summary_pinyin: offlineKeyWords.map((k) => k.py).filter(Boolean).join(', '),
       examples: [],
       key_words: offlineKeyWords,
       tips_vi: 'Thử bấm gửi lại sau vài giây nhé!',
+      van_phong_audit: auditVietnameseNaturalness(fallbackAns),
     };
   }
 }

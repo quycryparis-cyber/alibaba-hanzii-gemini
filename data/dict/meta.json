@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "3.0.0",
   "total_entries": 72000,
   "vi_coverage_entries": 71969,
   "search_index_entries": 48000,
@@ -7,7 +7,7 @@
   "radicals_count": 214,
   "radical_chars_count": 13116,
   "shard_count": 32,
-  "total_bytes": 40752252,
+  "total_bytes": 43002464,
   "sources": [
     "SiqYin/zhongviet-translate-web (zhvi.js)",
     "ph0ngp/CVDICT (CVDICT.u8, CC BY-SA 4.0)",
@@ -16,5 +16,8 @@
     "phucbm/xue-hanzi (kVietnamese.json)",
     "phucbm/xue-hanzi (sinoViet-overrides.json)"
   ],
-  "generated_at": "2026-12-30T14:34:07Z"
+  "generated_at": "2026-12-31T01:41:40Z",
+  "search_index_ext_entries": 24000,
+  "search_index_total_entries": 72000,
+  "s2t_map_bytes": 101727
 }

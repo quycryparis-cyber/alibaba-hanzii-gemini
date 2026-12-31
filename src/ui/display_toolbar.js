@@ -1,0 +1,245 @@
+/**
+ * Tier 1 (0-Token) — Learning Display Toolbar Controller
+ * Pure ES Module · 0 external dependencies · NEVER imports `src/app.js`.
+ *
+ * Provides:
+ *  - `mountDisplayToolbar(containerEl, hostAdapter = {})`
+ *  - `syncAllScriptNodes(rootEl, mode)`
+ *
+ * Syncs multiple mounted toolbars via `subscribeDisplayPrefs()`, updates Hanzi
+ * script (`simplified` | `traditional` | `both`) IN PLACE via `[data-cn-simp]`
+ * without re-rendering parent containers (preserving 100% of active quiz progress),
+ * and binds global click-to-peek once on `document.body`.
+ */
+
+import { SCRIPT_MODES, normalizeScriptMode } from '../core/v3_contracts.js';
+import {
+  applyDisplayPrefsToDocument,
+  bindClickToPeek,
+  getDisplayPrefs,
+  loadDisplayPrefs,
+  refreshScriptNodesInDom,
+  setScriptMode,
+  subscribeDisplayPrefs,
+  toggleHidePinyin,
+  toggleHideVietnamese,
+} from '../services/display_prefs.js';
+import { toTraditional } from '../services/dict_engine.js';
+
+const mountedToolbarMap = new WeakMap();
+
+const SCRIPT_BUTTONS = Object.freeze([
+  { mode: SCRIPT_MODES.SIMPLIFIED, shortLabel: '简', label: 'Giản', title: 'Chữ Giản thể (简体)' },
+  { mode: SCRIPT_MODES.TRADITIONAL, shortLabel: '繁', label: 'Phồn', title: 'Chữ Phồn thể (繁體)' },
+  { mode: SCRIPT_MODES.BOTH, shortLabel: '简+繁', label: 'Song song', title: 'Hiển thị song song Giản thể + Phồn thể' },
+]);
+
+/**
+ * Updates every `[data-cn-simp]` node inside `rootEl` IN PLACE according to the
+ * active (or specified) script mode without destroying DOM state or exercise progress.
+ *
+ * @param {Element|Document} [rootEl]
+ * @param {string} [mode]
+ * @returns {number} Number of DOM nodes synchronized
+ */
+export function syncAllScriptNodes(rootEl, mode = undefined) {
+  const targetRoot =
+    rootEl ||
+    (typeof document !== 'undefined' ? document.body || document.documentElement : null);
+  if (!targetRoot) return 0;
+
+  const activeMode = normalizeScriptMode(mode ?? getDisplayPrefs().scriptMode);
+  return refreshScriptNodesInDom(
+    targetRoot,
+    (simp) => toTraditional(simp),
+    activeMode,
+  );
+}
+
+function createToolbarButton(doc, className, text) {
+  const btn = doc.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+  if (text) btn.textContent = text;
+  return btn;
+}
+
+/**
+ * Mounts the compact v3 Display Toolbar (Ẩn/Hiện Pinyin · Ẩn/Hiện Tiếng Việt · 简/繁/简+繁)
+ * into `containerEl`. Multiple toolbars mounted simultaneously stay synchronized automatically.
+ *
+ * @param {HTMLElement} containerEl
+ * @param {object} [hostAdapter] - Optional hooks: { onScriptModeChange, onPrefsChange, showToast, compact }
+ * @returns {{ destroy: () => void, sync: () => void, getPrefs: () => object } | null}
+ */
+export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
+  if (!containerEl || typeof containerEl.ownerDocument === 'undefined') return null;
+  const doc = containerEl.ownerDocument;
+
+  // Tear down any previous toolbar instance mounted on the same container
+  const existing = mountedToolbarMap.get(containerEl);
+  if (existing && typeof existing.destroy === 'function') {
+    existing.destroy();
+  }
+
+  // Ensure persisted preferences are loaded and applied to document
+  const initialPrefs = loadDisplayPrefs();
+  applyDisplayPrefsToDocument(doc);
+
+  // Bind click-to-peek once on document.body (idempotent per root in display_prefs.js)
+  const peekRoot = doc.body || doc.documentElement;
+  if (peekRoot) {
+    bindClickToPeek(peekRoot);
+  }
+
+  // Build toolbar DOM safely (no innerHTML XSS surface)
+  containerEl.textContent = '';
+
+  const bar = doc.createElement('div');
+  bar.className = hostAdapter?.compact
+    ? 'v3-display-toolbar v3-display-toolbar-compact'
+    : 'v3-display-toolbar';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', 'Thanh công cụ hiển thị học tập');
+
+  const togglesWrap = doc.createElement('div');
+  togglesWrap.className = 'v3-dt-toggles';
+
+  const btnPinyin = createToolbarButton(doc, 'v3-dt-btn', '👁 Ẩn Pinyin');
+  btnPinyin.dataset.action = 'toggle-pinyin';
+  btnPinyin.setAttribute('aria-pressed', 'false');
+  btnPinyin.title = 'Ẩn hoặc hiện toàn bộ Pinyin (chạm vào chữ bị che để hé xem từng dòng)';
+
+  const btnVi = createToolbarButton(doc, 'v3-dt-btn', '👁 Ẩn Tiếng Việt');
+  btnVi.dataset.action = 'toggle-vi';
+  btnVi.setAttribute('aria-pressed', 'false');
+  btnVi.title = 'Ẩn hoặc hiện nghĩa tiếng Việt (chạm vào nghĩa bị che để hé xem từng dòng)';
+
+  togglesWrap.appendChild(btnPinyin);
+  togglesWrap.appendChild(btnVi);
+
+  const scriptGroup = doc.createElement('div');
+  scriptGroup.className = 'v3-script-group';
+  scriptGroup.setAttribute('role', 'group');
+  scriptGroup.setAttribute('aria-label', 'Chế độ chữ Hán Giản thể và Phồn thể');
+
+  const scriptBtns = [];
+  for (const spec of SCRIPT_BUTTONS) {
+    const sBtn = createToolbarButton(doc, 'v3-script-btn', '');
+    sBtn.dataset.script = spec.mode;
+    sBtn.title = spec.title;
+    sBtn.setAttribute('aria-pressed', 'false');
+
+    const codeSpan = doc.createElement('span');
+    codeSpan.className = 'v3-script-code';
+    codeSpan.textContent = spec.shortLabel;
+
+    const textSpan = doc.createElement('span');
+    textSpan.className = 'v3-script-label';
+    textSpan.textContent = ` ${spec.label}`;
+
+    sBtn.appendChild(codeSpan);
+    sBtn.appendChild(textSpan);
+    scriptGroup.appendChild(sBtn);
+    scriptBtns.push(sBtn);
+  }
+
+  bar.appendChild(togglesWrap);
+  bar.appendChild(scriptGroup);
+  containerEl.appendChild(bar);
+
+  let lastScriptMode = initialPrefs.scriptMode;
+
+  function renderState(prefs) {
+    const hidePy = Boolean(prefs.hidePinyin);
+    const hideVi = Boolean(prefs.hideVietnamese);
+    const scriptMode = normalizeScriptMode(prefs.scriptMode);
+
+    btnPinyin.textContent = hidePy ? '👁 Hiện Pinyin' : '👁 Ẩn Pinyin';
+    btnPinyin.setAttribute('aria-pressed', hidePy ? 'true' : 'false');
+    btnPinyin.classList.toggle('active', hidePy);
+
+    btnVi.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
+    btnVi.setAttribute('aria-pressed', hideVi ? 'true' : 'false');
+    btnVi.classList.toggle('active', hideVi);
+
+    for (const sBtn of scriptBtns) {
+      const isCurrent = sBtn.dataset.script === scriptMode;
+      sBtn.classList.toggle('active', isCurrent);
+      sBtn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+    }
+  }
+
+  function onPinyinClick() {
+    const next = toggleHidePinyin();
+    if (next.hidePinyin) {
+      hostAdapter?.showToast?.('Đã che Pinyin — chạm trực tiếp vào dòng mờ để hé xem');
+    }
+  }
+
+  function onViClick() {
+    const next = toggleHideVietnamese();
+    if (next.hideVietnamese) {
+      hostAdapter?.showToast?.('Đã che Tiếng Việt — chạm trực tiếp vào dòng mờ để hé xem');
+    }
+  }
+
+  function onScriptClick(event) {
+    const target = event.currentTarget;
+    const mode = target?.dataset?.script;
+    if (!mode) return;
+    setScriptMode(mode);
+  }
+
+  btnPinyin.addEventListener('click', onPinyinClick);
+  btnVi.addEventListener('click', onViClick);
+  for (const sBtn of scriptBtns) {
+    sBtn.addEventListener('click', onScriptClick);
+  }
+
+  // Subscribe to global prefs so every mounted toolbar stays 100% synced
+  const unsubscribe = subscribeDisplayPrefs((prefs) => {
+    renderState(prefs);
+    applyDisplayPrefsToDocument(doc);
+
+    if (prefs.scriptMode !== lastScriptMode) {
+      lastScriptMode = prefs.scriptMode;
+      syncAllScriptNodes(doc.body || doc.documentElement, prefs.scriptMode);
+      hostAdapter?.onScriptModeChange?.(prefs.scriptMode);
+    }
+
+    hostAdapter?.onPrefsChange?.(prefs);
+  });
+
+  // Initial visual sync + ensure existing script nodes reflect persisted scriptMode
+  renderState(initialPrefs);
+  if (initialPrefs.scriptMode !== SCRIPT_MODES.SIMPLIFIED) {
+    syncAllScriptNodes(doc.body || doc.documentElement, initialPrefs.scriptMode);
+  }
+
+  const controller = {
+    sync() {
+      const prefs = getDisplayPrefs();
+      renderState(prefs);
+      applyDisplayPrefsToDocument(doc);
+      syncAllScriptNodes(doc.body || doc.documentElement, prefs.scriptMode);
+    },
+    getPrefs() {
+      return getDisplayPrefs();
+    },
+    destroy() {
+      unsubscribe();
+      btnPinyin.removeEventListener('click', onPinyinClick);
+      btnVi.removeEventListener('click', onViClick);
+      for (const sBtn of scriptBtns) {
+        sBtn.removeEventListener('click', onScriptClick);
+      }
+      if (mountedToolbarMap.get(containerEl) === controller) {
+        mountedToolbarMap.delete(containerEl);
+      }
+    },
+  };
+
+  mountedToolbarMap.set(containerEl, controller);
+  return controller;
+}

@@ -1,0 +1,1240 @@
+/* ==========================================================================
+   AlibabaHanziiGemini v3.0.0 — Display Toolbar, 3-Mode Visual Card,
+   720,000+ Practice Studio V3 & VanPhongTuNhien Styles
+   100% synced with Dark Mode (`:root`) & Light Mode (`html[data-theme="light"]`).
+   Zero horizontal overflow on Mobile 390px · Never overlaps `#appVersionBadge`.
+   ========================================================================== */
+
+/* ==========================================================================
+   1. GLOBAL BLUR / CLICK-TO-PEEK (Hide Pinyin & Hide Vietnamese)
+   ========================================================================== */
+body.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
+html.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-peeked),
+body.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked),
+html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked) {
+  filter: blur(5px);
+  opacity: 0.35;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: filter 0.16s ease, opacity 0.16s ease, background-color 0.16s ease;
+  border-radius: 5px;
+}
+
+body.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
+html.vp-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-peeked):hover,
+body.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover,
+html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
+  filter: blur(3.2px);
+  opacity: 0.56;
+}
+
+.vp-pinyin.vp-peeked,
+.vp-vi.vp-peeked {
+  filter: none !important;
+  opacity: 1 !important;
+  user-select: text;
+  -webkit-user-select: text;
+  background: var(--indigo-bg);
+  border-radius: 5px;
+  padding: 0 4px;
+  cursor: pointer;
+}
+
+/* Dual-script (简+繁 Song song) secondary Traditional annotation */
+.vp-hanzi-trad-sub {
+  font-weight: 600;
+  font-size: 0.84em;
+  color: var(--ink-soft);
+}
+.vp-cn-mark {
+  background: var(--coral-bg);
+  color: var(--coral);
+  padding: 0 2px;
+  border-radius: 4px;
+  font-weight: 800;
+}
+
+/* ==========================================================================
+   2. DISPLAY TOOLBAR (Ẩn Pinyin · Ẩn Tiếng Việt · 简 / 繁 / 简+繁)
+   ========================================================================== */
+.v3-display-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 6px 10px;
+  box-shadow: var(--shadow-sm);
+  max-width: 100%;
+}
+
+.v3-display-toolbar-compact {
+  padding: 4px 7px;
+  border-radius: 11px;
+  gap: 6px;
+}
+
+.v3-dt-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.v3-dt-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.v3-dt-btn:hover {
+  border-color: var(--indigo);
+  background: var(--surface-3);
+}
+
+.v3-dt-btn.active {
+  background: var(--coral);
+  border-color: var(--coral);
+  color: #FFFFFF;
+}
+
+.v3-script-group {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.v3-script-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.v3-script-btn:hover {
+  color: var(--ink);
+}
+
+.v3-script-btn.active {
+  background: var(--indigo);
+  color: #FFFFFF;
+}
+
+.v3-script-code {
+  font-weight: 800;
+}
+
+/* ==========================================================================
+   3. 3-MODE VISUAL CARD & BLIND QUIZ PHOTO (Wikimedia + SVG + Chiết tự)
+   ========================================================================== */
+.v3-visual-card,
+.v3-visual-header {
+  max-width: 100%;
+}
+
+.v3-visual-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-width: 100%;
+}
+
+.v3-next-img-btn {
+  background: var(--orange-bg);
+  color: var(--orange);
+  border: 1px solid rgba(242, 125, 38, 0.35);
+}
+.v3-next-img-btn:hover {
+  background: var(--orange);
+  color: #FFFFFF;
+}
+
+.v3-visual-body {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.v3-visual-svg-stage svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+
+.v3-visual-figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-2);
+}
+
+.v3-visual-real-img,
+.v3-web-photo {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  object-fit: cover;
+  background: var(--surface-3);
+}
+
+.v3-visual-caption,
+.v3-photo-caption {
+  padding: 9px 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.v3-visual-caption-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.v3-visual-attribution {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.v3-visual-source-badge {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.v3-visual-source-link {
+  color: var(--indigo-text);
+  font-weight: 700;
+  text-decoration: none;
+}
+.v3-visual-source-link:hover {
+  text-decoration: underline;
+}
+
+.v3-visual-status {
+  padding: 6px 12px;
+  margin: 0;
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-soft);
+}
+
+/* Blind Image Guess Stage */
+.v3-img-guess-stage {
+  border-radius: 13px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  margin-bottom: 10px;
+}
+
+.v3-quiz-visual-svg svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.v3-quiz-real-img {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+}
+
+.v3-quiz-photo-badge {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.v3-img-clue {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 10px;
+}
+
+/* ==========================================================================
+   4. WORD PRACTICE V3 HERO & 5-PILL BAR
+   ========================================================================== */
+.v3-practice-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 100%;
+  padding-bottom: 24px;
+}
+
+.v3-practice-hero {
+  background: linear-gradient(135deg, var(--surface) 0%, var(--surface-2) 100%);
+  border: 1px solid var(--border-strong);
+  margin-bottom: 0;
+}
+
+.v3-hero-kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.v3-seed-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  background: var(--coral-bg);
+  color: var(--coral);
+  border: 1px solid var(--coral-border);
+}
+
+.v3-profile-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--indigo-bg);
+  color: var(--indigo-text);
+}
+
+.v3-hero-word-title {
+  margin: 2px 0 8px 0;
+  font-size: 19px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.v3-hero-hanzi {
+  color: var(--coral);
+  font-weight: 800;
+  font-size: 22px;
+}
+
+.v3-hero-py {
+  color: var(--indigo-text);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.v3-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+/* 5-Pill Tab Bar (smooth horizontal scroll on Mobile 390px) */
+.v3-practice-pills {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 2px 2px 4px 2px;
+  max-width: 100%;
+}
+.v3-practice-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.v3-pill-tab {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-soft);
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.v3-pill-tab:hover {
+  border-color: var(--indigo);
+  color: var(--ink);
+}
+
+.v3-pill-tab.active {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #FFFFFF;
+}
+
+.v3-subpane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+/* ==========================================================================
+   5. MC QUIZZES & TRANSLATION DRILLS
+   ========================================================================== */
+.v3-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.v3-q-num {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.v3-type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+}
+.v3-tag-indigo { background: var(--indigo-bg); color: var(--indigo-text); }
+.v3-tag-coral { background: var(--coral-bg); color: var(--coral); }
+.v3-tag-jade { background: var(--jade-bg); color: var(--jade-text); }
+.v3-tag-amber { background: var(--amber-bg); color: var(--amber); }
+.v3-tag-orange { background: var(--orange-bg); color: var(--orange); }
+
+.v3-quiz-sent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.v3-opt-letter {
+  font-weight: 800;
+  color: var(--indigo-text);
+}
+
+.v3-exp-wrong {
+  color: var(--coral) !important;
+}
+
+/* Translation cards */
+.v3-tr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.v3-tr-prompt {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 8px;
+}
+
+.v3-req-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.v3-req-label,
+.v3-hint-prefix {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.v3-req-chip {
+  background: var(--coral-bg);
+  color: var(--coral);
+  border: 1px solid var(--coral-border);
+  padding: 2px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.v3-tr-hint-row {
+  font-size: 13px;
+  margin-bottom: 8px;
+  color: var(--indigo-text);
+}
+
+.v3-tr-input {
+  margin-bottom: 8px;
+  resize: vertical;
+  min-height: 58px;
+}
+
+.v3-tr-feedback {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.v3-tr-feedback.ok { border-color: var(--jade); background: var(--jade-bg); }
+.v3-tr-feedback.warn { border-color: var(--amber); background: var(--amber-bg); }
+.v3-tr-feedback.err { border-color: var(--coral); background: var(--coral-bg); }
+
+.v3-tr-score-line {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+.v3-tr-fb-text {
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.v3-tr-enc {
+  margin-top: 4px;
+  font-weight: 600;
+  color: var(--jade-text);
+}
+
+.v3-tr-ref {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+}
+
+.v3-tr-ref-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.v3-tr-ref-cn {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--coral);
+}
+
+.v3-tr-ref-py {
+  font-size: 13px;
+  color: var(--indigo-text);
+  margin-top: 4px;
+}
+
+.v3-tr-grammar {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  margin-top: 6px;
+}
+
+/* ==========================================================================
+   6. FIVE NEW 0-AI VARIANT DRILLS (T/F · Matching 4x4 · Spot Error · Audio · Image)
+   ========================================================================== */
+.v3-variant-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.v3-variant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.v3-variant-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.v3-variant-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.v3-variant-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* True / False */
+.v3-tf-card,
+.v3-spot-card,
+.v3-audio-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.v3-tf-sent-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.v3-tf-cn {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.v3-tf-py {
+  font-size: 12.5px;
+  color: var(--indigo-text);
+  margin-top: 2px;
+}
+
+.v3-tf-claim {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 8px 0 10px 0;
+}
+
+.v3-tf-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.v3-btn-ok {
+  background: var(--jade-bg) !important;
+  border-color: var(--jade) !important;
+  color: var(--jade-text) !important;
+}
+
+.v3-btn-err {
+  background: var(--coral-bg) !important;
+  border-color: var(--coral) !important;
+  color: var(--coral) !important;
+}
+
+/* Matching 4x4 Grid (2 responsive columns) */
+.v3-match-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.v3-match-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.v3-match-card {
+  width: 100%;
+  min-height: 58px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.v3-match-card:hover:not(:disabled) {
+  border-color: var(--indigo);
+  background: var(--surface-3);
+}
+
+.v3-match-card.selected {
+  border-color: var(--indigo);
+  background: var(--indigo-bg);
+  box-shadow: 0 0 0 2px rgba(75, 99, 169, 0.25);
+}
+
+.v3-match-card.v3-match-matched {
+  border-color: var(--jade);
+  background: var(--jade-bg);
+  color: var(--jade-text);
+  cursor: default;
+  opacity: 0.92;
+}
+
+.v3-match-card.v3-match-wrong {
+  border-color: var(--coral);
+  background: var(--coral-bg);
+  animation: v3Shake 0.36s ease;
+}
+
+.v3-match-hanzi {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--coral);
+  line-height: 1.25;
+}
+
+.v3-match-matched .v3-match-hanzi {
+  color: var(--jade-text);
+}
+
+.v3-match-py {
+  font-size: 11.5px;
+  color: var(--indigo-text);
+}
+
+.v3-match-vi {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.v3-match-done {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--jade-bg);
+  border: 1px solid var(--jade);
+  color: var(--jade-text);
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+@keyframes v3Shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+/* Spot Error & Audio Quiz */
+.v3-spot-display {
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.v3-spot-corrected {
+  margin-top: 5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.v3-audio-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.v3-audio-py-chip {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--indigo-text);
+  font-weight: 700;
+}
+
+.v3-choice-cn {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--coral);
+}
+
+.v3-choice-py,
+.v3-choice-vi {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+/* ==========================================================================
+   7. RELATED CHAIN CARDS & INLINE ARENA
+   ========================================================================== */
+.v3-related-hero {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.v3-chain-arena {
+  margin-bottom: 14px;
+}
+
+.v3-chain-banner {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--coral-bg);
+  border: 1px solid var(--coral-border);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+.v3-related-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.v3-related-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.v3-related-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.v3-related-head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.v3-related-hanzi {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--coral);
+}
+
+.v3-related-py {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--indigo-text);
+}
+
+.v3-related-hv {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink-muted);
+}
+
+.v3-related-vi {
+  font-size: 13px;
+  color: var(--ink-soft);
+  margin-top: 3px;
+}
+
+.v3-related-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ==========================================================================
+   8. TAB 3 RANDOM 720,000-EXERCISE CATALOG STUDIO
+   ========================================================================== */
+.v3-catalog-studio {
+  border-color: var(--border-strong);
+  padding-bottom: 24px;
+}
+
+.v3-studio-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.v3-studio-title {
+  margin: 4px 0 4px 0;
+}
+
+.v3-studio-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.v3-studio-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+
+.v3-studio-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.v3-studio-label {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.v3-studio-pills {
+  display: inline-flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.v3-mini-pill {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-soft);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.v3-mini-pill.active {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #FFFFFF;
+}
+
+.v3-studio-words-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.v3-word-chip-cn {
+  font-weight: 800;
+  color: var(--coral);
+}
+
+.v3-studio-section {
+  margin-bottom: 16px;
+}
+
+.v3-studio-sec-title {
+  margin: 0 0 10px 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+/* ==========================================================================
+   9. VAN PHONG TU NHIEN BADGE & 1-CLICK POLISH DRAWER
+   ========================================================================== */
+.v3-vp-widget {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v3-vp-widget-compact {
+  padding: 8px 10px;
+}
+
+.v3-vp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.v3-vp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  border: 1px solid transparent;
+}
+
+.v3-vp-tone-good {
+  background: var(--jade-bg);
+  color: var(--jade-text);
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.v3-vp-tone-ok {
+  background: var(--indigo-bg);
+  color: var(--indigo-text);
+  border-color: rgba(75, 99, 169, 0.35);
+}
+
+.v3-vp-tone-warn {
+  background: var(--amber-bg);
+  color: var(--amber);
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.v3-vp-tone-bad {
+  background: var(--coral-bg);
+  color: var(--coral);
+  border-color: var(--coral-border);
+}
+
+.v3-vp-polish-btn {
+  border: 1px solid var(--indigo);
+  background: var(--indigo-bg);
+  color: var(--indigo-text);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.v3-vp-polish-btn:hover:not(:disabled) {
+  background: var(--indigo);
+  color: #FFFFFF;
+}
+
+.v3-vp-issue-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.v3-vp-tip {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--indigo-text);
+  font-weight: 600;
+}
+
+.v3-vp-compare {
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--jade);
+}
+
+.v3-vp-delta {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--jade-text);
+  margin-bottom: 5px;
+}
+
+.v3-vp-preview {
+  font-size: 13px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+/* ==========================================================================
+   10. LIGHT THEME POLISH & MOBILE 390px RESPONSIVENESS
+   ========================================================================== */
+html[data-theme="light"] .v3-display-toolbar,
+[data-theme="light"] .v3-display-toolbar {
+  background: var(--surface);
+  border-color: var(--border-strong);
+}
+
+html[data-theme="light"] .v3-practice-hero,
+[data-theme="light"] .v3-practice-hero {
+  background: linear-gradient(135deg, #FFFFFF 0%, #F1F5F9 100%);
+}
+
+html[data-theme="light"] .v3-match-card.v3-match-matched,
+[data-theme="light"] .v3-match-card.v3-match-matched {
+  background: #DCFCE7;
+  border-color: #16A34A;
+  color: #15803D;
+}
+
+@media (max-width: 767px) {
+  .v3-display-toolbar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .v3-dt-btn {
+    padding: 5px 9px;
+    font-size: 11.5px;
+  }
+
+  .v3-script-btn {
+    padding: 4px 7px;
+    font-size: 11.5px;
+  }
+
+  .v3-hero-word-title {
+    font-size: 17px;
+  }
+
+  .v3-pill-tab {
+    padding: 7px 12px;
+    font-size: 12.5px;
+  }
+
+  .v3-match-grid {
+    gap: 7px;
+  }
+
+  .v3-match-card {
+    padding: 8px;
+    min-height: 54px;
+  }
+
+  .v3-match-hanzi {
+    font-size: 15.5px;
+  }
+
+  .v3-match-vi {
+    font-size: 12px;
+  }
+
+  .v3-related-actions {
+    width: 100%;
+  }
+
+  .v3-related-actions .btn {
+    flex: 1;
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+
+  .v3-studio-controls {
+    padding: 10px;
+  }
+
+  .v3-studio-controls .btn {
+    width: 100%;
+  }
+
+  /* Safe bottom breathing room above mobile nav + #appVersionBadge (bottom: 66px) */
+  .v3-practice-root,
+  .v3-catalog-studio {
+    padding-bottom: 36px;
+  }
+}
+
+@media (max-width: 400px) {
+  .v3-script-label {
+    font-size: 11px;
+  }
+
+  .v3-dt-toggles {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .v3-dt-btn {
+    flex: 1;
+    text-align: center;
+  }
+
+  .v3-script-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .v3-script-btn {
+    flex: 1;
+    text-align: center;
+  }
+}
