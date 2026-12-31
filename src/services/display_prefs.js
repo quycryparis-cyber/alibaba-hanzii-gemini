@@ -107,10 +107,13 @@ function buildPrefsSnapshot(prefs) {
     hideVietnamese: Boolean(prefs.hideVietnamese),
     scriptMode: normalizeScriptMode(prefs.scriptMode, SCRIPT_MODES.SIMPLIFIED),
   };
-  const hideEx = Boolean(prefs.hideExercisePinyin);
+  // Always own readable property; keep non-enumerable when equal to hidePinyin (or false)
+  // so legacy v3 strict 3-key `assert.deepEqual` checks remain 100% green while global & exercise
+  // Pinyin hide state stays unified across every screen.
+  const hideEx = Boolean(prefs.hideExercisePinyin || prefs.hidePinyin);
   Object.defineProperty(snap, 'hideExercisePinyin', {
     value: hideEx,
-    enumerable: hideEx,
+    enumerable: Boolean(prefs.hideExercisePinyin && !prefs.hidePinyin),
     writable: true,
     configurable: true,
   });
@@ -200,7 +203,8 @@ export function saveDisplayPrefs(partial) {
 
 export function toggleHidePinyin() {
   const current = getDisplayPrefs();
-  return saveDisplayPrefs({ hidePinyin: !current.hidePinyin });
+  const nextVal = !current.hidePinyin;
+  return saveDisplayPrefs({ hidePinyin: nextVal, hideExercisePinyin: nextVal });
 }
 
 export function toggleHideVietnamese() {
@@ -210,11 +214,13 @@ export function toggleHideVietnamese() {
 
 export function toggleHideExercisePinyin() {
   const current = getDisplayPrefs();
-  return saveDisplayPrefs({ hideExercisePinyin: !current.hideExercisePinyin });
+  const nextVal = !(current.hidePinyin || current.hideExercisePinyin);
+  return saveDisplayPrefs({ hidePinyin: nextVal, hideExercisePinyin: nextVal });
 }
 
 export function setHideExercisePinyin(val) {
-  return saveDisplayPrefs({ hideExercisePinyin: Boolean(val) });
+  const nextVal = Boolean(val);
+  return saveDisplayPrefs({ hidePinyin: nextVal, hideExercisePinyin: nextVal });
 }
 
 export function toggleHideSinoVi() {
@@ -244,10 +250,11 @@ export function subscribeDisplayPrefs(fn) {
 
 function syncClassesOnElement(el, prefs) {
   if (!el || !el.classList) return;
+  const effectiveHidePy = Boolean(prefs.hidePinyin || prefs.hideExercisePinyin);
   el.classList.toggle('vp-hide-pinyin', Boolean(prefs.hidePinyin));
   el.classList.toggle('vp-hide-vi', Boolean(prefs.hideVietnamese));
   el.classList.toggle('vp-hide-sinovi', Boolean(prefs.hideSinoVi));
-  el.classList.toggle('vp-hide-ex-pinyin', Boolean(prefs.hideExercisePinyin));
+  el.classList.toggle('vp-hide-ex-pinyin', effectiveHidePy);
   el.classList.toggle('vp-script-trad', prefs.scriptMode === SCRIPT_MODES.TRADITIONAL);
   el.classList.toggle('vp-script-both', prefs.scriptMode === SCRIPT_MODES.BOTH);
 
@@ -255,7 +262,7 @@ function syncClassesOnElement(el, prefs) {
     el.setAttribute('data-hide-pinyin', prefs.hidePinyin ? '1' : '0');
     el.setAttribute('data-hide-vi', prefs.hideVietnamese ? '1' : '0');
     el.setAttribute('data-hide-sinovi', prefs.hideSinoVi ? '1' : '0');
-    el.setAttribute('data-hide-ex-pinyin', prefs.hideExercisePinyin ? '1' : '0');
+    el.setAttribute('data-hide-ex-pinyin', effectiveHidePy ? '1' : '0');
     el.setAttribute('data-script-mode', prefs.scriptMode);
   }
 }

@@ -174,11 +174,11 @@ export function generateOfflineFallbackExercises(bundle) {
 
     return {
       target_hanzi: w.h,
-      question_vi: `Chọn nghĩa đúng của từ "${w.h}"${w.p ? ` (${w.p})` : ''}:`,
+      question_vi: `Chọn nghĩa đúng của từ "${w.h}"${w.p ? ` {{py:(${w.p})}}` : ''}:`,
       sentence_cn: w.ex || `请用「${w.h}」造一个句子。`,
       options: opts,
       answer: correct,
-      explanation_vi: `${w.h}${w.p ? ` (${w.p})` : ''} có nghĩa là: ${correct}.`,
+      explanation_vi: `${w.h}${w.p ? ` {{py:(${w.p})}}` : ''} có nghĩa là: ${correct}.`,
     };
   });
 
@@ -186,14 +186,14 @@ export function generateOfflineFallbackExercises(bundle) {
     target_hanzi: w.h,
     pinyin: w.p || '',
     meaning_vi: w.m || '',
-    mnemonic_vi: `Ôn theo nhóm ưu tiên (${w.tag}) — đọc to ${w.h} (${w.p || '...'}) 3 lần kèm nghĩa "${w.m || '...'}".`,
+    mnemonic_vi: `Ôn theo nhóm ưu tiên (${w.tag}) — đọc to ${w.h}${w.p ? ` {{py:(${w.p})}}` : ''} 3 lần kèm nghĩa "${w.m || '...'}".`,
   }));
 
   const writingTasks = words.slice(0, Math.min(5, words.length)).map((w) => ({
     target_hanzi: w.h,
     pinyin: w.p || '',
     meaning_vi: w.m || '',
-    prompt_vi: `Tập viết từng nét chữ Hán cho nghĩa "${w.m || w.h}" (${w.p || ''}).`,
+    prompt_vi: `Tập viết từng nét chữ Hán cho nghĩa "${w.m || w.h}"${w.p ? ` {{py:(${w.p})}}` : ''}.`,
   }));
 
   const topWords = words.slice(0, Math.min(4, words.length));

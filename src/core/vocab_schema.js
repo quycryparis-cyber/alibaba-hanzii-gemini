@@ -191,6 +191,20 @@ export function normalizeVocabEntry(raw, options = {}) {
   const hsk = cleanText(raw.hsk ?? raw.HSK ?? '', 24);
   const rawNotebook = cleanText(raw.notebook ?? raw.folder ?? defaultNotebook, 64) || defaultNotebook;
   const notebook = isDefaultNotebookName(rawNotebook) ? DEFAULT_NOTEBOOK : rawNotebook;
+  // Additive multi-notebook array (`notebooks[]`) — 100% Zero-Wipe backward-compatible with `notebook`
+  const rawNotebooksArr = Array.isArray(raw.notebooks)
+    ? raw.notebooks
+    : typeof raw.notebooks === 'string' && raw.notebooks.trim()
+      ? raw.notebooks.split(/[,;|]/)
+      : [];
+  const notebookSet = new Set();
+  notebookSet.add(notebook);
+  for (const nb of rawNotebooksArr) {
+    const cleanedNb = cleanText(nb, 64);
+    if (!cleanedNb) continue;
+    notebookSet.add(isDefaultNotebookName(cleanedNb) ? DEFAULT_NOTEBOOK : cleanedNb);
+  }
+  const notebooks = Array.from(notebookSet);
   const source = cleanText(raw.source || defaultSource, 40) || defaultSource;
   const status = cleanText(raw.status || 'active', 20).toLowerCase() === 'archived' ? 'archived' : 'active';
 
@@ -225,6 +239,7 @@ export function normalizeVocabEntry(raw, options = {}) {
     note,
     hsk,
     notebook,
+    notebooks,
     source,
     added_at: addedAt,
     updated_at: updatedAt,
@@ -626,6 +641,13 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
     const nextNote = inc.note || (options.allowEmptyNoteUpdate && hasExplicitNote ? '' : prev.note);
     const nextHsk = inc.hsk || prev.hsk;
     const nextStatus = prev.status === 'archived' && options.reactivateArchived ? 'active' : prev.status;
+    // Additive union of notebooks[] so saving a word to a custom notebook never wipes its prior notebooks
+    const prevNbs = Array.isArray(prev.notebooks) && prev.notebooks.length > 0 ? prev.notebooks : [prev.notebook || DEFAULT_NOTEBOOK];
+    const incNbs = Array.isArray(inc.notebooks) && inc.notebooks.length > 0 ? inc.notebooks : [inc.notebook || DEFAULT_NOTEBOOK];
+    const mergedNbSet = new Set([...prevNbs, ...incNbs]);
+    const nextNotebooks = Array.from(mergedNbSet);
+    const nextNotebook = prev.notebook || inc.notebook || DEFAULT_NOTEBOOK;
+    const notebooksChanged = nextNotebooks.length !== prevNbs.length || nextNotebooks.some((n, i) => n !== prevNbs[i]);
 
     const changed =
       nextTraditional !== prev.traditional ||
@@ -637,7 +659,8 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
       nextExVi !== prev.example_vi ||
       nextNote !== prev.note ||
       nextHsk !== prev.hsk ||
-      nextStatus !== prev.status;
+      nextStatus !== prev.status ||
+      notebooksChanged;
 
     if (changed) {
       byKey.set(inc.hanzi_key, {
@@ -652,6 +675,8 @@ export function mergeVocabLists(existingList, incomingList, options = {}) {
         example_vi: nextExVi,
         note: nextNote,
         hsk: nextHsk,
+        notebook: nextNotebook,
+        notebooks: nextNotebooks,
         status: nextStatus,
         updated_at: nowIso,
       });

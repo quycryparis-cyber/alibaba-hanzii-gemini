@@ -1,12 +1,9 @@
-# HanCidian v5.0.0 — Cloudflare Worker Traffic Guard Configuration
-# Quick deploy steps:
-#   1. cd cloudflare
-#   2. npx wrangler kv namespace create TRAFFIC_KV
-#   3. Paste the returned `id` below, then run: npx wrangler deploy
+# HanCidian v7.0.0 — Cloudflare Edge Worker Configuration
+# Live URL: https://hancidian-edge.quycryparis.workers.dev
 
-name = "hancidian-traffic-guard"
+name = "hancidian-edge"
 main = "worker.js"
-compatibility_date = "2025-12-01"
+compatibility_date = "2026-12-30"
 
 [vars]
 HOURLY_VISIT_CAP = "300"
@@ -15,5 +12,8 @@ ALLOWED_ORIGINS = "*"
 
 [[kv_namespaces]]
 binding = "TRAFFIC_KV"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
-preview_id = "REPLACE_WITH_YOUR_PREVIEW_KV_NAMESPACE_ID"
+id = "8f328f84f0524267a2cd6c540c7a312a"
+
+[[r2_buckets]]
+binding = "TTS_R2"
+bucket_name = "hancidian-audio"

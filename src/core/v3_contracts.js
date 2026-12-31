@@ -24,6 +24,9 @@ export const EXERCISE_V3_COUNTS = Object.freeze({
   EXTRA_DRILLS_MIN: 5,
 });
 
+export const QUESTIONS_PER_WORD_V7 = 100;
+export const TOTAL_PROCEDURAL_QUESTIONS = 7_200_000;
+
 export const V3_STORAGE_KEYS = Object.freeze({
   DISPLAY_PREFS: 'alibaba_display_prefs_v3',
   WEB_IMAGE_CACHE: 'alibaba_web_image_cache_v3',
@@ -33,6 +36,17 @@ export const V3_STORAGE_KEYS = Object.freeze({
 export const STORAGE_KEYS_V3 = V3_STORAGE_KEYS;
 
 export const WEB_IMAGE_ALLOWED_PREFIX = 'https://upload.wikimedia.org/';
+
+export const WEB_IMAGE_ALLOWED_HOSTS = Object.freeze([
+  'upload.wikimedia.org',
+  'commons.wikimedia.org',
+  'live.staticflickr.com',
+  'images.unsplash.com',
+  'cdn.pixabay.com',
+  'pixabay.com',
+  'api.openverse.org',
+  'hancidian-edge.quycryparis.workers.dev',
+]);
 
 export const V3_EXTRA_DRILL_TYPES = Object.freeze([
   'true_false',
