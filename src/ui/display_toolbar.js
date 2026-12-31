@@ -22,6 +22,7 @@ import {
   setScriptMode,
   subscribeDisplayPrefs,
   toggleHidePinyin,
+  toggleHideSinoVi,
   toggleHideVietnamese,
 } from '../services/display_prefs.js';
 import { toTraditional } from '../services/dict_engine.js';
@@ -115,8 +116,14 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
   btnVi.setAttribute('aria-pressed', 'false');
   btnVi.title = 'Ẩn hoặc hiện nghĩa tiếng Việt (chạm vào nghĩa bị che để hé xem từng dòng)';
 
+  const btnSinoVi = createToolbarButton(doc, 'v3-dt-btn', '👁 Ẩn Hán Việt');
+  btnSinoVi.dataset.action = 'toggle-sinovi';
+  btnSinoVi.setAttribute('aria-pressed', 'false');
+  btnSinoVi.title = 'Ẩn hoặc hiện âm Hán Việt [CHI], [DĨ] trên toàn ứng dụng (chạm để hé xem)';
+
   togglesWrap.appendChild(btnPinyin);
   togglesWrap.appendChild(btnVi);
+  togglesWrap.appendChild(btnSinoVi);
 
   const scriptGroup = doc.createElement('div');
   scriptGroup.className = 'v3-script-group';
@@ -153,6 +160,7 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
   function renderState(prefs) {
     const hidePy = Boolean(prefs.hidePinyin);
     const hideVi = Boolean(prefs.hideVietnamese);
+    const hideSinoVi = Boolean(prefs.hideSinoVi);
     const scriptMode = normalizeScriptMode(prefs.scriptMode);
 
     btnPinyin.textContent = hidePy ? '👁 Hiện Pinyin' : '👁 Ẩn Pinyin';
@@ -162,6 +170,10 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
     btnVi.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
     btnVi.setAttribute('aria-pressed', hideVi ? 'true' : 'false');
     btnVi.classList.toggle('active', hideVi);
+
+    btnSinoVi.textContent = hideSinoVi ? '👁 Hiện Hán Việt' : '👁 Ẩn Hán Việt';
+    btnSinoVi.setAttribute('aria-pressed', hideSinoVi ? 'true' : 'false');
+    btnSinoVi.classList.toggle('active', hideSinoVi);
 
     for (const sBtn of scriptBtns) {
       const isCurrent = sBtn.dataset.script === scriptMode;
@@ -184,6 +196,13 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
     }
   }
 
+  function onSinoViClick() {
+    const next = toggleHideSinoVi();
+    if (next.hideSinoVi) {
+      hostAdapter?.showToast?.('Đã che âm Hán Việt — chạm trực tiếp vào chữ mờ để hé xem');
+    }
+  }
+
   function onScriptClick(event) {
     const target = event.currentTarget;
     const mode = target?.dataset?.script;
@@ -193,6 +212,7 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
 
   btnPinyin.addEventListener('click', onPinyinClick);
   btnVi.addEventListener('click', onViClick);
+  btnSinoVi.addEventListener('click', onSinoViClick);
   for (const sBtn of scriptBtns) {
     sBtn.addEventListener('click', onScriptClick);
   }
@@ -231,6 +251,7 @@ export function mountDisplayToolbar(containerEl, hostAdapter = {}) {
       unsubscribe();
       btnPinyin.removeEventListener('click', onPinyinClick);
       btnVi.removeEventListener('click', onViClick);
+      btnSinoVi.removeEventListener('click', onSinoViClick);
       for (const sBtn of scriptBtns) {
         sBtn.removeEventListener('click', onScriptClick);
       }

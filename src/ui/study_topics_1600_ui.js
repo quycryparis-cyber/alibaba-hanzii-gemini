@@ -37,6 +37,7 @@ import {
   getDisplayPrefs,
   subscribeDisplayPrefs,
   toggleHideExercisePinyin,
+  toggleHideSinoVi,
   toggleHideVietnamese,
 } from '../services/display_prefs.js';
 
@@ -558,8 +559,10 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
   let activeModalPanelEl = null;
   let activeModalPinyinBtn = null;
   let activeModalViBtn = null;
+  let activeModalSinoViBtn = null;
   let activeGridPinyinBtn = null;
   let activeGridViBtn = null;
+  let activeGridSinoViBtn = null;
 
   const state = {
     loading: true,
@@ -587,17 +590,27 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     btn.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
   }
 
+  function syncSinoViBtnNode(btn, hideSinoVi) {
+    if (!btn) return;
+    btn.classList.toggle('active', hideSinoVi);
+    btn.setAttribute('aria-pressed', hideSinoVi ? 'true' : 'false');
+    btn.textContent = hideSinoVi ? '👁 Hiện Hán Việt' : '👁 Ẩn Hán Việt';
+  }
+
   function syncModalPinyinUi(prefs) {
     const activePrefs = prefs || readCurrentPrefs(hostAdapter);
     const hideEx = Boolean(activePrefs.hideExercisePinyin);
     const hideVi = Boolean(activePrefs.hideVietnamese);
+    const hideSinoVi = Boolean(activePrefs.hideSinoVi);
     if (activeModalPanelEl) {
       activeModalPanelEl.classList.toggle('exercise-hide-pinyin', hideEx);
     }
     syncPinyinBtnNode(activeModalPinyinBtn, hideEx);
     syncViBtnNode(activeModalViBtn, hideVi);
+    syncSinoViBtnNode(activeModalSinoViBtn, hideSinoVi);
     syncPinyinBtnNode(activeGridPinyinBtn, hideEx);
     syncViBtnNode(activeGridViBtn, hideVi);
+    syncSinoViBtnNode(activeGridSinoViBtn, hideSinoVi);
   }
 
   unsubPrefs = subscribeDisplayPrefs((prefs) => {
@@ -621,6 +634,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     activeModalPanelEl = null;
     activeModalPinyinBtn = null;
     activeModalViBtn = null;
+    activeModalSinoViBtn = null;
   }
 
   function onKeyDown(ev) {
@@ -718,6 +732,21 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
     });
     activeModalViBtn = viToggleBtn;
 
+    const sinoViToggleBtn = createEl(doc, 'button', 'hc-ex-sinovi-btn hc-ex-pinyin-btn', '👁 Ẩn Hán Việt');
+    sinoViToggleBtn.type = 'button';
+    sinoViToggleBtn.setAttribute('data-ex-sinovi-toggle', '1');
+    sinoViToggleBtn.setAttribute('aria-pressed', 'false');
+    sinoViToggleBtn.addEventListener('click', () => {
+      const next = toggleHideSinoVi();
+      syncModalPinyinUi(next);
+      if (next.hideSinoVi) {
+        hostAdapter?.showToast?.('Đã ẩn âm Hán Việt — chạm trực tiếp vào chữ mờ để hé xem!');
+      } else {
+        hostAdapter?.showToast?.('Đã hiện lại âm Hán Việt.');
+      }
+    });
+    activeModalSinoViBtn = sinoViToggleBtn;
+
     const closeBtn = createEl(doc, 'button', 'btn btn-surface-sm', '✕');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Đóng bài học');
@@ -725,6 +754,7 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
 
     headControls.appendChild(pyToggleBtn);
     headControls.appendChild(viToggleBtn);
+    headControls.appendChild(sinoViToggleBtn);
     headControls.appendChild(closeBtn);
     head.appendChild(headControls);
     panel.appendChild(head);
@@ -1253,8 +1283,19 @@ export function renderStudyTopics1600(mountEl, hostAdapter = {}) {
       });
       activeGridViBtn = gridViBtn;
 
+      const gridSinoViBtn = createEl(doc, 'button', 'hc-ex-sinovi-btn hc-ex-pinyin-btn', '👁 Ẩn Hán Việt');
+      gridSinoViBtn.type = 'button';
+      gridSinoViBtn.setAttribute('data-ex-sinovi-toggle', '1');
+      gridSinoViBtn.setAttribute('aria-pressed', 'false');
+      gridSinoViBtn.addEventListener('click', () => {
+        const next = toggleHideSinoVi();
+        syncModalPinyinUi(next);
+      });
+      activeGridSinoViBtn = gridSinoViBtn;
+
       toolbarRight.appendChild(gridPyBtn);
       toolbarRight.appendChild(gridViBtn);
+      toolbarRight.appendChild(gridSinoViBtn);
 
       if (state.query || state.category !== 'all' || state.band !== 'all') {
         const clearBtn = createEl(doc, 'button', 'btn btn-surface-sm', '↺ Xóa bộ lọc');

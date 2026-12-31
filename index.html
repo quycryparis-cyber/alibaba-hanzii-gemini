@@ -9,9 +9,9 @@
   <title>HanCidian 汉典 — Từ điển Trung–Việt 72.000 từ · 600 Đề HSK 3.0 · 1.600 Chủ đề</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="stylesheet" href="./src/styles.css?v=5.0.0" />
-  <link rel="stylesheet" href="./src/styles_v3.css?v=5.0.0" />
-  <link rel="stylesheet" href="./src/styles_v4_hancidian.css?v=5.0.0" />
+  <link rel="stylesheet" href="./src/styles.css?v=5.1.0" />
+  <link rel="stylesheet" href="./src/styles_v3.css?v=5.1.0" />
+  <link rel="stylesheet" href="./src/styles_v4_hancidian.css?v=5.1.0" />
   <script defer src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
 </head>
 <body>
@@ -45,6 +45,7 @@
           <span id="liveTrafficText">1 đang học · 1/300 lượt</span>
         </span>
         <span id="pillNotebookCount" class="pill pill-indigo">0 từ đã lưu</span>
+        <button id="btnInstallPwa" class="btn btn-surface-sm pwa-install-btn" type="button" title="Cài đặt ứng dụng HanCidian (PWA) về điện thoại / máy tính để mở như app thật">📲 <span class="pwa-install-label">Tải App</span></button>
         <button id="btnTopSync" class="btn btn-surface-sm" type="button" title="Đồng bộ 2 chiều Google Sheet &amp; Gemini Doc">Đồng bộ</button>
         <button id="btnOpenSettings" class="icon-circle-btn" type="button" aria-label="Cài đặt" title="Cài đặt &amp; Giao diện">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -1329,6 +1330,41 @@
   </div>
 
   <!-- ================================================================
+       MODAL 6: PWA INSTALL GUIDE (ANDROID / IOS / DESKTOP)
+       ================================================================ -->
+  <div id="pwaInstallModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pwaInstallModalTitle">
+    <div class="modal-panel save-word-modal-panel">
+      <div class="modal-header">
+        <h2 id="pwaInstallModalTitle">📲 Cài đặt HanCidian dạng Ứng dụng (PWA)</h2>
+        <button class="modal-close-btn" data-close-modal="pwaInstallModal" type="button" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="pwaInstallStatusText" class="muted-sm" style="margin-top:0;">
+          Cài HanCidian trực tiếp về màn hình chính (0 MB kho ứng dụng, mở toàn màn hình, dùng mượt cả khi mất mạng).
+        </p>
+        <div class="pwa-guide-grid">
+          <div class="pwa-guide-card">
+            <strong>🤖 Android (Chrome / Brave / Edge)</strong>
+            <p class="muted-sm">Bấm nút <strong>Cài đặt ngay</strong> bên dưới, hoặc bấm biểu tượng <strong>⋮</strong> góc trên phải trình duyệt → chọn <strong>Cài đặt ứng dụng</strong> / <strong>Thêm vào màn hình chính</strong>.</p>
+          </div>
+          <div class="pwa-guide-card">
+            <strong>🍎 iPhone / iPad (Safari)</strong>
+            <p class="muted-sm">Bấm nút <strong>Chia sẻ (⬆️)</strong> ở thanh dưới cùng Safari → cuộn xuống chọn <strong>Thêm vào MH chính (Add to Home Screen)</strong> → bấm <strong>Thêm</strong>.</p>
+          </div>
+          <div class="pwa-guide-card">
+            <strong>💻 Máy tính (Chrome / Edge / Brave)</strong>
+            <p class="muted-sm">Bấm nút <strong>Cài đặt ngay</strong> bên dưới hoặc biểu tượng <strong>⊕ Cài đặt</strong> ở góc phải thanh địa chỉ URL.</p>
+          </div>
+        </div>
+        <div class="save-word-actions">
+          <button id="btnPwaModalInstallNow" class="btn btn-coral hidden" type="button">📲 Cài đặt ứng dụng ngay</button>
+          <button class="btn btn-surface" data-close-modal="pwaInstallModal" type="button">Đã hiểu</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================
        HOURLY TRAFFIC CAP OVERLAY (ONLY SHOWN WHEN NEW VISITOR EXCEEDS 300/HR)
        ================================================================ -->
   <div id="trafficCapOverlay" class="traffic-cap-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="trafficCapTitle">
@@ -1346,7 +1382,7 @@
   </div>
 
   <!-- Mandatory Bottom-Left Version Badge (pointer-events: none, hidden on print, zero nav overlap) -->
-  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v5.0.0</div>
+  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v5.1.0</div>
 
   <script type="module" src="./src/app.js"></script>
 </body>

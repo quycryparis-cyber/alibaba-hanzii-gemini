@@ -423,10 +423,12 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
   const questions = Array.isArray(examObj?.listening_questions) ? examObj.listening_questions : [];
   const baseUrl = opts.baseUrl ?? '.';
   const assets = getHskAudioAssets(level, baseUrl);
-  const baseSpeed =
+  const officialSpeed = getHskListeningSpeed(level);
+  let currentSpeed =
     typeof opts.speedOverride === 'number' && Number.isFinite(opts.speedOverride)
-      ? Math.max(0.5, Math.min(1.5, opts.speedOverride))
-      : getHskListeningSpeed(level);
+      ? Math.max(0.5, Math.min(2.0, Number(opts.speedOverride.toFixed(2))))
+      : officialSpeed;
+  let hasCustomSpeed = typeof opts.speedOverride === 'number' && Number.isFinite(opts.speedOverride);
   const ttsProxyUrl = typeof opts.ttsProxyUrl === 'string' && opts.ttsProxyUrl.trim() ? opts.ttsProxyUrl.trim() : null;
   const tickIntervalMs = Math.max(100, Number(opts.tickIntervalMs) || 250);
 
@@ -444,7 +446,7 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
       lastPartEst = q.part;
     }
     qOffsets.push(cursorEst);
-    const qSpeed = Number.isFinite(Number(q?.speed)) ? Number(q.speed) : baseSpeed;
+    const qSpeed = Number.isFinite(Number(q?.speed)) ? Number(q.speed) : currentSpeed;
     cursorEst += estimateQuestionSeconds(q, level, qSpeed);
   }
   const estimatedTotalSec = Math.max(1, Math.round(cursorEst + endEst));
@@ -462,7 +464,8 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
     status: 'idle', // 'idle' | 'playing' | 'paused' | 'stopped' | 'done'
     phase: 'idle',  // 'idle' | 'prelude' | 'intro' | 'question' | 'pause' | 'ending' | 'done'
     level,
-    speed: baseSpeed,
+    speed: currentSpeed,
+    officialSpeed,
     elapsedSec: 0,
     estimatedTotalSec,
     progressPct: 0,
@@ -613,6 +616,11 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
 
       const audio = new Audio(url);
       audio.preload = 'auto';
+      try {
+        audio.playbackRate = Math.max(0.5, Math.min(2.0, currentSpeed));
+      } catch {
+        // ignore if unsupported
+      }
       activeAudio = audio;
 
       const watchdog = setTimeout(() => {
@@ -670,7 +678,7 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
 
       const utter = new SpeechSynthesisUtterance(chunk);
       utter.lang = 'zh-CN';
-      utter.rate = Math.max(0.5, Math.min(1.5, Number(rate) || baseSpeed));
+      utter.rate = Math.max(0.5, Math.min(2.0, Number(rate) || currentSpeed));
 
       if (speaker === 'M') {
         if (voices.male) utter.voice = voices.male;
@@ -789,12 +797,11 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
       const qNum = q?.num ?? i + 1;
       const qPart = q?.part ?? 1;
       const qPartTitle = stripPinyinMarkup(q?.part_title_cn || '');
-      const qSpeed =
-        typeof opts.speedOverride === 'number' && Number.isFinite(opts.speedOverride)
-          ? baseSpeed
-          : Number.isFinite(Number(q?.speed))
-            ? Number(q.speed)
-            : baseSpeed;
+      const qSpeed = hasCustomSpeed
+        ? currentSpeed
+        : Number.isFinite(Number(q?.speed))
+          ? Number(q.speed)
+          : currentSpeed;
       const readTimes = getQuestionReadTimes(q, level);
       const pauseSec = Number.isFinite(Number(q?.pause_seconds))
         ? Math.max(1, Number(q.pause_seconds))
@@ -986,9 +993,58 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
     return getState();
   }
 
+  function setSpeed(nextRate) {
+    const parsed = Number(nextRate);
+    if (!Number.isFinite(parsed)) return getState();
+    currentSpeed = Math.max(0.5, Math.min(2.0, Math.round(parsed * 100) / 100));
+    hasCustomSpeed = true;
+    state.speed = currentSpeed;
+    if (activeAudio) {
+      try {
+        activeAudio.playbackRate = currentSpeed;
+      } catch {
+        // ignore
+      }
+    }
+    emitTick();
+    return getState();
+  }
+
+  function resetOfficialSpeed() {
+    currentSpeed = officialSpeed;
+    hasCustomSpeed = false;
+    state.speed = currentSpeed;
+    if (activeAudio) {
+      try {
+        activeAudio.playbackRate = currentSpeed;
+      } catch {
+        // ignore
+      }
+    }
+    emitTick();
+    return getState();
+  }
+
   function jumpToQuestion(idx) {
     if (questions.length === 0) return getState();
-    const clamped = Math.max(0, Math.min(questions.length - 1, Number.parseInt(idx, 10) || 0));
+    const rawIdx = Number.parseInt(idx, 10);
+    if (Number.isFinite(rawIdx) && rawIdx < 0) {
+      // Jump back to opening prelude & intro
+      runId += 1;
+      const myRunId = runId;
+      isPaused = false;
+      cancelActiveMedia();
+      flushPauseWaiters();
+      state.status = 'playing';
+      state.elapsedSec = 0;
+      state.pauseRemainingSec = 0;
+      state.currentQuestionIdx = -1;
+      state.currentQuestionNum = null;
+      startClock();
+      void runSequence(0, true, myRunId);
+      return getState();
+    }
+    const clamped = Math.max(0, Math.min(questions.length - 1, Number.isFinite(rawIdx) ? rawIdx : 0));
     runId += 1;
     const myRunId = runId;
     isPaused = false;
@@ -1002,12 +1058,39 @@ export function createHskListeningSession(examObj = {}, callbacks = {}, opts = {
     return getState();
   }
 
+  function seekAudioBySeconds(deltaSec) {
+    const delta = Number(deltaSec) || 0;
+    if (activeAudio && Number.isFinite(activeAudio.duration) && activeAudio.duration > 0) {
+      const nextTime = Math.max(0, Math.min(activeAudio.duration - 0.1, (activeAudio.currentTime || 0) + delta));
+      try {
+        activeAudio.currentTime = nextTime;
+      } catch {
+        // ignore
+      }
+      state.elapsedSec = Math.max(0, state.elapsedSec + delta);
+      emitTick();
+      return getState();
+    }
+    if (questions.length === 0) return getState();
+    const curIdx = state.currentQuestionIdx;
+    if (delta < 0) {
+      if (curIdx <= 0) return jumpToQuestion(-1);
+      return jumpToQuestion(curIdx - 1);
+    }
+    if (curIdx < 0) return jumpToQuestion(0);
+    return jumpToQuestion(Math.min(questions.length - 1, curIdx + 1));
+  }
+
   return {
     start,
     pause,
     resume,
     stop,
     jumpToQuestion,
+    seekToPosition: jumpToQuestion,
+    setSpeed,
+    resetOfficialSpeed,
+    seekAudioBySeconds,
     getState,
     destroy: stop,
   };
@@ -1021,7 +1104,7 @@ export function speakSingleListeningQuestion(questionObj, level = 1, opts = {}) 
   const lv = normalizeHskLevel(level);
   const speed =
     typeof opts.speed === 'number' && Number.isFinite(opts.speed)
-      ? Math.max(0.5, Math.min(1.5, opts.speed))
+      ? Math.max(0.5, Math.min(2.0, opts.speed))
       : Number.isFinite(Number(questionObj?.speed))
         ? Number(questionObj.speed)
         : getHskListeningSpeed(lv);

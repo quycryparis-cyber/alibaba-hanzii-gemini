@@ -21,7 +21,9 @@ body.vp-hide-ex-pinyin #dpane-practice .vp-pinyin:not(.vp-no-hide):not(.vp-pinyi
 body.vp-hide-ex-pinyin #tab-homework .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 .exercise-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked),
 body.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked),
-html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked) {
+html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked),
+body.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked),
+html.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked) {
   filter: blur(5px);
   opacity: 0.35;
   cursor: pointer;
@@ -44,7 +46,9 @@ body.vp-hide-ex-pinyin #dpane-practice .vp-pinyin:not(.vp-no-hide):not(.vp-pinyi
 body.vp-hide-ex-pinyin #tab-homework .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 .exercise-hide-pinyin .vp-pinyin:not(.vp-no-hide):not(.vp-pinyin-required):not(.vp-peeked):hover,
 body.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover,
-html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
+html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover,
+body.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked):hover,
+html.vp-hide-sinovi .vp-sinovi:not(.vp-no-hide):not(.vp-peeked):hover {
   filter: blur(3.2px);
   opacity: 0.56;
 }
@@ -58,7 +62,8 @@ html.vp-hide-vi .vp-vi:not(.vp-no-hide):not(.vp-peeked):hover {
 }
 
 .vp-pinyin.vp-peeked,
-.vp-vi.vp-peeked {
+.vp-vi.vp-peeked,
+.vp-sinovi.vp-peeked {
   filter: none !important;
   opacity: 1 !important;
   user-select: text;

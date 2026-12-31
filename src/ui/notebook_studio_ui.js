@@ -42,6 +42,7 @@ import {
   refreshScriptNodesInDom,
   subscribeDisplayPrefs,
   toggleHidePinyin,
+  toggleHideSinoVi,
   toggleHideVietnamese,
 } from '../services/display_prefs.js';
 import {
@@ -426,6 +427,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   let rootEl = null;
   let pyToggleBtnRef = null;
   let viToggleBtnRef = null;
+  let sinoViToggleBtnRef = null;
   let autoplayBtnRef = null;
 
   const state = {
@@ -631,6 +633,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     const activePrefs = prefs || readCurrentPrefs(hostAdapter);
     const hidePy = Boolean(activePrefs.hidePinyin);
     const hideVi = Boolean(activePrefs.hideVietnamese);
+    const hideSinoVi = Boolean(activePrefs.hideSinoVi);
 
     if (pyToggleBtnRef) {
       pyToggleBtnRef.classList.toggle('active', hidePy);
@@ -641,6 +644,11 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       viToggleBtnRef.classList.toggle('active', hideVi);
       viToggleBtnRef.setAttribute('aria-pressed', hideVi ? 'true' : 'false');
       viToggleBtnRef.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
+    }
+    if (sinoViToggleBtnRef) {
+      sinoViToggleBtnRef.classList.toggle('active', hideSinoVi);
+      sinoViToggleBtnRef.setAttribute('aria-pressed', hideSinoVi ? 'true' : 'false');
+      sinoViToggleBtnRef.textContent = hideSinoVi ? '👁 Hiện Hán Việt' : '👁 Ẩn Hán Việt';
     }
     if (rootEl && activePrefs.scriptMode) {
       refreshScriptNodesInDom(rootEl, (s) => toTraditional(s), activePrefs.scriptMode);
@@ -1123,7 +1131,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       appendStructuredText(doc, headLine, ` {{py:${item.py}}}`, { pinyinClass: 'nb-card-py-inline' });
     }
     if (item.hv) {
-      headLine.appendChild(createEl(doc, 'span', 'nb-card-hv muted-sm', `[${item.hv}]`));
+      headLine.appendChild(createEl(doc, 'span', 'nb-card-hv vp-sinovi muted-sm', `[${item.hv}]`));
     }
     if (item.levelBadge) {
       headLine.appendChild(createEl(doc, 'span', 'hc-ex-badge', item.levelBadge));
@@ -1318,8 +1326,19 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     });
     viToggleBtnRef = viBtn;
 
+    const sinoViBtn = createEl(doc, 'button', 'hc-ex-sinovi-btn hc-ex-pinyin-btn', '👁 Ẩn Hán Việt');
+    sinoViBtn.type = 'button';
+    sinoViBtn.setAttribute('data-nb-sinovi-toggle', '1');
+    sinoViBtn.setAttribute('aria-pressed', 'false');
+    sinoViBtn.addEventListener('click', () => {
+      const next = toggleHideSinoVi();
+      syncPrefsButtons(next);
+    });
+    sinoViToggleBtnRef = sinoViBtn;
+
     headerActions.appendChild(pyBtn);
     headerActions.appendChild(viBtn);
+    headerActions.appendChild(sinoViBtn);
 
     if (isPersonal) {
       const addBtn = createEl(doc, 'button', 'btn btn-coral-sm nb-add-word-btn', '+ Thêm từ');

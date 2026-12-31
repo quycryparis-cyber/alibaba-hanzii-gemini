@@ -34,6 +34,7 @@ import {
   refreshScriptNodesInDom,
   subscribeDisplayPrefs,
   toggleHideExercisePinyin,
+  toggleHideSinoVi,
   toggleHideVietnamese,
 } from '../services/display_prefs.js';
 import {
@@ -213,8 +214,14 @@ function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintTe
   viToggleBtn.setAttribute('data-ex-vi-toggle', '1');
   viToggleBtn.setAttribute('aria-pressed', 'false');
 
+  const sinoViToggleBtn = createEl(doc, 'button', 'hc-ex-sinovi-btn hc-ex-pinyin-btn', '👁 Ẩn Hán Việt');
+  sinoViToggleBtn.type = 'button';
+  sinoViToggleBtn.setAttribute('data-ex-sinovi-toggle', '1');
+  sinoViToggleBtn.setAttribute('aria-pressed', 'false');
+
   btnGroup.appendChild(toggleBtn);
   btnGroup.appendChild(viToggleBtn);
+  btnGroup.appendChild(sinoViToggleBtn);
 
   bar.appendChild(tip);
   bar.appendChild(btnGroup);
@@ -223,6 +230,7 @@ function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintTe
     const activePrefs = prefs || readCurrentPrefs(hostAdapter);
     const hideEx = Boolean(activePrefs.hideExercisePinyin);
     const hideVi = Boolean(activePrefs.hideVietnamese);
+    const hideSinoVi = Boolean(activePrefs.hideSinoVi);
 
     scopeEl.classList.toggle('exercise-hide-pinyin', hideEx);
     toggleBtn.classList.toggle('active', hideEx);
@@ -232,6 +240,10 @@ function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintTe
     viToggleBtn.classList.toggle('active', hideVi);
     viToggleBtn.setAttribute('aria-pressed', hideVi ? 'true' : 'false');
     viToggleBtn.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
+
+    sinoViToggleBtn.classList.toggle('active', hideSinoVi);
+    sinoViToggleBtn.setAttribute('aria-pressed', hideSinoVi ? 'true' : 'false');
+    sinoViToggleBtn.textContent = hideSinoVi ? '👁 Hiện Hán Việt' : '👁 Ẩn Hán Việt';
   }
 
   toggleBtn.addEventListener('click', () => {
@@ -251,6 +263,16 @@ function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintTe
       hostAdapter?.showToast?.('Đã ẩn nghĩa Tiếng Việt — chạm trực tiếp vào chữ mờ để hé xem!');
     } else {
       hostAdapter?.showToast?.('Đã hiện lại nghĩa Tiếng Việt.');
+    }
+  });
+
+  sinoViToggleBtn.addEventListener('click', () => {
+    const next = toggleHideSinoVi();
+    syncHideState(next);
+    if (next.hideSinoVi) {
+      hostAdapter?.showToast?.('Đã ẩn âm Hán Việt — chạm trực tiếp vào chữ mờ để hé xem!');
+    } else {
+      hostAdapter?.showToast?.('Đã hiện lại âm Hán Việt.');
     }
   });
 

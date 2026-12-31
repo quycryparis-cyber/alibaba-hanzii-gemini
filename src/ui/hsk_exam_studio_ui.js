@@ -187,6 +187,65 @@ const V5_EXAM_STYLE_CSS = `
 .hsk-result-split.is-four-col {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+.hsk-listen-practice-panel {
+  margin-top: 4px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--hc-surface-2, rgba(15, 23, 42, 0.62));
+  border: 1px dashed var(--hc-gold-border, rgba(245, 158, 11, 0.45));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hsk-listen-practice-panel.hidden {
+  display: none !important;
+}
+.hsk-listen-practice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hsk-listen-seek-slider,
+.hsk-listen-speed-slider {
+  flex: 1 1 180px;
+  min-width: 140px;
+  accent-color: var(--hc-gold, #f59e0b);
+  cursor: pointer;
+}
+.hsk-listen-jump-select {
+  background: var(--hc-surface, #0f172a);
+  color: var(--hc-ink, #f8fafc);
+  border: 1px solid var(--hc-border-strong, #334155);
+  border-radius: 9px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.hsk-speed-presets {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.hsk-speed-pill {
+  border: 1px solid var(--hc-border-strong, #334155);
+  background: var(--hc-surface, #0f172a);
+  color: var(--hc-ink-soft, #cbd5e1);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.hsk-speed-pill.active {
+  background: var(--hc-gold, #f59e0b);
+  border-color: var(--hc-gold, #f59e0b);
+  color: #080d18;
+}
 @media (max-width: 720px) {
   .hsk-result-split.is-four-col {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -458,6 +517,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     suoxieSourcePeekOpen: false,
     // Listening player state mirror
     voiceLabelCn: '🎙️ AI双人声（女声 Xiaoxiao · 男声 Yunxi）',
+    freePracticeMode: false,
+    customListeningSpeed: null,
     listeningState: {
       status: 'idle',
       phase: 'idle',
@@ -490,6 +551,13 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   let readingTabBtnEl = null;
   let writingTabBtnEl = null;
   let playerVoiceEl = null;
+  let playerSpeedBadgeEl = null;
+  let playerModeBtnEl = null;
+  let playerPracticePanelEl = null;
+  let playerSeekSliderEl = null;
+  let playerJumpSelectEl = null;
+  let playerSpeedSliderEl = null;
+  let playerSpeedPillEls = [];
   let playerPlayBtnEl = null;
   let playerStopBtnEl = null;
   let playerClockEl = null;
@@ -542,6 +610,13 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     readingTabBtnEl = null;
     writingTabBtnEl = null;
     playerVoiceEl = null;
+    playerSpeedBadgeEl = null;
+    playerModeBtnEl = null;
+    playerPracticePanelEl = null;
+    playerSeekSliderEl = null;
+    playerJumpSelectEl = null;
+    playerSpeedSliderEl = null;
+    playerSpeedPillEls = [];
     playerPlayBtnEl = null;
     playerStopBtnEl = null;
     playerClockEl = null;
@@ -626,11 +701,71 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     }
   }
 
+  function getActiveListeningSpeed() {
+    const official = Number(state.exam?.listening_speed || getHskListeningSpeed(state.exam?.level || 1));
+    if (state.freePracticeMode && typeof state.customListeningSpeed === 'number' && Number.isFinite(state.customListeningSpeed)) {
+      return Math.max(0.5, Math.min(2.0, state.customListeningSpeed));
+    }
+    return official;
+  }
+
+  function applyFreePracticeSpeed(nextRate) {
+    const clamped = Math.max(0.5, Math.min(2.0, Math.round(Number(nextRate) * 100) / 100));
+    if (!Number.isFinite(clamped)) return;
+    state.customListeningSpeed = clamped;
+    if (listeningSession && typeof listeningSession.setSpeed === 'function') {
+      state.listeningState = listeningSession.setSpeed(clamped);
+    }
+    syncListeningPlayerDom();
+  }
+
+  function toggleFreePracticeMode() {
+    state.freePracticeMode = !state.freePracticeMode;
+    const official = Number(state.exam?.listening_speed || getHskListeningSpeed(state.exam?.level || 1));
+    if (!state.freePracticeMode) {
+      state.customListeningSpeed = null;
+      if (listeningSession && typeof listeningSession.resetOfficialSpeed === 'function') {
+        state.listeningState = listeningSession.resetOfficialSpeed();
+      }
+    } else if (state.customListeningSpeed === null) {
+      state.customListeningSpeed = official;
+    }
+    syncListeningPlayerDom();
+  }
+
   function syncListeningPlayerDom() {
     const lState = state.listeningState;
     const readTimes = state.exam?.listening_read_times || 1;
+    const activeSpeed = getActiveListeningSpeed();
     if (playerVoiceEl) {
       playerVoiceEl.textContent = state.voiceLabelCn;
+    }
+    if (playerSpeedBadgeEl) {
+      playerSpeedBadgeEl.textContent = `语速：${activeSpeed.toFixed(2)}×`;
+    }
+    if (playerModeBtnEl) {
+      playerModeBtnEl.textContent = state.freePracticeMode ? '🔒 返回真实考试模式' : '🔓 退出真实考试模式';
+      playerModeBtnEl.classList.toggle('btn-coral-sm', state.freePracticeMode);
+      playerModeBtnEl.classList.toggle('btn-surface-sm', !state.freePracticeMode);
+    }
+    if (playerPracticePanelEl) {
+      playerPracticePanelEl.classList.toggle('hidden', !state.freePracticeMode);
+    }
+    const posVal = Number.isInteger(lState.currentQuestionIdx) && lState.currentQuestionIdx >= 0
+      ? lState.currentQuestionIdx + 1
+      : 0;
+    if (playerSeekSliderEl) {
+      playerSeekSliderEl.value = String(posVal);
+    }
+    if (playerJumpSelectEl) {
+      playerJumpSelectEl.value = String(posVal);
+    }
+    if (playerSpeedSliderEl) {
+      playerSpeedSliderEl.value = String(activeSpeed);
+    }
+    for (const pill of playerSpeedPillEls) {
+      const rate = Number(pill.dataset.rate);
+      pill.classList.toggle('active', Math.abs(rate - activeSpeed) < 0.02);
     }
     if (playerPlayBtnEl) {
       if (lState.status === 'playing') {
@@ -638,7 +773,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       } else if (lState.status === 'paused') {
         playerPlayBtnEl.textContent = '▶ 继续听力';
       } else {
-        playerPlayBtnEl.textContent = '▶ 开始听力考试';
+        playerPlayBtnEl.textContent = state.freePracticeMode ? '▶ 开始自由练习' : '▶ 开始听力考试';
       }
     }
     if (playerStopBtnEl) {
@@ -713,7 +848,10 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
           // Audio playback errors are handled gracefully without injecting non-Chinese text into exam room
         },
       },
-      { ttsProxyUrl },
+      {
+        ttsProxyUrl,
+        speedOverride: state.freePracticeMode ? getActiveListeningSpeed() : undefined,
+      },
     );
 
     state.listeningState = listeningSession.getState();
@@ -775,6 +913,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     singleReplayCtrl = speakSingleListeningQuestion(q, state.exam.level, {
       ttsProxyUrl,
+      speed: getActiveListeningSpeed(),
       onEnd() {
         if (destroyed) return;
         if (btnEl) btnEl.textContent = '🔊 重听本题';
@@ -1641,14 +1780,27 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const player = createEl(doc, 'section', 'hsk-listening-player');
     player.setAttribute('data-listening-player', '1');
 
-    // Row 1: Voice AI Config + Official Speed + Read count
+    // Row 1: Voice AI Config + Mode Switch + Speed + Read count
     const head = createEl(doc, 'div', 'hsk-listen-head');
     playerVoiceEl = createEl(doc, 'span', 'hsk-listen-voice', state.voiceLabelCn);
     head.appendChild(playerVoiceEl);
 
     const badges = createEl(doc, 'div', 'hsk-timer-actions');
-    badges.appendChild(createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', `语速：${speed.toFixed(2)}×`));
+    playerSpeedBadgeEl = createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', `语速：${getActiveListeningSpeed().toFixed(2)}×`);
+    badges.appendChild(playerSpeedBadgeEl);
     badges.appendChild(createEl(doc, 'span', 'hc-ex-badge', `朗读 ${readTimes} 遍`));
+
+    playerModeBtnEl = createEl(
+      doc,
+      'button',
+      `btn ${state.freePracticeMode ? 'btn-coral-sm' : 'btn-surface-sm'}`,
+      state.freePracticeMode ? '🔒 返回真实考试模式' : '🔓 退出真实考试模式',
+    );
+    playerModeBtnEl.type = 'button';
+    playerModeBtnEl.setAttribute('data-free-practice-toggle', '1');
+    playerModeBtnEl.addEventListener('click', toggleFreePracticeMode);
+    badges.appendChild(playerModeBtnEl);
+
     head.appendChild(badges);
     player.appendChild(head);
 
@@ -1683,6 +1835,149 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     playerProgressFillEl = createEl(doc, 'div', 'hsk-listen-progress-fill');
     track.appendChild(playerProgressFillEl);
     player.appendChild(track);
+
+    // Row 4: Free-Practice Controls (Position Jump / Seek / Speed 0.5x–2.0x — 100% Pure Chinese)
+    const totalListening = (exam.listening_questions || []).length;
+    const practicePanel = createEl(
+      doc,
+      'div',
+      `hsk-listen-practice-panel${state.freePracticeMode ? '' : ' hidden'}`,
+    );
+    practicePanel.setAttribute('data-free-practice-panel', '1');
+    playerPracticePanelEl = practicePanel;
+
+    const seekRow = createEl(doc, 'div', 'hsk-listen-practice-row');
+    const seekBtns = createEl(doc, 'div', 'hsk-listen-btn-group');
+
+    const prevQBtn = createEl(doc, 'button', 'btn btn-surface-sm', '⏮ 上一题');
+    prevQBtn.type = 'button';
+    prevQBtn.addEventListener('click', () => {
+      stopSingleReplay();
+      const s = ensureListeningSession();
+      if (!s) return;
+      const curIdx = state.listeningState.currentQuestionIdx;
+      state.listeningState = s.jumpToQuestion(curIdx <= 0 ? -1 : curIdx - 1);
+      syncListeningPlayerDom();
+    });
+
+    const back5Btn = createEl(doc, 'button', 'btn btn-surface-sm', '⏪ -5秒');
+    back5Btn.type = 'button';
+    back5Btn.addEventListener('click', () => {
+      stopSingleReplay();
+      const s = ensureListeningSession();
+      if (!s) return;
+      state.listeningState = s.seekAudioBySeconds(-5);
+      syncListeningPlayerDom();
+    });
+
+    const fwd5Btn = createEl(doc, 'button', 'btn btn-surface-sm', '⏩ +5秒');
+    fwd5Btn.type = 'button';
+    fwd5Btn.addEventListener('click', () => {
+      stopSingleReplay();
+      const s = ensureListeningSession();
+      if (!s) return;
+      state.listeningState = s.seekAudioBySeconds(5);
+      syncListeningPlayerDom();
+    });
+
+    const nextQBtn = createEl(doc, 'button', 'btn btn-surface-sm', '⏭ 下一题');
+    nextQBtn.type = 'button';
+    nextQBtn.addEventListener('click', () => {
+      stopSingleReplay();
+      const s = ensureListeningSession();
+      if (!s) return;
+      const curIdx = state.listeningState.currentQuestionIdx;
+      const nextIdx = curIdx < 0 ? 0 : Math.min(totalListening - 1, curIdx + 1);
+      state.listeningState = s.jumpToQuestion(nextIdx);
+      syncListeningPlayerDom();
+    });
+
+    seekBtns.appendChild(prevQBtn);
+    seekBtns.appendChild(back5Btn);
+    seekBtns.appendChild(fwd5Btn);
+    seekBtns.appendChild(nextQBtn);
+
+    const seekSlider = doc.createElement('input');
+    seekSlider.type = 'range';
+    seekSlider.className = 'hsk-listen-seek-slider';
+    seekSlider.min = '0';
+    seekSlider.max = String(Math.max(0, totalListening));
+    seekSlider.step = '1';
+    seekSlider.value = '0';
+    seekSlider.setAttribute('aria-label', '音频位置');
+    seekSlider.addEventListener('change', () => {
+      stopSingleReplay();
+      const s = ensureListeningSession();
+      if (!s) return;
+      const v = Number.parseInt(seekSlider.value, 10) || 0;
+      state.listeningState = s.jumpToQuestion(v - 1);
+      syncListeningPlayerDom();
+    });
+    playerSeekSliderEl = seekSlider;
+
+    const jumpSelect = doc.createElement('select');
+    jumpSelect.className = 'hsk-listen-jump-select';
+    jumpSelect.setAttribute('aria-label', '选择题目位置');
+    const optIntro = doc.createElement('option');
+    optIntro.value = '0';
+    optIntro.textContent = '片头（音乐与说明）';
+    jumpSelect.appendChild(optIntro);
+    for (let i = 0; i < totalListening; i += 1) {
+      const lq = exam.listening_questions[i];
+      const opt = doc.createElement('option');
+      opt.value = String(i + 1);
+      opt.textContent = `第 ${lq?.num ?? i + 1} 题`;
+      jumpSelect.appendChild(opt);
+    }
+    jumpSelect.addEventListener('change', () => {
+      stopSingleReplay();
+      const s = ensureListeningSession();
+      if (!s) return;
+      const v = Number.parseInt(jumpSelect.value, 10) || 0;
+      state.listeningState = s.jumpToQuestion(v - 1);
+      syncListeningPlayerDom();
+    });
+    playerJumpSelectEl = jumpSelect;
+
+    seekRow.appendChild(seekBtns);
+    seekRow.appendChild(seekSlider);
+    seekRow.appendChild(jumpSelect);
+    practicePanel.appendChild(seekRow);
+
+    // Speed Row (0.5x .. 2.0x)
+    const speedRow = createEl(doc, 'div', 'hsk-listen-practice-row');
+    speedRow.appendChild(createEl(doc, 'span', 'hsk-listen-voice', '⏩ 倍速（0.5×–2.0×）：'));
+
+    const presetsWrap = createEl(doc, 'div', 'hsk-speed-presets');
+    playerSpeedPillEls = [];
+    const PRESET_RATES = [0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0];
+    for (const rate of PRESET_RATES) {
+      const pBtn = createEl(doc, 'button', 'hsk-speed-pill', `${rate}×`);
+      pBtn.type = 'button';
+      pBtn.dataset.rate = String(rate);
+      pBtn.addEventListener('click', () => applyFreePracticeSpeed(rate));
+      presetsWrap.appendChild(pBtn);
+      playerSpeedPillEls.push(pBtn);
+    }
+
+    const speedSlider = doc.createElement('input');
+    speedSlider.type = 'range';
+    speedSlider.className = 'hsk-listen-speed-slider';
+    speedSlider.min = '0.5';
+    speedSlider.max = '2.0';
+    speedSlider.step = '0.05';
+    speedSlider.value = String(getActiveListeningSpeed());
+    speedSlider.setAttribute('aria-label', '播放速度');
+    speedSlider.addEventListener('input', () => {
+      applyFreePracticeSpeed(Number(speedSlider.value));
+    });
+    playerSpeedSliderEl = speedSlider;
+
+    speedRow.appendChild(presetsWrap);
+    speedRow.appendChild(speedSlider);
+    practicePanel.appendChild(speedRow);
+
+    player.appendChild(practicePanel);
 
     parentEl.appendChild(player);
     syncListeningPlayerDom();

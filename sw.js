@@ -1,6 +1,6 @@
-const CACHE_NAME = 'hancidian-v5.0.0';
-const DICT_INDEX_CACHE = 'hancidian-dict-index-v5.0.0';
-const CONTENT_CACHE = 'hancidian-content-v5.0.0';
+const CACHE_NAME = 'hancidian-v5.1.0';
+const DICT_INDEX_CACHE = 'hancidian-dict-index-v5.1.0';
+const CONTENT_CACHE = 'hancidian-content-v5.1.0';
 const DICT_SHARDS_CACHE = 'alibaba-hanzii-shards-v2';
 const PRESERVED_CACHES = new Set([
   CACHE_NAME,

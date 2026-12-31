@@ -701,7 +701,7 @@ function renderHomeWordShowcase() {
         <div class="swc-hanzi" title="Tra từ điển HanCidian">${renderCnHtml(item.w, { tradText: item.tr || '' })}</div>
         ${item.hsk ? `<span class="ac-hsk">${escapeHtml(item.hsk)}</span>` : ''}
       </div>
-      <div class="swc-py">${item.py ? `<span class="vp-pinyin">${escapeHtml(item.py)}</span>` : ''}${item.hv ? ` · ${escapeHtml(item.hv)}` : ''}</div>
+      <div class="swc-py">${item.py ? `<span class="vp-pinyin">${escapeHtml(item.py)}</span>` : ''}${item.hv ? ` · <span class="vp-sinovi">${escapeHtml(item.hv)}</span>` : ''}</div>
       <div class="swc-vi vp-vi">${escapeHtml(item.vi || 'Bấm để tra nghĩa & luyện bài tập A–Z')}</div>
     `;
     top.querySelector('.swc-hanzi')?.addEventListener('click', () =>
@@ -1044,7 +1044,7 @@ function renderAutocomplete(query, containerEl) {
         <div class="ac-top-line">
           ${renderCnHtml(item.w, { tradText: item.tr || '', className: 'ac-hanzi' })}
           ${item.py ? `<span class="ac-pinyin vp-pinyin">${escapeHtml(item.py)}</span>` : ''}
-          ${item.hv ? `<span class="ac-hv">[${escapeHtml(item.hv)}]</span>` : ''}
+          ${item.hv ? `<span class="ac-hv vp-sinovi">[${escapeHtml(item.hv)}]</span>` : ''}
         </div>
         <div class="ac-vi vp-vi">${escapeHtml(item.vi || '(Bấm để xem chi tiết đầy đủ)')}</div>
       </div>
@@ -1587,7 +1587,7 @@ function renderPhoneticLine(w, activePy) {
   if (!el) return;
   const parts = [];
   if (activePy) parts.push(`<span class="vp-pinyin">[${escapeHtml(activePy)}]</span>`);
-  if (w.hv) parts.push(`<span>[${escapeHtml(w.hv.toUpperCase())}]</span>`);
+  if (w.hv) parts.push(`<span class="vp-sinovi">[${escapeHtml(w.hv.toUpperCase())}]</span>`);
   el.innerHTML = parts.join(' ');
 }
 
@@ -1998,7 +1998,7 @@ function renderMeasureWordsSection(w) {
     tile.innerHTML = `
       <div class="mw-py vp-pinyin">${escapeHtml(m.py || '')}</div>
       <div class="mw-char">${renderCnHtml(mwChar)}</div>
-      <div class="mw-hv">${escapeHtml(m.hv || '')}</div>
+      <div class="mw-hv vp-sinovi">${escapeHtml(m.hv || '')}</div>
     `;
     tile.addEventListener('click', () => updatePreview(idx));
     row.appendChild(tile);
@@ -2035,7 +2035,7 @@ function renderSynonymsSection(w) {
     card.innerHTML = `
       <div class="mwc-py vp-pinyin">${escapeHtml(obj.py || '')}</div>
       <div class="mwc-hanzi">${renderCnHtml(obj.w, { tradText: obj.tr || '' })}</div>
-      ${obj.hv ? `<div class="mwc-hv">${escapeHtml(obj.hv)}</div>` : ''}
+      ${obj.hv ? `<div class="mwc-hv vp-sinovi">${escapeHtml(obj.hv)}</div>` : ''}
       ${obj.vi ? `<div class="mwc-vi vp-vi">${escapeHtml(obj.vi)}</div>` : ''}
     `;
     card.addEventListener('click', () => openWordDetail(obj.w, { returnTab: state.detailReturnTab }));
@@ -2070,7 +2070,7 @@ function renderCompoundsSection(w) {
     card.innerHTML = `
       <div class="mwc-py vp-pinyin">${escapeHtml(obj.py || '')}</div>
       <div class="mwc-hanzi">${renderCnHtml(obj.w, { tradText: obj.tr || '', highlight: w.w })}</div>
-      ${obj.hv ? `<div class="mwc-hv">${escapeHtml(obj.hv)}</div>` : ''}
+      ${obj.hv ? `<div class="mwc-hv vp-sinovi">${escapeHtml(obj.hv)}</div>` : ''}
       ${obj.vi ? `<div class="mwc-vi vp-vi">${escapeHtml(obj.vi)}</div>` : ''}
     `;
     card.addEventListener('click', () => openWordDetail(obj.w, { returnTab: state.detailReturnTab }));
@@ -2300,7 +2300,7 @@ function renderRelatedWordsList(w) {
       <div class="related-word-top">
         <span class="related-hanzi">${renderCnHtml(item.w, { tradText: item.tr || '', highlight: w.w })}</span>
         ${item.py ? `<span class="related-py vp-pinyin">[${escapeHtml(item.py)}]</span>` : ''}
-        ${item.hv ? `<span class="related-hv">[${escapeHtml(item.hv)}]</span>` : ''}
+        ${item.hv ? `<span class="related-hv vp-sinovi">[${escapeHtml(item.hv)}]</span>` : ''}
       </div>
       <div class="related-vi vp-vi">${escapeHtml(item.vi || 'Bấm để tra từ ghép này')}</div>
     `;
@@ -2375,7 +2375,7 @@ function renderDetailHanziTab(w) {
     card.innerHTML = `
       <div class="bd-char">${renderCnHtml(c.ch)}</div>
       <div class="bd-info">
-        <div><strong>Hán Việt:</strong> ${escapeHtml(c.hv || '—')} ${c.py ? `(<span class="vp-pinyin">${escapeHtml(c.py)}</span>)` : ''}</div>
+        <div><strong>Hán Việt:</strong> <span class="vp-sinovi">${escapeHtml(c.hv || '—')}</span> ${c.py ? `(<span class="vp-pinyin">${escapeHtml(c.py)}</span>)` : ''}</div>
         <div><strong>Bộ thủ:</strong> ${escapeHtml(c.rad_hv || '')} ${escapeHtml(c.rad || '—')} ${c.rad_vi ? `(<span class="vp-vi">${escapeHtml(c.rad_vi)}</span>)` : ''}</div>
         ${c.decomp ? `<div><strong>Chiết tự:</strong> ${escapeHtml(c.decomp)}</div>` : ''}
         ${c.vi ? `<div><strong>Nghĩa gốc:</strong> <span class="vp-vi">${escapeHtml(c.vi)}</span></div>` : ''}
@@ -2608,7 +2608,7 @@ function renderDetailCombosTab(w, pack = null) {
     card.innerHTML = `
       <div class="mwc-py vp-pinyin">${escapeHtml(obj.py || '')}</div>
       <div class="mwc-hanzi">${renderCnHtml(obj.w, { tradText: obj.tr || '', highlight: w.w })}</div>
-      ${obj.hv ? `<div class="mwc-hv">${escapeHtml(obj.hv)}</div>` : ''}
+      ${obj.hv ? `<div class="mwc-hv vp-sinovi">${escapeHtml(obj.hv)}</div>` : ''}
       ${obj.vi ? `<div class="mwc-vi vp-vi">${escapeHtml(obj.vi)}</div>` : ''}
     `;
     card.addEventListener('click', () => openWordDetail(obj.w, { returnTab: state.detailReturnTab }));
@@ -2667,7 +2667,7 @@ function renderRadicalsGrid() {
     btn.className = 'rad-tile';
     btn.innerHTML = `
       <div class="rad-tile-char">${escapeHtml(rad.r)}</div>
-      <div class="rad-tile-hv">${escapeHtml(rad.hv || '')}</div>
+      <div class="rad-tile-hv vp-sinovi">${escapeHtml(rad.hv || '')}</div>
       <div class="rad-tile-vi">${escapeHtml(rad.vi || '')}</div>
       <div class="rad-tile-st">${rad.strokes || '?'} nét</div>
     `;
@@ -2696,7 +2696,7 @@ function selectRadicalInModal(radChar, radHv = '') {
     btn.innerHTML = `
       <div class="mwc-py vp-pinyin">${escapeHtml(item.py || '')} ${item.hsk ? `• ${escapeHtml(item.hsk)}` : ''}</div>
       <div class="mwc-hanzi">${renderCnHtml(item.w, { tradText: item.tr || '' })}</div>
-      ${item.hv ? `<div class="mwc-hv">${escapeHtml(item.hv)}</div>` : ''}
+      ${item.hv ? `<div class="mwc-hv vp-sinovi">${escapeHtml(item.hv)}</div>` : ''}
       <div class="mwc-vi vp-vi">${escapeHtml(item.vi || '')}</div>
     `;
     btn.addEventListener('click', () => {
@@ -2746,7 +2746,7 @@ function openPronounceModal(wordObj) {
   setCnElement($('pronWord'), wordObj.w, wordObj.tr || '');
   const parts = [];
   if (wordObj.py) parts.push(`<span class="vp-pinyin">[${escapeHtml(wordObj.py)}]</span>`);
-  if (wordObj.hv) parts.push(`<span>[${escapeHtml(wordObj.hv)}]</span>`);
+  if (wordObj.hv) parts.push(`<span class="vp-sinovi">[${escapeHtml(wordObj.hv)}]</span>`);
   $('pronPinyin').innerHTML = parts.join(' ');
   $('pronResultBox').classList.add('hidden');
   $('pronResultBox').textContent = '';
@@ -3801,7 +3801,7 @@ function renderVocabList() {
     }
     if (w.sino_vi) {
       const sinoSpan = document.createElement('span');
-      sinoSpan.className = 'hz-sino';
+      sinoSpan.className = 'hz-sino vp-sinovi';
       sinoSpan.textContent = `[${w.sino_vi}]`;
       pyLine.appendChild(sinoSpan);
     }
@@ -5234,11 +5234,94 @@ function showSoftUpdateBanner() {
 }
 
 /* ==========================================================================
+   PWA INSTALL CONTROLLER (1-TAP NATIVE PROMPT + IOS/ANDROID GUIDE FALLBACK)
+   ========================================================================== */
+let deferredPwaPrompt = null;
+
+function isRunningAsInstalledPwa() {
+  try {
+    return (
+      window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      window.navigator?.standalone === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+function syncPwaInstallButtons() {
+  const installed = isRunningAsInstalledPwa();
+  const topBtn = $('btnInstallPwa');
+  const modalNowBtn = $('btnPwaModalInstallNow');
+  if (topBtn) {
+    topBtn.classList.toggle('is-installed', installed);
+    const lbl = topBtn.querySelector('.pwa-install-label');
+    if (lbl) {
+      lbl.textContent = installed ? 'Đã cài' : 'Tải App';
+    } else {
+      topBtn.textContent = installed ? '✓ Đã cài' : '📲 Tải App';
+    }
+    topBtn.title = installed
+      ? 'HanCidian đang chạy ở chế độ ứng dụng PWA'
+      : deferredPwaPrompt
+        ? 'Bấm để cài đặt ứng dụng HanCidian (PWA) ngay lập tức'
+        : 'Xem hướng dẫn cài đặt HanCidian dạng ứng dụng (PWA)';
+  }
+  if (modalNowBtn) {
+    modalNowBtn.classList.toggle('hidden', installed || !deferredPwaPrompt);
+  }
+}
+
+async function triggerPwaInstallFlow() {
+  if (isRunningAsInstalledPwa()) {
+    showToast('✅ HanCidian đã được cài sẵn dạng ứng dụng PWA trên thiết bị này!');
+    return;
+  }
+  if (deferredPwaPrompt) {
+    try {
+      deferredPwaPrompt.prompt();
+      const choice = await deferredPwaPrompt.userChoice;
+      if (choice?.outcome === 'accepted') {
+        showToast('📲 Đang cài đặt ứng dụng HanCidian về thiết bị của bạn!');
+        deferredPwaPrompt = null;
+        closeModal('pwaInstallModal');
+        syncPwaInstallButtons();
+        return;
+      }
+      showToast('Bạn có thể bấm nút 📲 Tải App bất cứ lúc nào để cài lại.');
+      return;
+    } catch {
+      // Fallback to guide modal if prompt already consumed
+    }
+  }
+  syncPwaInstallButtons();
+  openModal('pwaInstallModal');
+}
+
+function initPwaInstallController() {
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredPwaPrompt = event;
+    syncPwaInstallButtons();
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredPwaPrompt = null;
+    syncPwaInstallButtons();
+    closeModal('pwaInstallModal');
+    showToast('🎉 Đã cài đặt ứng dụng HanCidian thành công!');
+  });
+  $('btnInstallPwa')?.addEventListener('click', triggerPwaInstallFlow);
+  $('btnPwaModalInstallNow')?.addEventListener('click', triggerPwaInstallFlow);
+  syncPwaInstallButtons();
+}
+
+/* ==========================================================================
    INITIALIZATION
    ========================================================================== */
 async function init() {
   applyProfileAndTheme();
   applyDisplayPrefsToDocument();
+  initPwaInstallController();
   state.uiHostAdapter = createUiHostAdapter();
   state.displayToolbarCtrl = mountDisplayToolbar($('globalDisplayToolbar'), state.uiHostAdapter);
 

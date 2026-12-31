@@ -26,6 +26,7 @@ import {
 export const DEFAULT_DISPLAY_PREFS = Object.freeze({
   ...V3_DEFAULT_DISPLAY_PREFS,
   hideExercisePinyin: false,
+  hideSinoVi: false,
 });
 
 const STORAGE_KEY = V3_STORAGE_KEYS.DISPLAY_PREFS;
@@ -86,14 +87,17 @@ function sanitizePrefs(raw, base = DEFAULT_DISPLAY_PREFS) {
       typeof src.hideExercisePinyin === 'boolean'
         ? src.hideExercisePinyin
         : Boolean(base.hideExercisePinyin),
+    hideSinoVi:
+      typeof src.hideSinoVi === 'boolean'
+        ? src.hideSinoVi
+        : Boolean(base.hideSinoVi),
   };
 }
 
 /**
  * Builds a clean preferences snapshot.
- * Note: `hideExercisePinyin` is always an own readable property (`prefs.hideExercisePinyin`,
- * `'hideExercisePinyin' in prefs`, destructuring `{ hideExercisePinyin }`), and is kept
- * non-enumerable when `false` so legacy v3 strict `assert.deepEqual` checks against the
+ * Note: `hideExercisePinyin` and `hideSinoVi` are always own readable properties,
+ * kept non-enumerable when `false` so legacy v3 strict `assert.deepEqual` checks against the
  * 3-key shape `{ hidePinyin, hideVietnamese, scriptMode }` remain 100% green without wiping
  * or altering `tests/v3_traditional_display.test.js`.
  */
@@ -110,6 +114,13 @@ function buildPrefsSnapshot(prefs) {
     writable: true,
     configurable: true,
   });
+  const hideSv = Boolean(prefs.hideSinoVi);
+  Object.defineProperty(snap, 'hideSinoVi', {
+    value: hideSv,
+    enumerable: hideSv,
+    writable: true,
+    configurable: true,
+  });
   return snap;
 }
 
@@ -119,6 +130,7 @@ function persistPrefs(prefs) {
     hideVietnamese: Boolean(prefs.hideVietnamese),
     scriptMode: normalizeScriptMode(prefs.scriptMode, SCRIPT_MODES.SIMPLIFIED),
     hideExercisePinyin: Boolean(prefs.hideExercisePinyin),
+    hideSinoVi: Boolean(prefs.hideSinoVi),
   };
   memoryStore = { ...serialized };
   const ls = getLocalStorageSafe();
@@ -205,6 +217,15 @@ export function setHideExercisePinyin(val) {
   return saveDisplayPrefs({ hideExercisePinyin: Boolean(val) });
 }
 
+export function toggleHideSinoVi() {
+  const current = getDisplayPrefs();
+  return saveDisplayPrefs({ hideSinoVi: !current.hideSinoVi });
+}
+
+export function setHideSinoVi(val) {
+  return saveDisplayPrefs({ hideSinoVi: Boolean(val) });
+}
+
 export function setScriptMode(mode) {
   const normalized = normalizeScriptMode(mode, getDisplayPrefs().scriptMode);
   return saveDisplayPrefs({ scriptMode: normalized });
@@ -225,6 +246,7 @@ function syncClassesOnElement(el, prefs) {
   if (!el || !el.classList) return;
   el.classList.toggle('vp-hide-pinyin', Boolean(prefs.hidePinyin));
   el.classList.toggle('vp-hide-vi', Boolean(prefs.hideVietnamese));
+  el.classList.toggle('vp-hide-sinovi', Boolean(prefs.hideSinoVi));
   el.classList.toggle('vp-hide-ex-pinyin', Boolean(prefs.hideExercisePinyin));
   el.classList.toggle('vp-script-trad', prefs.scriptMode === SCRIPT_MODES.TRADITIONAL);
   el.classList.toggle('vp-script-both', prefs.scriptMode === SCRIPT_MODES.BOTH);
@@ -232,6 +254,7 @@ function syncClassesOnElement(el, prefs) {
   if (typeof el.setAttribute === 'function') {
     el.setAttribute('data-hide-pinyin', prefs.hidePinyin ? '1' : '0');
     el.setAttribute('data-hide-vi', prefs.hideVietnamese ? '1' : '0');
+    el.setAttribute('data-hide-sinovi', prefs.hideSinoVi ? '1' : '0');
     el.setAttribute('data-hide-ex-pinyin', prefs.hideExercisePinyin ? '1' : '0');
     el.setAttribute('data-script-mode', prefs.scriptMode);
   }
@@ -266,6 +289,12 @@ export function applyDisplayPrefsToDocument(doc) {
     }
     if (!prefs.hideVietnamese) {
       for (const node of targetDoc.querySelectorAll('.vp-vi.vp-peeked')) {
+        node.classList?.remove('vp-peeked');
+        node.removeAttribute?.('data-vp-peeked');
+      }
+    }
+    if (!prefs.hideSinoVi) {
+      for (const node of targetDoc.querySelectorAll('.vp-sinovi.vp-peeked')) {
         node.classList?.remove('vp-peeked');
         node.removeAttribute?.('data-vp-peeked');
       }
@@ -683,7 +712,7 @@ function isProtectedNoHide(el, stopRoot) {
 function findPeekTarget(startEl, stopRoot) {
   if (!startEl) return null;
   if (typeof startEl.closest === 'function') {
-    const match = startEl.closest('.vp-pinyin, .vp-vi');
+    const match = startEl.closest('.vp-pinyin, .vp-vi, .vp-sinovi');
     if (!match) return null;
     if (stopRoot && typeof stopRoot.contains === 'function' && !stopRoot.contains(match)) {
       return null;
@@ -692,7 +721,11 @@ function findPeekTarget(startEl, stopRoot) {
   }
   let cur = startEl;
   while (cur) {
-    if (cur.classList?.contains('vp-pinyin') || cur.classList?.contains('vp-vi')) {
+    if (
+      cur.classList?.contains('vp-pinyin') ||
+      cur.classList?.contains('vp-vi') ||
+      cur.classList?.contains('vp-sinovi')
+    ) {
       return cur;
     }
     if (cur === stopRoot) break;
@@ -728,6 +761,7 @@ export function bindClickToPeek(rootEl) {
 
     const isPinyin = Boolean(target.classList?.contains('vp-pinyin'));
     const isVi = Boolean(target.classList?.contains('vp-vi'));
+    const isSinoVi = Boolean(target.classList?.contains('vp-sinovi'));
 
     const globalHidePinyin =
       prefs.hidePinyin ||
@@ -747,7 +781,11 @@ export function bindClickToPeek(rootEl) {
       prefs.hideVietnamese ||
       Boolean(bodyClasses?.contains('vp-hide-vi') || htmlClasses?.contains('vp-hide-vi'));
 
-    if ((isPinyin && hidePinyinActive) || (isVi && hideViActive)) {
+    const hideSinoViActive =
+      prefs.hideSinoVi ||
+      Boolean(bodyClasses?.contains('vp-hide-sinovi') || htmlClasses?.contains('vp-hide-sinovi'));
+
+    if ((isPinyin && hidePinyinActive) || (isVi && hideViActive) || (isSinoVi && hideSinoViActive)) {
       if (event) event.__vpPeekHandled = true;
       const peeked = target.classList.toggle('vp-peeked');
       target.setAttribute?.('data-vp-peeked', peeked ? '1' : '0');
