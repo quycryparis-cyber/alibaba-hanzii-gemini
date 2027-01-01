@@ -591,7 +591,7 @@ test('v7.8 Writing score button in #skill-writing (#btnWriteEvaluate, #writingSc
   const appJs = fs.readFileSync(path.join(ROOT, 'src/app.js'), 'utf8');
 
   // Stylesheet v7 right after v6
-  assert.match(html, /styles_v6_tet2027\.css\?v=8\.1\.0[^>]*>\s*<link[^>]*styles_v7\.css\?v=8\.1\.0/);
+  assert.match(html, /styles_v6_tet2027\.css\?v=8\.2\.0[^>]*>\s*<link[^>]*styles_v7\.css\?v=8\.2\.0/);
   assert.ok(html.includes('7.200.000'), 'index.html must advertise 7.200.000 questions');
 
   // #skill-writing freehand score controls

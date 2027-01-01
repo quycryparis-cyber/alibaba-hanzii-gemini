@@ -1,7 +1,7 @@
 {
-  "version": "v8.1.0",
-  "batch": "8.1-r2-vault-csv-real-photos-pure-cn-exams-214-radicals-st",
+  "version": "v8.2.0",
+  "batch": "8.2-durable-object-traffic-r2-mega-notebook-60fps",
   "app_name": "HanCidian 汉典",
-  "updated_at": "2027-01-01T13:30:00+07:00",
-  "notes": "HanCidian v8.1.0: Tự tắt pop-up đồng bộ Gmail, Sổ tay nén Gzip Cloudflare R2 đường dẫn bí mật (Zero-Wipe), Ảnh chụp thật WebP Cloudflare R2 (xóa sạch thẻ vẽ cũ), Khóa đề thi & bài tập thuần Hán tự (chỉ HSK 1-2 có Pinyin) và Full 214 Bộ thủ Giản thể + Phồn thể."
+  "updated_at": "2027-01-01T16:20:00+07:00",
+  "notes": "HanCidian v8.2.0: Đo chính xác tuyệt đối số người đang học & reset cứng mỗi giờ UTC+7 (Durable Object TrafficRoomDO + sendBeacon), ETag 304 delta sync + lọc Sổ tay 8.527 từ 60fps, đưa Ảnh thật lên đầu thẻ từ, mở rộng kho Ảnh thật WebP & Giọng Neural R2, bật VAULT_SECRET thực và dọn sạch 368 MB tmp cục bộ."
 }

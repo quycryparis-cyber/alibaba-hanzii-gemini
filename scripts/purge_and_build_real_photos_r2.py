@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-HanCidian v8.1.0 — Cloudflare R2 Real Photo WebP Vault Builder, Purger & Uploader
+HanCidian v8.2.0 — Cloudflare R2 Real Photo WebP Vault Builder, Purger & Uploader
 =================================================================================
 Replaces the old synthetic Pillow text-card vault (`packs/*`, `idx/*`, `manifest.json`)
-with REAL photographs harvested from Wikidata P18, Chinese/English Wikipedia,
+with REAL photographs harvested from Wikidata P18, Chinese/English/Vietnamese Wikipedia,
 Wikimedia Commons, and Openverse CC, compressed to ultra-lightweight 320x200 WebP
 (`quality=72, method=4`, ~6–14 KB/photo) and packed into FNV-1a binary packs:
 
   - `real_packs/00.bin .. ff.bin`
   - `real_idx/00.json .. ff.json` (`{ "<hanzi>": [offset, length] }`)
-  - `real_manifest.json` (`format: "real_photo_webp"`, `version: "8.1.0"`)
+  - `real_manifest.json` (`format: "real_photo_webp"`, `version: "8.2.0"`)
 
 Usage:
   python scripts/purge_and_build_real_photos_r2.py --purge-old
-  python scripts/purge_and_build_real_photos_r2.py --harvest-and-upload --max-words 1200 --workers 12
-  python scripts/purge_and_build_real_photos_r2.py --purge-old --harvest-and-upload --max-words 1200
+  python scripts/purge_and_build_real_photos_r2.py --harvest-and-upload --max-words 78333 --workers 16
+  python scripts/purge_and_build_real_photos_r2.py --harvest-only --no-limit --skip-existing-packs
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -49,9 +50,11 @@ REAL_IDX_DIR = OUT_ROOT / "real_idx"
 REAL_MANIFEST_PATH = OUT_ROOT / "real_manifest.json"
 UPLOAD_STATE_PATH = OUT_ROOT / "upload_state.json"
 
+VERSION = "8.2.0"
 DEFAULT_BUCKET = "hancidian-images"
+DEFAULT_MAX_WORDS = 78333
 DEFAULT_CSV_PATH = Path(r"c:\Users\DANGPC\Downloads\hanzii-bi (3).csv")
-USER_AGENT = "HanCidian/8.1 (https://quycryparis-cyber.github.io/alibaba-hanzii-gemini/; quycryparis@gmail.com)"
+USER_AGENT = "HanCidian/8.2 (https://quycryparis-cyber.github.io/alibaba-hanzii-gemini/; quycryparis@gmail.com)"
 
 IMG_W = 320
 IMG_H = 200
@@ -62,6 +65,8 @@ MIN_HEIGHT = 90
 MAX_ASPECT_RATIO = 4.5
 MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
 HTTP_TIMEOUT_SEC = 12
+WIKI_BATCH_WORKERS = 5
+DOWNLOAD_THREADS = 10
 
 # =============================================================================
 # Bit-Exact 32-bit FNV-1a Pack Shard Function (MUST match cloudflare/worker.js)
@@ -510,8 +515,19 @@ def purge_old_r2_objects(bucket: str, workers: int = 16) -> Dict[str, int]:
 
 
 # =============================================================================
-# Target Concrete Vocabulary Builder (Curated + HSK 1-4 + User CSV)
+# Target Concrete Vocabulary Builder (Full 78,333-Word Dictionary Coverage)
 # =============================================================================
+HSK_ALL_LEVELS: Tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7-9")
+HSK_NOUN_POS = {"n", "ns", "nt", "nz", "nr", "s"}
+HSK_VERB_POS = {"v", "vn"}
+HSK_PURE_GRAMMAR_POS = {"u", "y", "c", "cc", "d", "p", "r", "e", "o", "k", "g", "mg", "rg", "mq", "qv", "qt", "q", "m", "f"}
+VI_META_NOTE_RE = re.compile(
+    r"^(?:họ\s*\(|họ\b|biến thể|dị thể|chữ cũ|cách viết|cách gọi|xem thêm|xem\b|dùng trong|viết tắt|"
+    r"trợ từ|liên từ|giới từ|thán từ|phó từ|lượng từ|đại từ|từ tượng thanh|từ lóng|ktcn\b)",
+    re.I,
+)
+
+
 def _is_concrete_candidate(word: str, vi: str = "") -> bool:
     w = str(word or "").strip()
     if not w or len(w) > 6:
@@ -529,72 +545,193 @@ def _is_concrete_candidate(word: str, vi: str = "") -> bool:
     return True
 
 
-def build_target_vocabulary(max_words: int, csv_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+def _extract_vi_wiki_query(vi_text: str) -> str:
+    """Extract the clean primary Vietnamese noun phrase (>= 2 chars) for vi.wikipedia lookup."""
+    raw = str(vi_text or "").strip()
+    if not raw:
+        return ""
+    cleaned = re.sub(r"\([^)]*\)|\[[^\]]*\]|（[^）]*）|【[^】]*】", " ", raw)
+    segments = re.split(r"[;/|\n]|(?<!\d),(?!\d)|[—–:]", cleaned)
+    for seg in segments:
+        s = re.sub(r"^\s*\d+[.)]\s*", "", seg)
+        s = re.sub(r"\s+", " ", s).strip(" \t\r\n\"'“”‘’-–—•*·.!?")
+        if len(s) < 2 or len(s) > 45:
+            continue
+        if len(s.split()) > 6:
+            continue
+        if VI_META_NOTE_RE.match(s):
+            continue
+        if not any(ch.isalpha() for ch in s):
+            continue
+        return s
+    return ""
+
+
+def build_target_vocabulary(max_words: int = DEFAULT_MAX_WORDS, csv_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    limit: Optional[int] = None if max_words <= 0 else max_words
     targets: List[Dict[str, Any]] = []
-    seen: Set[str] = set()
+    by_word: Dict[str, Dict[str, Any]] = {}
+    hsk_grammar_blocked: Set[str] = set()
+
+    def _can_add_more() -> bool:
+        return limit is None or len(targets) < limit
 
     def _add(word: str, queries: Optional[List[str]] = None, vi: str = "", source: str = "curated") -> None:
         w = str(word or "").strip()
-        if not w or w in seen:
+        if not w:
             return
-        seen.add(w)
-        targets.append({
+        vi_clean = str(vi or "").strip()
+        existing = by_word.get(w)
+        if existing is not None:
+            if vi_clean and not existing["vi"]:
+                existing["vi"] = vi_clean
+            return
+        if not _can_add_more():
+            return
+        entry = {
             "w": w,
             "queries": list(queries or []),
-            "vi": str(vi or "").strip(),
+            "vi": vi_clean,
             "source": source,
-        })
+        }
+        by_word[w] = entry
+        targets.append(entry)
 
     # 1. Curated essential concrete words FIRST (guaranteed `词典`, `字典`, `书`, etc.)
     for w, qs in CURATED_PRIORITY_WORDS:
         _add(w, qs, "", "curated")
 
-    # 2. Concrete nouns from data/dict/hsk3_levels.json (HSK 1 -> 2 -> 3 -> 4)
+    # 2. HSK 1..7-9 from data/dict/hsk3_levels.json (concrete nouns -> verbs -> other non-grammar)
     hsk_path = REPO_ROOT / "data" / "dict" / "hsk3_levels.json"
     if hsk_path.is_file():
         try:
             hsk_data = json.loads(hsk_path.read_text(encoding="utf-8"))
             levels = hsk_data.get("levels") or {}
-            concrete_pos = {"n", "ns", "nz"}
-            for lv in ("1", "2", "3", "4", "5"):
-                rows = levels.get(lv) or []
-                for row in rows:
-                    if len(targets) >= max_words:
-                        break
+            noun_rows: List[Tuple[str, str]] = []
+            verb_rows: List[Tuple[str, str]] = []
+            other_rows: List[Tuple[str, str]] = []
+            for lv in HSK_ALL_LEVELS:
+                for row in levels.get(lv) or []:
                     if not isinstance(row, list) or len(row) < 3:
                         continue
                     w = str(row[0] or "").strip()
                     pos = str(row[2] or "").strip().lower()
-                    if pos not in concrete_pos:
+                    if pos in HSK_PURE_GRAMMAR_POS:
+                        if w not in by_word:
+                            hsk_grammar_blocked.add(w)
                         continue
                     if not _is_concrete_candidate(w):
                         continue
-                    _add(w, [], "", f"hsk{lv}")
+                    if pos in HSK_NOUN_POS:
+                        noun_rows.append((w, f"hsk{lv}"))
+                    elif pos in HSK_VERB_POS:
+                        verb_rows.append((w, f"hsk{lv}"))
+                    else:
+                        other_rows.append((w, f"hsk{lv}"))
+            for w, src in noun_rows:
+                if not _can_add_more():
+                    break
+                _add(w, [], "", src)
+            for w, src in verb_rows:
+                if not _can_add_more():
+                    break
+                _add(w, [], "", src)
+            for w, src in other_rows:
+                if not _can_add_more():
+                    break
+                _add(w, [], "", src)
         except Exception as exc:
             print(f"[targets] Warning reading hsk3_levels.json: {exc}", flush=True)
 
-    # 3. Concrete words from user's Hanzii CSV (`hanzii-bi (3).csv`)
+    # 3. User's Hanzii notebook CSV (`hanzii-bi (3).csv`, 8,527 words)
     csv_file = csv_path or DEFAULT_CSV_PATH
-    if len(targets) < max_words and csv_file and csv_file.is_file():
+    if csv_file and csv_file.is_file():
         try:
             with open(csv_file, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
                 reader = csv.reader(f, delimiter=";")
                 for row in reader:
-                    if len(targets) >= max_words:
-                        break
                     if not row or len(row) < 4:
                         continue
                     w = str(row[0] or "").strip()
                     vi = str(row[3] or "").strip()
-                    if len(w) < 2 or len(w) > 4:
+                    if w in hsk_grammar_blocked or not _is_concrete_candidate(w, vi):
                         continue
-                    if not _is_concrete_candidate(w, vi):
-                        continue
-                    _add(w, [], vi[:80], "hanzii_csv")
+                    _add(w, [], vi[:160], "hanzii_csv")
         except Exception as exc:
             print(f"[targets] Warning reading CSV {csv_file}: {exc}", flush=True)
 
-    return targets[:max_words]
+    # 4. Core search index (`data/dict/search_index.json`, 48,000 entries)
+    si_path = REPO_ROOT / "data" / "dict" / "search_index.json"
+    if si_path.is_file():
+        try:
+            si_rows = json.loads(si_path.read_text(encoding="utf-8"))
+            if isinstance(si_rows, list):
+                for row in si_rows:
+                    if not isinstance(row, list) or not row:
+                        continue
+                    w = str(row[0] or "").strip()
+                    vi = str(row[4] or "").strip() if len(row) > 4 else ""
+                    if w in hsk_grammar_blocked or not _is_concrete_candidate(w, vi):
+                        continue
+                    _add(w, [], vi[:160], "search_index")
+        except Exception as exc:
+            print(f"[targets] Warning reading search_index.json: {exc}", flush=True)
+
+    # 5. Extended search index (`data/dict/search_index_ext.json`, 24,000 entries)
+    sie_path = REPO_ROOT / "data" / "dict" / "search_index_ext.json"
+    if sie_path.is_file():
+        try:
+            sie_rows = json.loads(sie_path.read_text(encoding="utf-8"))
+            if isinstance(sie_rows, list):
+                for row in sie_rows:
+                    if not isinstance(row, list) or not row:
+                        continue
+                    w = str(row[0] or "").strip()
+                    vi = str(row[3] or "").strip() if len(row) > 3 else ""
+                    if w in hsk_grammar_blocked or not _is_concrete_candidate(w, vi):
+                        continue
+                    _add(w, [], vi[:160], "search_index_ext")
+        except Exception as exc:
+            print(f"[targets] Warning reading search_index_ext.json: {exc}", flush=True)
+
+    # 6. Idioms dictionary (`data/dict_v8/idioms_dict.json`, 5,808 entries)
+    idioms_path = REPO_ROOT / "data" / "dict_v8" / "idioms_dict.json"
+    if idioms_path.is_file():
+        try:
+            idioms_data = json.loads(idioms_path.read_text(encoding="utf-8"))
+            entries = idioms_data.get("entries") or {}
+            iter_items = entries.items() if isinstance(entries, dict) else ((str(it.get("w") or ""), it) for it in entries if isinstance(it, dict))
+            for k, entry in iter_items:
+                if not isinstance(entry, dict):
+                    continue
+                w = str(entry.get("w") or k or "").strip()
+                vi = str(entry.get("vi") or entry.get("literal_vi") or "").strip()
+                if w in hsk_grammar_blocked or not _is_concrete_candidate(w, vi):
+                    continue
+                _add(w, [], vi[:160], "idioms_dict")
+        except Exception as exc:
+            print(f"[targets] Warning reading idioms_dict.json: {exc}", flush=True)
+
+    # 7. Colloquial 2027 dictionary (`data/dict_v8/colloquial_2027.json`, 2,034 entries)
+    col_path = REPO_ROOT / "data" / "dict_v8" / "colloquial_2027.json"
+    if col_path.is_file():
+        try:
+            col_data = json.loads(col_path.read_text(encoding="utf-8"))
+            for sub_key in ("curated", "mined_colloquial"):
+                sub = col_data.get(sub_key) or {}
+                iter_items = sub.items() if isinstance(sub, dict) else ((str(it.get("w") or ""), it) for it in sub if isinstance(it, dict))
+                for k, entry in iter_items:
+                    if not isinstance(entry, dict):
+                        continue
+                    w = str(entry.get("w") or k or "").strip()
+                    vi = str(entry.get("vi") or "").strip()
+                    if w in hsk_grammar_blocked or not _is_concrete_candidate(w, vi):
+                        continue
+                    _add(w, [], vi[:160], "colloquial_2027")
+        except Exception as exc:
+            print(f"[targets] Warning reading colloquial_2027.json: {exc}", flush=True)
+
+    return targets if limit is None else targets[:limit]
 
 
 # =============================================================================
@@ -604,9 +741,13 @@ _RATE_LOCK = threading.Lock()
 _SOURCE_COOLDOWN: Dict[str, float] = {}
 
 
-def _is_source_cooled_down(source: str) -> bool:
+def _cooldown_remaining(source: str) -> float:
     with _RATE_LOCK:
-        return time.monotonic() < _SOURCE_COOLDOWN.get(source, 0.0)
+        return max(0.0, _SOURCE_COOLDOWN.get(source, 0.0) - time.monotonic())
+
+
+def _is_source_cooled_down(source: str) -> bool:
+    return _cooldown_remaining(source) > 0.0
 
 
 def _trip_source_cooldown(source: str, seconds: float = 25.0) -> None:
@@ -615,9 +756,15 @@ def _trip_source_cooldown(source: str, seconds: float = 25.0) -> None:
 
 
 def _http_get_bytes(url: str, source: str, accept: str = "*/*", max_bytes: int = MAX_DOWNLOAD_BYTES) -> Tuple[Optional[bytes], str]:
-    if source != "image_dl" and _is_source_cooled_down(source):
+    is_batch = source.startswith("wiki_batch_")
+    if source != "image_dl" and not is_batch and _is_source_cooled_down(source):
         return (None, "")
-    for attempt in range(3):
+    max_attempts = 5 if is_batch else 3
+    for attempt in range(max_attempts):
+        if is_batch:
+            wait_sec = _cooldown_remaining(source)
+            if wait_sec > 0.0:
+                time.sleep(min(wait_sec, 15.0))
         req = urllib.request.Request(
             url,
             headers={
@@ -636,17 +783,27 @@ def _http_get_bytes(url: str, source: str, accept: str = "*/*", max_bytes: int =
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 if source == "image_dl":
-                    time.sleep(0.8 * (attempt + 1))
+                    time.sleep(0.8 * (attempt + 1) + random.uniform(0.05, 0.25))
+                    continue
+                if is_batch and attempt + 1 < max_attempts:
+                    retry_after_raw = str(e.headers.get("Retry-After") or "").strip() if e.headers else ""
+                    try:
+                        retry_after = float(retry_after_raw) if retry_after_raw else 0.0
+                    except ValueError:
+                        retry_after = 0.0
+                    delay = max(retry_after, min(15.0, (1.8 ** (attempt + 1)) + random.uniform(0.2, 0.8)))
+                    _trip_source_cooldown(source, delay)
+                    time.sleep(delay)
                     continue
                 _trip_source_cooldown(source, 8.0)
                 return (None, "")
-            if e.code == 503 and attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
+            if e.code in (500, 502, 503, 504) and attempt + 1 < max_attempts:
+                time.sleep(0.5 * (attempt + 1) + random.uniform(0.05, 0.2))
                 continue
             return (None, "")
         except Exception:
-            if attempt < 1:
-                time.sleep(0.3)
+            if attempt + 1 < max_attempts and (is_batch or attempt < 1):
+                time.sleep(0.35 * (attempt + 1))
                 continue
             return (None, "")
     return (None, "")
@@ -955,12 +1112,31 @@ def harvest_single_word(item: Dict[str, Any]) -> Tuple[str, Optional[bytes], str
 # =============================================================================
 # Mode 2: Harvest Real Photos -> Pack FNV-1a Real Packs -> Upload to R2
 # =============================================================================
-def _batch_resolve_wiki_pageimages(lang: str, titles: List[str]) -> Dict[str, str]:
-    """Query up to 50 Wikipedia titles per single HTTP call — zero rate-limiting, 100x faster!"""
-    resolved: Dict[str, str] = {}
+def _batch_resolve_wiki_pageimages(
+    lang: str,
+    titles: List[str],
+    max_workers: int = WIKI_BATCH_WORKERS,
+) -> Dict[str, str]:
+    """Query up to 50 Wikipedia titles per HTTP call using gentle parallel threads with 429 backoff."""
     unique_titles = list(dict.fromkeys(t.strip() for t in titles if t and t.strip()))
-    for i in range(0, len(unique_titles), 50):
-        chunk = unique_titles[i : i + 50]
+    if not unique_titles:
+        return {}
+
+    chunks: List[List[str]] = []
+    cur_chunk: List[str] = []
+    cur_encoded_len = 0
+    for t in unique_titles:
+        enc_len = len(urllib.parse.quote(t, safe="")) + 3
+        if cur_chunk and (len(cur_chunk) >= 50 or cur_encoded_len + enc_len > 3600):
+            chunks.append(cur_chunk)
+            cur_chunk = []
+            cur_encoded_len = 0
+        cur_chunk.append(t)
+        cur_encoded_len += enc_len
+    if cur_chunk:
+        chunks.append(cur_chunk)
+
+    def _query_chunk(chunk: List[str]) -> Dict[str, str]:
         url = (
             f"https://{lang}.wikipedia.org/w/api.php?action=query"
             f"&titles={urllib.parse.quote('|'.join(chunk))}"
@@ -968,8 +1144,7 @@ def _batch_resolve_wiki_pageimages(lang: str, titles: List[str]) -> Dict[str, st
         )
         data = _http_get_json(url, f"wiki_batch_{lang}")
         if not data:
-            time.sleep(0.5)
-            continue
+            return {}
         query_obj = data.get("query") or {}
         norm_map = {n["from"]: n["to"] for n in (query_obj.get("normalized") or []) if "from" in n and "to" in n}
         redir_map = {r["from"]: r["to"] for r in (query_obj.get("redirects") or []) if "from" in r and "to" in r}
@@ -982,68 +1157,260 @@ def _batch_resolve_wiki_pageimages(lang: str, titles: List[str]) -> Dict[str, st
             h = int(thumb.get("height") or 0)
             if src and _is_clean_photo_candidate(src, title=title, width=w, height=h):
                 page_thumbs[title] = src
+        out: Dict[str, str] = {}
         for orig in chunk:
             cur = norm_map.get(orig, orig)
-            cur = redir_map.get(cur, cur)
+            for _ in range(5):
+                nxt = redir_map.get(cur)
+                if not nxt or nxt == cur:
+                    break
+                cur = nxt
             if cur in page_thumbs:
-                resolved[orig] = page_thumbs[cur]
-        time.sleep(0.15)
+                out[orig] = page_thumbs[cur]
+        return out
+
+    resolved: Dict[str, str] = {}
+    t0 = time.perf_counter()
+    worker_count = max(1, min(max_workers, len(chunks)))
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as ex:
+        futs = [ex.submit(_query_chunk, c) for c in chunks]
+        for fut in concurrent.futures.as_completed(futs):
+            done += 1
+            chunk_res = fut.result()
+            if chunk_res:
+                resolved.update(chunk_res)
+            if len(chunks) > 10 and (done % 50 == 0 or done == len(chunks)):
+                print(
+                    f"[wiki:{lang}] Batch {done}/{len(chunks)} | resolved={len(resolved):,} | "
+                    f"{time.perf_counter() - t0:.1f}s",
+                    flush=True,
+                )
     return resolved
 
 
-def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optional[Path] = None) -> Dict[str, Any]:
+def _load_harvest_meta() -> Dict[str, Any]:
+    default_meta: Dict[str, Any] = {
+        "version": VERSION,
+        "updated_at": "",
+        "resolved_urls": {},
+        "zh_missed": [],
+        "vi_missed_queries": [],
+    }
+    if not META_PATH.is_file():
+        return default_meta
+    try:
+        raw = json.loads(META_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return default_meta
+        raw_urls = raw.get("resolved_urls") or {}
+        clean_urls: Dict[str, List[str]] = {}
+        if isinstance(raw_urls, dict):
+            for w, pair in raw_urls.items():
+                if (
+                    isinstance(w, str)
+                    and isinstance(pair, (list, tuple))
+                    and len(pair) >= 2
+                    and isinstance(pair[0], str)
+                    and _is_clean_photo_candidate(pair[0])
+                ):
+                    clean_urls[w] = [pair[0], str(pair[1])]
+        zh_missed = [str(w) for w in (raw.get("zh_missed") or []) if isinstance(w, str)]
+        vi_missed = [str(q) for q in (raw.get("vi_missed_queries") or []) if isinstance(q, str)]
+        return {
+            "version": str(raw.get("version") or VERSION),
+            "updated_at": str(raw.get("updated_at") or ""),
+            "resolved_urls": clean_urls,
+            "zh_missed": zh_missed,
+            "vi_missed_queries": vi_missed,
+        }
+    except Exception:
+        return default_meta
+
+
+def _save_harvest_meta_atomic(
+    resolved_urls: Dict[str, Tuple[str, str]],
+    zh_missed: Set[str],
+    vi_missed_queries: Set[str],
+) -> None:
+    META_PATH.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": VERSION,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "resolved_count": len(resolved_urls),
+        "zh_missed_count": len(zh_missed),
+        "vi_missed_count": len(vi_missed_queries),
+        "resolved_urls": {w: [pair[0], pair[1]] for w, pair in sorted(resolved_urls.items())},
+        "zh_missed": sorted(zh_missed),
+        "vi_missed_queries": sorted(vi_missed_queries),
+    }
+    tmp = META_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, META_PATH)
+
+
+def _load_existing_pack_index() -> Dict[str, Tuple[str, int, int]]:
+    """Map word -> (pack_hex, offset, length) from existing local real_idx/real_packs."""
+    index: Dict[str, Tuple[str, int, int]] = {}
+    if not REAL_IDX_DIR.is_dir() or not REAL_PACKS_DIR.is_dir():
+        return index
+    for idx_file in REAL_IDX_DIR.glob("*.json"):
+        hx = idx_file.stem
+        bin_file = REAL_PACKS_DIR / f"{hx}.bin"
+        if not bin_file.is_file() or bin_file.stat().st_size == 0:
+            continue
+        try:
+            idx_map = json.loads(idx_file.read_text(encoding="utf-8"))
+            if not isinstance(idx_map, dict):
+                continue
+            bin_size = bin_file.stat().st_size
+            for w, span in idx_map.items():
+                if (
+                    isinstance(w, str)
+                    and isinstance(span, list)
+                    and len(span) == 2
+                    and isinstance(span[0], int)
+                    and isinstance(span[1], int)
+                    and span[0] >= 0
+                    and span[1] >= 128
+                    and span[0] + span[1] <= bin_size
+                ):
+                    index[w] = (hx, span[0], span[1])
+        except Exception:
+            continue
+    return index
+
+
+def _read_webp_from_pack(span: Tuple[str, int, int]) -> Optional[bytes]:
+    hx, offset, length = span
+    bin_file = REAL_PACKS_DIR / f"{hx}.bin"
+    if not bin_file.is_file():
+        return None
+    try:
+        with open(bin_file, "rb") as f:
+            f.seek(offset)
+            data = f.read(length)
+        if len(data) == length and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return data
+    except OSError:
+        return None
+    return None
+
+
+def harvest_and_pack_real_photos(
+    max_words: int = DEFAULT_MAX_WORDS,
+    workers: int = 16,
+    csv_path: Optional[Path] = None,
+    skip_existing_packs: bool = False,
+    reset_meta: bool = False,
+) -> Dict[str, Any]:
     t0 = time.perf_counter()
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     REAL_PACKS_DIR.mkdir(parents=True, exist_ok=True)
     REAL_IDX_DIR.mkdir(parents=True, exist_ok=True)
 
     targets = build_target_vocabulary(max_words=max_words, csv_path=csv_path)
-    print(f"[harvest] Phase 1: Batch-resolving Wikipedia real photos for {len(targets):,} concrete words...", flush=True)
+    existing_pack_idx = _load_existing_pack_index() if skip_existing_packs else {}
 
-    # Phase 1A: Batch resolve zh.wikipedia.org (50 titles/req)
-    zh_titles = [it["w"] for it in targets if not _cache_file_for_word(it["w"]).is_file()]
-    zh_thumbs = _batch_resolve_wiki_pageimages("zh", zh_titles)
+    meta = _load_harvest_meta() if not reset_meta else {
+        "resolved_urls": {},
+        "zh_missed": [],
+        "vi_missed_queries": [],
+    }
+    url_by_word: Dict[str, Tuple[str, str]] = {
+        w: (pair[0], pair[1]) for w, pair in (meta.get("resolved_urls") or {}).items()
+    }
+    zh_missed: Set[str] = set(meta.get("zh_missed") or [])
+    vi_missed_queries: Set[str] = set(meta.get("vi_missed_queries") or [])
+
+    def _has_local_photo(w: str) -> bool:
+        return _cache_file_for_word(w).is_file() or (w in existing_pack_idx)
+
+    print(
+        f"[harvest] Phase 1: Batch-resolving real photos for {len(targets):,} concrete words "
+        f"(resumed urls={len(url_by_word):,}, zh_missed={len(zh_missed):,}, vi_missed={len(vi_missed_queries):,})...",
+        flush=True,
+    )
+
+    # Phase 1A: Batch resolve zh.wikipedia.org (50 titles/req, gentle parallel threads)
+    zh_titles = [
+        it["w"]
+        for it in targets
+        if not _has_local_photo(it["w"]) and it["w"] not in url_by_word and it["w"] not in zh_missed
+    ]
+    if zh_titles:
+        zh_thumbs = _batch_resolve_wiki_pageimages("zh", zh_titles, max_workers=WIKI_BATCH_WORKERS)
+        for w in zh_titles:
+            if w in zh_thumbs:
+                url_by_word[w] = (zh_thumbs[w], "zh_wiki_batch")
+            else:
+                zh_missed.add(w)
+        _save_harvest_meta_atomic(url_by_word, zh_missed, vi_missed_queries)
 
     # Phase 1B: Batch resolve en.wikipedia.org for curated English glosses (guarantees `词典` -> Dictionary, etc.)
     en_title_map: Dict[str, str] = {}
     en_queries: List[str] = []
     for it in targets:
         w = it["w"]
-        if _cache_file_for_word(w).is_file():
+        if _has_local_photo(w) or w in url_by_word:
             continue
         qs = it.get("queries") or []
-        if qs and w not in zh_thumbs:
-            # First word / clean title for en.wikipedia
+        if qs:
             first_q = qs[0].strip()
             en_title_map[w] = first_q
             en_queries.append(first_q)
             head_tok = first_q.split()[0]
             if head_tok and head_tok.lower() != first_q.lower():
                 en_queries.append(head_tok)
-    en_thumbs = _batch_resolve_wiki_pageimages("en", en_queries) if en_queries else {}
-
-    # Force verified dictionary book photo for `词典` / `字典` via en.wikipedia Dictionary if zh missed
-    for dict_w, en_t in (("词典", "Dictionary"), ("字典", "Chinese dictionary"), ("书", "Book"), ("笔记本", "Notebook")):
-        if dict_w not in zh_thumbs:
-            extra = _batch_resolve_wiki_pageimages("en", [en_t])
-            if en_t in extra:
-                zh_thumbs[dict_w] = extra[en_t]
-
-    url_by_word: Dict[str, Tuple[str, str]] = {}
-    for it in targets:
-        w = it["w"]
-        if w in zh_thumbs:
-            url_by_word[w] = (zh_thumbs[w], "zh_wiki_batch")
-        elif w in en_title_map:
-            q = en_title_map[w]
+    if en_queries:
+        en_thumbs = _batch_resolve_wiki_pageimages("en", en_queries, max_workers=WIKI_BATCH_WORKERS)
+        for w, q in en_title_map.items():
             if q in en_thumbs:
                 url_by_word[w] = (en_thumbs[q], "en_wiki_batch")
             elif q.split()[0] in en_thumbs:
                 url_by_word[w] = (en_thumbs[q.split()[0]], "en_wiki_batch")
 
+    # Force verified dictionary book photo for `词典` / `字典` / `书` / `笔记本` via en.wikipedia if missed
+    curated_fallbacks = [
+        (dict_w, en_t)
+        for dict_w, en_t in (("词典", "Dictionary"), ("字典", "Chinese dictionary"), ("书", "Book"), ("笔记本", "Notebook"))
+        if not _has_local_photo(dict_w) and dict_w not in url_by_word
+    ]
+    if curated_fallbacks:
+        extra = _batch_resolve_wiki_pageimages("en", [en_t for _, en_t in curated_fallbacks], max_workers=2)
+        for dict_w, en_t in curated_fallbacks:
+            if en_t in extra:
+                url_by_word[dict_w] = (extra[en_t], "en_wiki_batch")
+
+    # Phase 1C: Batch resolve vi.wikipedia.org (50 titles/req) using primary Vietnamese noun phrase
+    vi_query_to_words: Dict[str, List[str]] = {}
+    for it in targets:
+        w = it["w"]
+        if _has_local_photo(w) or w in url_by_word:
+            continue
+        vi_q = _extract_vi_wiki_query(it.get("vi") or "")
+        if not vi_q or vi_q in vi_missed_queries:
+            continue
+        vi_query_to_words.setdefault(vi_q, []).append(w)
+
+    if vi_query_to_words:
+        vi_queries = list(vi_query_to_words.keys())
+        print(f"[harvest] Phase 1C: Resolving {len(vi_queries):,} Vietnamese noun phrases on vi.wikipedia.org...", flush=True)
+        vi_thumbs = _batch_resolve_wiki_pageimages("vi", vi_queries, max_workers=WIKI_BATCH_WORKERS)
+        for vi_q, words in vi_query_to_words.items():
+            if vi_q in vi_thumbs:
+                img_url = vi_thumbs[vi_q]
+                for w in words:
+                    url_by_word[w] = (img_url, "vi_wiki_batch")
+            else:
+                vi_missed_queries.add(vi_q)
+
+    # Phase 1D: Persist all resolved URLs & miss sets to harvest_meta.json for instant resume
+    _save_harvest_meta_atomic(url_by_word, zh_missed, vi_missed_queries)
+
     print(
-        f"[harvest] Batch resolved {len(url_by_word):,}/{len(targets):,} real photo URLs in {time.perf_counter() - t0:.1f}s "
-        f"(词典={'YES' if '词典' in url_by_word else 'NO'})",
+        f"[harvest] Phase 1D ready: {len(url_by_word):,}/{len(targets):,} URLs resolved in {time.perf_counter() - t0:.1f}s "
+        f"(词典={'YES' if ('词典' in url_by_word or _has_local_photo('词典')) else 'NO'})",
         flush=True,
     )
 
@@ -1051,6 +1418,7 @@ def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optiona
     sources_count: Dict[str, int] = {}
     misses = 0
     done = 0
+    log_every = 500 if len(targets) > 5000 else 100
 
     def _download_one(it: Dict[str, Any]) -> Tuple[str, Optional[bytes], str]:
         w = it["w"]
@@ -1059,6 +1427,13 @@ def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optiona
             data = cache_path.read_bytes()
             if len(data) >= 128 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
                 return (w, data, "local_cache")
+        if skip_existing_packs and w in existing_pack_idx:
+            pack_bytes = _read_webp_from_pack(existing_pack_idx[w])
+            if pack_bytes:
+                tmp = cache_path.with_suffix(".webp.tmp")
+                tmp.write_bytes(pack_bytes)
+                os.replace(tmp, cache_path)
+                return (w, pack_bytes, "existing_pack")
         pair = url_by_word.get(w)
         if not pair:
             return (w, None, "miss")
@@ -1071,7 +1446,7 @@ def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optiona
             return (w, webp_bytes, src)
         return (w, None, "dl_fail")
 
-    dl_threads = 4  # Polite concurrency for thumb.wikimedia.org
+    dl_threads = DOWNLOAD_THREADS
     with concurrent.futures.ThreadPoolExecutor(max_workers=dl_threads) as ex:
         futs = [ex.submit(_download_one, it) for it in targets]
         for fut in concurrent.futures.as_completed(futs):
@@ -1082,7 +1457,7 @@ def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optiona
                 sources_count[src] = sources_count.get(src, 0) + 1
             else:
                 misses += 1
-            if done % 100 == 0 or done == len(targets):
+            if done % log_every == 0 or done == len(targets):
                 elapsed = time.perf_counter() - t0
                 rate = done / max(0.01, elapsed)
                 print(
@@ -1094,24 +1469,48 @@ def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optiona
     if not harvested:
         raise RuntimeError("No real photos were harvested! Check network connectivity.")
 
-    # Clean stale local pack files before rebuilding
-    for old_f in list(REAL_PACKS_DIR.glob("*.bin")) + list(REAL_IDX_DIR.glob("*.json")):
-        try:
-            old_f.unlink()
-        except OSError:
-            pass
-
     # Bucket harvested photos by bit-exact FNV-1a pack hex (matching cloudflare/worker.js)
     buckets: Dict[str, List[Tuple[str, bytes]]] = {}
     for w in sorted(harvested.keys()):
         hx = fnv1a_pack_hex(w)
         buckets.setdefault(hx, []).append((w, harvested[w]))
 
+    # Clean stale local pack files (or only unused shards when --skip-existing-packs is set)
+    if skip_existing_packs:
+        for old_f in list(REAL_PACKS_DIR.glob("*.bin")) + list(REAL_IDX_DIR.glob("*.json")):
+            if old_f.stem not in buckets:
+                try:
+                    old_f.unlink()
+                except OSError:
+                    pass
+    else:
+        for old_f in list(REAL_PACKS_DIR.glob("*.bin")) + list(REAL_IDX_DIR.glob("*.json")):
+            try:
+                old_f.unlink()
+            except OSError:
+                pass
+
     total_bytes = 0
     non_empty_packs = 0
+    reused_packs = 0
     for hx, items in sorted(buckets.items()):
         if not items:
             continue
+        bin_path = REAL_PACKS_DIR / f"{hx}.bin"
+        idx_path = REAL_IDX_DIR / f"{hx}.json"
+        expected_size = sum(len(raw) for _, raw in items)
+
+        if skip_existing_packs and bin_path.is_file() and idx_path.is_file() and bin_path.stat().st_size == expected_size:
+            try:
+                existing_idx = json.loads(idx_path.read_text(encoding="utf-8"))
+                if isinstance(existing_idx, dict) and list(existing_idx.keys()) == [w for w, _ in items]:
+                    total_bytes += expected_size
+                    non_empty_packs += 1
+                    reused_packs += 1
+                    continue
+            except Exception:
+                pass
+
         idx_map: Dict[str, List[int]] = {}
         chunks: List[bytes] = []
         offset = 0
@@ -1121,14 +1520,12 @@ def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optiona
             chunks.append(raw)
             offset += length
 
-        bin_path = REAL_PACKS_DIR / f"{hx}.bin"
         tmp_bin = bin_path.with_suffix(".bin.tmp")
         with open(tmp_bin, "wb") as f:
             for c in chunks:
                 f.write(c)
         os.replace(tmp_bin, bin_path)
 
-        idx_path = REAL_IDX_DIR / f"{hx}.json"
         tmp_idx = idx_path.with_suffix(".json.tmp")
         tmp_idx.write_text(json.dumps(idx_map, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         os.replace(tmp_idx, idx_path)
@@ -1143,7 +1540,7 @@ def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optiona
 
     manifest = {
         "format": "real_photo_webp",
-        "version": "8.1.0",
+        "version": VERSION,
         "dimensions": f"{IMG_W}x{IMG_H}",
         "pack_count": non_empty_packs,
         "total_words": len(harvested),
@@ -1160,7 +1557,7 @@ def harvest_and_pack_real_photos(max_words: int, workers: int, csv_path: Optiona
 
     print(
         f"[pack] DONE in {time.perf_counter() - t0:.1f}s | words={len(harvested):,} | "
-        f"packs={non_empty_packs} | size={manifest['total_pack_mb']:.2f} MB | "
+        f"packs={non_empty_packs} (reused={reused_packs}) | size={manifest['total_pack_mb']:.2f} MB | "
         f"avg={manifest['avg_webp_bytes']:.0f} B/photo | has_词典={'词典' in harvested}",
         flush=True,
     )
@@ -1348,7 +1745,10 @@ def main() -> int:
     parser.add_argument("--harvest-and-upload", action="store_true", help="Harvest real photos, pack to FNV-1a real_packs, and upload to R2")
     parser.add_argument("--harvest-only", action="store_true", help="Only harvest and pack real WebP photos locally")
     parser.add_argument("--upload-only", action="store_true", help="Only upload already-built real_packs to R2")
-    parser.add_argument("--max-words", type=int, default=1200, help="Max target concrete vocabulary words to harvest (default: 1200)")
+    parser.add_argument("--max-words", type=int, default=DEFAULT_MAX_WORDS, help="Max target concrete vocabulary words to harvest (default: 78333; 0 = unlimited)")
+    parser.add_argument("--no-limit", action="store_true", help="Harvest all concrete words from the entire dictionary with no limit")
+    parser.add_argument("--skip-existing-packs", action="store_true", help="Reuse existing local packs/cache and skip rewriting unchanged pack shards")
+    parser.add_argument("--reset-meta", action="store_true", help="Ignore saved harvest_meta.json and re-resolve Wikipedia URLs from scratch")
     parser.add_argument("--workers", type=int, default=16, help="Parallel worker threads for purge/upload (default: 16)")
     parser.add_argument("--bucket", default=DEFAULT_BUCKET, help="Target Cloudflare R2 bucket name")
     parser.add_argument("--csv-path", default=str(DEFAULT_CSV_PATH), help="Optional path to Hanzii CSV vocabulary file")
@@ -1358,12 +1758,19 @@ def main() -> int:
         parser.error("Specify at least one action: --purge-old, --harvest-and-upload, --harvest-only, or --upload-only")
 
     csv_file = Path(args.csv_path) if args.csv_path else None
+    effective_max_words = 0 if (args.no_limit or args.max_words <= 0) else args.max_words
 
     if args.purge_old:
         purge_old_r2_objects(bucket=args.bucket, workers=max(1, args.workers))
 
     if args.harvest_and_upload or args.harvest_only:
-        harvest_and_pack_real_photos(max_words=max(1, args.max_words), workers=max(1, args.workers), csv_path=csv_file)
+        harvest_and_pack_real_photos(
+            max_words=effective_max_words,
+            workers=max(1, args.workers),
+            csv_path=csv_file,
+            skip_existing_packs=args.skip_existing_packs,
+            reset_meta=args.reset_meta,
+        )
 
     if args.harvest_and_upload or args.upload_only:
         upload_real_packs_to_r2(bucket=args.bucket, workers=max(1, min(args.workers, 16)))

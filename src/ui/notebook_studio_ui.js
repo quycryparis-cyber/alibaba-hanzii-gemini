@@ -278,7 +278,7 @@ export function getLevelNotebookWords(levelId) {
   }
 
   const cached = levelNotebookCache.get(canonical);
-  if (cached && cached.sourceLen === rawPool.length) {
+  if (cached && cached.sourceLen === rawPool.length && cached.sourceRef === rawPool) {
     return cached.items;
   }
 
@@ -291,6 +291,7 @@ export function getLevelNotebookWords(levelId) {
     const hv = String(rec?.hv || '').trim();
     const vi = String(rec?.vi || rec?.meaning_vi || '').trim();
     const hskLabel = rec?.hsk || (isTocfl ? `HSK ${levelKey}` : canonical);
+    const pinyinPlain = stripPinyinTones(py);
 
     items[i] = {
       w,
@@ -300,7 +301,7 @@ export function getLevelNotebookWords(levelId) {
       traditional: tr,
       py,
       pinyin: py,
-      pinyin_plain: stripPinyinTones(py),
+      pinyin_plain: pinyinPlain,
       hv,
       vi,
       meaning_vi: vi,
@@ -312,10 +313,19 @@ export function getLevelNotebookWords(levelId) {
       rank: Number(rec?.rank || rec?.freq || i + 1),
       mw: rec?.mw || '',
       note: '',
+      _searchBlob: buildNotebookSearchBlob({
+        w,
+        tr,
+        py,
+        pinyin_plain: pinyinPlain,
+        vi,
+        hv,
+        note: '',
+      }),
     };
   }
 
-  levelNotebookCache.set(canonical, { sourceLen: rawPool.length, items });
+  levelNotebookCache.set(canonical, { sourceLen: rawPool.length, sourceRef: rawPool, items });
   return items;
 }
 
@@ -374,6 +384,8 @@ function normalizePersonalEntry(raw) {
     ? raw.notebooks.slice()
     : [notebook];
 
+  const pinyinPlain = String(raw.pinyin_plain || stripPinyinTones(py));
+  const noteNorm = note ? normalizeVi(note) : '';
   return {
     ...raw,
     w,
@@ -383,7 +395,7 @@ function normalizePersonalEntry(raw) {
     traditional: tr,
     py,
     pinyin: py,
-    pinyin_plain: String(raw.pinyin_plain || stripPinyinTones(py)),
+    pinyin_plain: pinyinPlain,
     hv,
     vi,
     meaning_vi: vi,
@@ -392,6 +404,16 @@ function normalizePersonalEntry(raw) {
     levelBadge: hsk,
     isTocfl: false,
     note,
+    _noteNorm: noteNorm,
+    _searchBlob: buildNotebookSearchBlob({
+      w,
+      tr,
+      py,
+      pinyin_plain: pinyinPlain,
+      vi,
+      hv,
+      note,
+    }),
     notebook,
     notebooks,
   };
@@ -429,15 +451,81 @@ function getNotebookTitle(notebookId, customNotebooks = []) {
   return `${notebookId} · Chuẩn HSK 3.0`;
 }
 
-function matchesSearchQuery(item, rawQuery, normViQuery, plainQuery) {
-  if (!rawQuery) return true;
-  if (item.w.includes(rawQuery) || item.tr.includes(rawQuery)) return true;
-  if (item.py && item.py.toLowerCase().includes(plainQuery)) return true;
-  if (item.pinyin_plain && item.pinyin_plain.toLowerCase().includes(plainQuery)) return true;
-  if (item.vi && normalizeVi(item.vi).includes(normViQuery)) return true;
-  if (item.note && normalizeVi(item.note).includes(normViQuery)) return true;
-  if (item.hv && normalizeVi(item.hv).includes(normViQuery)) return true;
-  return false;
+export function buildNotebookSearchBlob(item) {
+  if (!item || typeof item !== 'object') return '';
+  const w = String(item.w || item.hanzi || '').trim().toLowerCase();
+  const tr = String(item.tr || item.traditional || '').trim().toLowerCase();
+  const py = String(item.py || item.pinyin || '').trim().toLowerCase();
+  const pyPlain = String(item.pinyin_plain || (py ? stripPinyinTones(py) : '')).trim().toLowerCase();
+  const viRaw = item.vi ?? item.meaning_vi ?? '';
+  const hvRaw = item.hv ?? item.sino_vi ?? '';
+  const noteRaw = item.note ?? '';
+  const vi = viRaw ? normalizeVi(viRaw) : '';
+  const hv = hvRaw ? normalizeVi(hvRaw) : '';
+  const note = noteRaw ? normalizeVi(noteRaw) : '';
+  return `${w} ${tr} ${py} ${pyPlain} ${vi} ${hv} ${note}`.trim();
+}
+
+export function filterNotebookItems(items, query, savedMap = null) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const rawQ = String(query || '').trim();
+  if (!rawQ) return items;
+
+  const rawParts = rawQ.split(/\s+/);
+  const tokensA = [];
+  const tokensB = [];
+  for (let i = 0; i < rawParts.length; i += 1) {
+    const part = rawParts[i];
+    if (!part) continue;
+    const viTok = normalizeVi(part);
+    const pyTok = stripPinyinTones(part);
+    const hasUmlaut = /[üǖǘǚǜ]/i.test(part);
+    const a = hasUmlaut ? (pyTok || viTok || part.toLowerCase()) : (viTok || part.toLowerCase());
+    const b = hasUmlaut
+      ? (part.toLowerCase() !== a ? part.toLowerCase() : '')
+      : (pyTok && pyTok !== a ? pyTok : '');
+    tokensA.push(a);
+    tokensB.push(b);
+  }
+  const tokenCount = tokensA.length;
+  if (tokenCount === 0) return items;
+
+  const out = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    let blob = item._searchBlob;
+    if (blob === undefined) {
+      blob = buildNotebookSearchBlob(item);
+      item._searchBlob = blob;
+    }
+    const saved = savedMap ? savedMap.get(item.hanzi_key) : null;
+    let savedNoteNorm = '';
+    if (saved && saved.note) {
+      savedNoteNorm = saved._noteNorm;
+      if (savedNoteNorm === undefined) {
+        savedNoteNorm = normalizeVi(saved.note);
+        saved._noteNorm = savedNoteNorm;
+      }
+    }
+
+    let allMatch = true;
+    for (let t = 0; t < tokenCount; t += 1) {
+      const tokA = tokensA[t];
+      const tokB = tokensB[t];
+      const hit =
+        blob.includes(tokA) ||
+        (tokB && blob.includes(tokB)) ||
+        (savedNoteNorm && (savedNoteNorm.includes(tokA) || (tokB && savedNoteNorm.includes(tokB))));
+      if (!hit) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) {
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 /**
@@ -591,21 +679,8 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
 
   function getFilteredWords() {
     const base = getActiveNotebookWords();
-    const rawQ = state.query.trim();
-    if (!rawQ) return base;
-    const normViQ = normalizeVi(rawQ);
-    const plainQ = stripPinyinTones(rawQ).toLowerCase();
     const isPersonal = isPersonalScope(state.activeNotebookId);
-    const out = [];
-    for (let i = 0; i < base.length; i += 1) {
-      const item = base[i];
-      const saved = isPersonal ? null : state.savedMap.get(item.hanzi_key);
-      const effective = saved && saved.note ? { ...item, note: saved.note } : item;
-      if (matchesSearchQuery(effective, rawQ, normViQ, plainQ)) {
-        out.push(item);
-      }
-    }
-    return out;
+    return filterNotebookItems(base, state.query, isPersonal ? null : state.savedMap);
   }
 
   function cancelPendingWebImages() {
@@ -1818,6 +1893,12 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
 
       const filtered = getFilteredWords();
       const totalItems = filtered.length;
+      const totalBase = getActiveNotebookWords().length;
+      if (state.query.trim()) {
+        countBadge.textContent = `${totalItems.toLocaleString('vi-VN')} / ${totalBase.toLocaleString('vi-VN')} từ`;
+      } else {
+        countBadge.textContent = `${totalBase.toLocaleString('vi-VN')} từ`;
+      }
       const totalPages = Math.max(1, Math.ceil(totalItems / NOTEBOOK_PAGE_SIZE));
       if (state.page > totalPages) state.page = totalPages;
       if (state.page < 1) state.page = 1;

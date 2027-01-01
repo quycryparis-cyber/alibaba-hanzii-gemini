@@ -1,8 +1,8 @@
-const APP_VERSION = 'v8.1.0';
-const CACHE_NAME = 'hancidian-v8.1.0';
-const DICT_INDEX_CACHE = 'hancidian-dict-index-v8.1.0';
-const CONTENT_CACHE = 'hancidian-content-v8.1.0';
-const VOCAB_IMAGE_CACHE = 'hancidian-vocab-images-v8.1';
+const APP_VERSION = 'v8.2.0';
+const CACHE_NAME = 'hancidian-v8.2.0';
+const DICT_INDEX_CACHE = 'hancidian-dict-index-v8.2.0';
+const CONTENT_CACHE = 'hancidian-content-v8.2.0';
+const VOCAB_IMAGE_CACHE = 'hancidian-vocab-images-v8.2';
 const DICT_SHARDS_CACHE = 'alibaba-hanzii-shards-v2';
 const PRESERVED_CACHES = new Set([
   CACHE_NAME,

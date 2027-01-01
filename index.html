@@ -9,12 +9,12 @@
   <title>HanCidian 汉典 — Từ điển Trung–Việt 72.000 từ · 600 Đề HSK 3.0 · 1.600 Chủ đề</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="stylesheet" href="./src/styles.css?v=8.1.0" />
-  <link rel="stylesheet" href="./src/styles_v3.css?v=8.1.0" />
-  <link rel="stylesheet" href="./src/styles_v4_hancidian.css?v=8.1.0" />
-  <link rel="stylesheet" href="./src/styles_v6_tet2027.css?v=8.1.0" />
-  <link rel="stylesheet" href="./src/styles_v7.css?v=8.1.0" />
-  <link rel="stylesheet" href="./src/styles_v8.css?v=8.1.0" />
+  <link rel="stylesheet" href="./src/styles.css?v=8.2.0" />
+  <link rel="stylesheet" href="./src/styles_v3.css?v=8.2.0" />
+  <link rel="stylesheet" href="./src/styles_v4_hancidian.css?v=8.2.0" />
+  <link rel="stylesheet" href="./src/styles_v6_tet2027.css?v=8.2.0" />
+  <link rel="stylesheet" href="./src/styles_v7.css?v=8.2.0" />
+  <link rel="stylesheet" href="./src/styles_v8.css?v=8.2.0" />
   <script defer src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
 </head>
 <body>
@@ -167,7 +167,7 @@
         <!-- HanCidian Feature Highlight Promo Banner -->
         <div class="hz-feature-banner">
           <div class="hz-fb-copy">
-            <div class="hz-fb-kicker">✨ HanCidian 汉典 v8.1.0 • ẢNH THẬT R2 • SỔ TAY ĐÁM MÂY GZIP • 214 BỘ THỦ GIẢN-PHỒN</div>
+            <div class="hz-fb-kicker">✨ HanCidian 汉典 v8.2.0 • ẢNH THẬT R2 • SỔ TAY ĐÁM MÂY GZIP • 214 BỘ THỦ GIẢN-PHỒN</div>
             <h2 class="hz-fb-title">78.000+ từ đa nghĩa · 5.808 Thành ngữ · Khẩu ngữ 2027 · 7,2 triệu bài tập 0-AI · 600 Đề HSK 3.0</h2>
             <p class="hz-fb-sub">Mỗi nghĩa bung sẵn 10+ câu ví dụ thực tế kèm ngữ cảnh, ngữ pháp chuyên sâu tránh bẫy người Việt, 100% ảnh minh họa WebP Cloudflare R2, giọng Xiaoxiao &amp; Yunxi và chấm phát âm DSP!</p>
           </div>
@@ -407,6 +407,9 @@
             <div id="detailLevelsLine" class="meta-line levels-line"></div>
           </div>
 
+          <!-- Hình ảnh (Ảnh thật / Chiết tự SVG Card) -->
+          <div id="detailVisualCard" class="detail-section-wrap v3-visual-card"></div>
+
           <!-- Collapsible POS Definition Blocks (4+ inline examples open) -->
           <div id="detailPosDefs" class="detail-sections"></div>
 
@@ -425,9 +428,6 @@
 
           <!-- Phân biệt X ⇄ Y -->
           <div id="detailDiff" class="detail-section-wrap hidden"></div>
-
-          <!-- Hình ảnh (Minh họa / Chiết tự SVG Card) -->
-          <div id="detailVisualCard" class="detail-section-wrap"></div>
 
           <!-- AI Enrichment / Cultural Snippet Output -->
           <div id="detailAiBox" class="detail-ai-box hidden"></div>
@@ -1498,8 +1498,8 @@
   </div>
 
   <!-- Mandatory Bottom-Left Version Badge (pointer-events: none, hidden on print, zero nav overlap) -->
-  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v8.1.0</div>
+  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v8.2.0</div>
 
-  <script type="module" src="./src/app.js?v=8.1.0"></script>
+  <script type="module" src="./src/app.js?v=8.2.0"></script>
 </body>
 </html>

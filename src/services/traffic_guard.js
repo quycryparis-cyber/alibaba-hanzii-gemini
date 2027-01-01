@@ -13,15 +13,16 @@
  *
  * Online Presence:
  *   - Defaults to `resolveEffectiveWorkerUrl` in Browser (or when `fetchImpl` / explicit `workerUrl` is provided),
- *     calling `/api/traffic/enter` once per hour slot & `/api/traffic/heartbeat` every 120s
- *     (skipping hidden tabs via `document.visibilityState === 'hidden'`).
+ *     calling `/api/traffic/enter` once per hour slot, `/api/traffic/heartbeat` every 45s
+ *     (skipping hidden tabs via `document.visibilityState === 'hidden'`), and `/api/traffic/leave`
+ *     via `navigator.sendBeacon` on `pagehide` / `beforeunload`.
  *   - Preserves offline/local `BroadcastChannel('hancidian_presence_v5')` + `localStorage` fallback cleanly.
  */
 
 import { resolveEffectiveWorkerUrl } from '../core/runtime_config.js';
 
 export const HOURLY_VISIT_CAP = 300;
-export const DEFAULT_HEARTBEAT_MS = 120000;
+export const DEFAULT_HEARTBEAT_MS = 45000;
 
 const SESSION_SLOT_KEY = 'hc_visit_slot_v5';
 const LOCAL_TICKET_KEY = 'hc_visit_ticket_v5';
@@ -167,7 +168,17 @@ export function initTrafficGuard({
   heartbeatIntervalMs = DEFAULT_HEARTBEAT_MS,
 } = {}) {
   const hourlyCap = Math.max(1, Math.floor(Number(cap) || HOURLY_VISIT_CAP));
-  const getNowDate = typeof nowProvider === 'function' ? () => new Date(nowProvider()) : () => new Date();
+  const hasNowProvider = typeof nowProvider === 'function';
+  const getNowDate = hasNowProvider ? () => new Date(nowProvider()) : () => new Date();
+  let serverOffsetMs = 0;
+  function getEffectiveNowDate() {
+    if (hasNowProvider) return getNowDate();
+    if (activeWorkerUrl && serverOffsetMs !== 0) {
+      return new Date(Date.now() + serverOffsetMs);
+    }
+    return getNowDate();
+  }
+
   const localStore = createStorageAdapter(storage, 'localStorage', _memLocal);
   const sessionStore = createStorageAdapter(session, 'sessionStorage', _memSession);
 
@@ -184,9 +195,24 @@ export function initTrafficGuard({
       : '';
   let destroyed = false;
   let heartbeatTimer = null;
+  let hourBoundaryTimer = null;
+  let leaveBeaconSent = false;
   let channel = null;
   let unloadHandler = null;
+  let pageshowHandler = null;
+  let visibilityHandler = null;
   let storageHandler = null;
+
+  const winTarget =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+      ? window
+      : typeof globalThis !== 'undefined' && typeof globalThis.addEventListener === 'function'
+        ? globalThis
+        : null;
+  const docTarget =
+    typeof document !== 'undefined' && typeof document.addEventListener === 'function'
+      ? document
+      : null;
 
   // Reuse per-tab session ID across F5 refreshes inside same tab
   let sessionId = sessionStore.getItem(SESSION_ID_KEY);
@@ -196,7 +222,7 @@ export function initTrafficGuard({
   }
 
   const activePeers = new Map();
-  const slot = getCurrentHourSlot(getNowDate());
+  const slot = getCurrentHourSlot(getEffectiveNowDate());
 
   const state = {
     ok: true,
@@ -212,11 +238,11 @@ export function initTrafficGuard({
     session_id: sessionId,
     mode: activeWorkerUrl ? 'cloudflare_worker' : 'local_presence',
     worker_url: activeWorkerUrl,
-    updated_at: getNowDate().toISOString(),
+    updated_at: getEffectiveNowDate().toISOString(),
   };
 
   function emitUpdate() {
-    state.updated_at = getNowDate().toISOString();
+    state.updated_at = getEffectiveNowDate().toISOString();
     if (typeof onUpdate === 'function') {
       try {
         onUpdate(getSnapshot());
@@ -263,7 +289,7 @@ export function initTrafficGuard({
   }
 
   function pruneAndSyncLocalPeers(registerSelf = true) {
-    const nowMs = getNowDate().getTime();
+    const nowMs = getEffectiveNowDate().getTime();
     const storedPeers = safeParseJson(localStore.getItem(LOCAL_PEERS_KEY), {});
     const merged = {};
 
@@ -305,6 +331,60 @@ export function initTrafficGuard({
     return null;
   }
 
+  function syncServerClockAndOnline(data) {
+    const online = Number(data.online_now);
+    if (Number.isFinite(online) && online >= 0) {
+      state.online_now =
+        !isPageHidden() && state.mode === 'cloudflare_worker'
+          ? Math.max(1, Math.floor(online))
+          : Math.max(0, Math.floor(online));
+    }
+    const serverNowMs = Number(data.server_now_ms);
+    if (Number.isFinite(serverNowMs) && serverNowMs > 0) {
+      serverOffsetMs = serverNowMs - Date.now();
+      if (!hasNowProvider && activeWorkerUrl && !destroyed) {
+        scheduleHourBoundaryTick();
+      }
+    }
+  }
+
+  function sendLeaveBeacon() {
+    if (!activeWorkerUrl || leaveBeaconSent) return;
+    leaveBeaconSent = true;
+    const leaveUrl = `${activeWorkerUrl}/api/traffic/leave`;
+    const payload = JSON.stringify({
+      session_id: sessionId,
+      hour_slot: state.hour_slot,
+    });
+
+    let sent = false;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const body = typeof Blob === 'function' ? new Blob([payload], { type: 'text/plain' }) : payload;
+        const beaconResult = navigator.sendBeacon(leaveUrl, body);
+        sent = beaconResult !== false;
+      }
+    } catch {
+      sent = false;
+    }
+
+    if (!sent) {
+      const fetcher = getFetch();
+      if (fetcher && (fetchImpl || isNavigatorOnline())) {
+        try {
+          void fetcher(leaveUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain' },
+            body: payload,
+            keepalive: true,
+          });
+        } catch {
+          // ignore unload network failure
+        }
+      }
+    }
+  }
+
   async function callWorkerEnter(currentSlot) {
     const fetcher = getFetch();
     if (!activeWorkerUrl || !fetcher || destroyed) return;
@@ -324,16 +404,13 @@ export function initTrafficGuard({
       if (!data || typeof data !== 'object' || destroyed) return;
 
       const visits = Number(data.hourly_visits);
-      const online = Number(data.online_now);
       const serverCap = Number(data.hourly_cap);
 
       if (Number.isFinite(visits)) {
         state.hourly_visits = visits;
         writeLocalHourlyCount(currentSlot.key, visits);
       }
-      if (Number.isFinite(online) && online >= 1) {
-        state.online_now = Math.floor(online);
-      }
+      syncServerClockAndOnline(data);
       if (Number.isFinite(serverCap) && serverCap > 0) {
         state.hourly_cap = Math.floor(serverCap);
       }
@@ -361,7 +438,7 @@ export function initTrafficGuard({
     if (!activeWorkerUrl || !fetcher || destroyed) return;
     if (isPageHidden()) return;
     if (!fetchImpl && !isNavigatorOnline()) return;
-    const currentSlot = getCurrentHourSlot(getNowDate());
+    const currentSlot = getCurrentHourSlot(getEffectiveNowDate());
     try {
       const resp = await fetcher(`${activeWorkerUrl}/api/traffic/heartbeat`, {
         method: 'POST',
@@ -375,9 +452,7 @@ export function initTrafficGuard({
       const data = await resp.json();
       if (!data || typeof data !== 'object' || destroyed) return;
 
-      if (Number.isFinite(Number(data.online_now))) {
-        state.online_now = Math.max(1, Math.floor(Number(data.online_now)));
-      }
+      syncServerClockAndOnline(data);
       if (Number.isFinite(Number(data.hourly_visits))) {
         state.hourly_visits = Math.max(0, Math.floor(Number(data.hourly_visits)));
         writeLocalHourlyCount(currentSlot.key, state.hourly_visits);
@@ -438,6 +513,46 @@ export function initTrafficGuard({
     return { calledEnter: false };
   }
 
+  function resetStateForNewHour(newSlot) {
+    state.hourly_visits = 0;
+    state.blocked = false;
+    state.admitted = true;
+    state.refreshed_without_increment = false;
+    state.retry_minutes = 0;
+    state.hour_slot = newSlot.key;
+    state.hour_label = newSlot.label;
+    emitUpdate();
+  }
+
+  function scheduleHourBoundaryTick() {
+    if (hourBoundaryTimer) {
+      clearTimeout(hourBoundaryTimer);
+      hourBoundaryTimer = null;
+    }
+    if (destroyed) return;
+    const now = getEffectiveNowDate();
+    const msIntoHour = (now.getMinutes() * 60 + now.getSeconds()) * 1000 + now.getMilliseconds();
+    const msUntilNextHour = Math.max(50, 3600 * 1000 - msIntoHour + 50);
+
+    hourBoundaryTimer = setTimeout(() => {
+      hourBoundaryTimer = null;
+      if (destroyed) return;
+      const newSlot = getCurrentHourSlot(getEffectiveNowDate());
+      if (newSlot.key !== state.hour_slot) {
+        resetStateForNewHour(newSlot);
+        if (!isPageHidden()) {
+          evaluateAdmission(newSlot, true);
+          emitUpdate();
+        }
+      }
+      scheduleHourBoundaryTick();
+    }, msUntilNextHour);
+
+    if (hourBoundaryTimer && typeof hourBoundaryTimer.unref === 'function') {
+      hourBoundaryTimer.unref();
+    }
+  }
+
   function setupLocalBroadcastChannel() {
     if (typeof globalThis === 'undefined' || typeof globalThis.BroadcastChannel !== 'function') return;
     try {
@@ -447,16 +562,16 @@ export function initTrafficGuard({
         const msg = ev?.data;
         if (!msg || typeof msg !== 'object' || !msg.sessionId || msg.sessionId === sessionId) return;
         if (msg.type === 'ping') {
-          activePeers.set(msg.sessionId, getNowDate().getTime());
+          activePeers.set(msg.sessionId, getEffectiveNowDate().getTime());
           pruneAndSyncLocalPeers(true);
           try {
-            channel.postMessage({ type: 'pong', sessionId, ts: getNowDate().getTime() });
+            channel.postMessage({ type: 'pong', sessionId, ts: getEffectiveNowDate().getTime() });
           } catch {
             // ignore closed channel
           }
           emitUpdate();
         } else if (msg.type === 'pong') {
-          activePeers.set(msg.sessionId, getNowDate().getTime());
+          activePeers.set(msg.sessionId, getEffectiveNowDate().getTime());
           pruneAndSyncLocalPeers(true);
           emitUpdate();
         } else if (msg.type === 'bye') {
@@ -465,7 +580,7 @@ export function initTrafficGuard({
           emitUpdate();
         }
       };
-      channel.postMessage({ type: 'ping', sessionId, ts: getNowDate().getTime() });
+      channel.postMessage({ type: 'ping', sessionId, ts: getEffectiveNowDate().getTime() });
     } catch {
       channel = null;
     }
@@ -480,10 +595,12 @@ export function initTrafficGuard({
     heartbeatTimer = setInterval(() => {
       if (destroyed) return;
       if (isPageHidden()) return;
-      const nowSlot = getCurrentHourSlot(getNowDate());
+      const nowSlot = getCurrentHourSlot(getEffectiveNowDate());
       const slotChanged = nowSlot.key !== state.hour_slot;
       if (slotChanged) {
+        resetStateForNewHour(nowSlot);
         evaluateAdmission(nowSlot, true);
+        scheduleHourBoundaryTick();
       } else if (state.blocked) {
         state.retry_minutes = nowSlot.minutesRemaining;
       }
@@ -494,7 +611,7 @@ export function initTrafficGuard({
         pruneAndSyncLocalPeers(true);
         if (channel) {
           try {
-            channel.postMessage({ type: 'ping', sessionId, ts: getNowDate().getTime() });
+            channel.postMessage({ type: 'ping', sessionId, ts: getEffectiveNowDate().getTime() });
           } catch {
             // ignore
           }
@@ -519,10 +636,13 @@ export function initTrafficGuard({
   }
 
   startHeartbeatLoop();
+  scheduleHourBoundaryTick();
 
   // Browser tab lifecycle hooks (safe no-op on Node.js)
-  if (typeof globalThis !== 'undefined' && typeof globalThis.addEventListener === 'function') {
+  if (winTarget) {
     unloadHandler = () => {
+      if (destroyed) return;
+      sendLeaveBeacon();
       if (channel) {
         try {
           channel.postMessage({ type: 'bye', sessionId });
@@ -532,11 +652,15 @@ export function initTrafficGuard({
       }
       pruneAndSyncLocalPeers(false);
     };
+    pageshowHandler = () => {
+      if (destroyed) return;
+      leaveBeaconSent = false;
+    };
     storageHandler = (ev) => {
       if (destroyed) return;
       if (ev?.key === LOCAL_PEERS_KEY || ev?.key === LOCAL_HOURLY_COUNT_KEY) {
         pruneAndSyncLocalPeers(true);
-        const curSlot = getCurrentHourSlot(getNowDate());
+        const curSlot = getCurrentHourSlot(getEffectiveNowDate());
         const latestCount = readLocalHourlyCount(curSlot.key);
         if (!activeWorkerUrl && latestCount > state.hourly_visits) {
           state.hourly_visits = latestCount;
@@ -545,11 +669,39 @@ export function initTrafficGuard({
       }
     };
     try {
-      globalThis.addEventListener('pagehide', unloadHandler);
-      globalThis.addEventListener('beforeunload', unloadHandler);
-      globalThis.addEventListener('storage', storageHandler);
+      winTarget.addEventListener('pagehide', unloadHandler);
+      winTarget.addEventListener('beforeunload', unloadHandler);
+      winTarget.addEventListener('pageshow', pageshowHandler);
+      winTarget.addEventListener('storage', storageHandler);
     } catch {
       // ignore non-browser event targets
+    }
+  }
+
+  if (docTarget) {
+    visibilityHandler = () => {
+      if (destroyed || isPageHidden()) return;
+      const nowSlot = getCurrentHourSlot(getEffectiveNowDate());
+      const slotChanged = nowSlot.key !== state.hour_slot;
+      if (slotChanged || (!hasValidTicketForSlot(nowSlot.key) && !state.blocked)) {
+        if (slotChanged) {
+          resetStateForNewHour(nowSlot);
+        }
+        evaluateAdmission(nowSlot, true);
+        emitUpdate();
+        scheduleHourBoundaryTick();
+      }
+      if (activeWorkerUrl) {
+        void callWorkerHeartbeat();
+      } else {
+        pruneAndSyncLocalPeers(true);
+        emitUpdate();
+      }
+    };
+    try {
+      docTarget.addEventListener('visibilitychange', visibilityHandler);
+    } catch {
+      // ignore non-browser document targets
     }
   }
 
@@ -569,6 +721,11 @@ export function initTrafficGuard({
     activeWorkerUrl = cleaned;
     state.worker_url = activeWorkerUrl;
     state.mode = activeWorkerUrl ? 'cloudflare_worker' : 'local_presence';
+    leaveBeaconSent = false;
+    if (!activeWorkerUrl) {
+      serverOffsetMs = 0;
+    }
+    scheduleHourBoundaryTick();
     if (activeWorkerUrl) {
       void callWorkerHeartbeat();
     } else {
@@ -581,6 +738,10 @@ export function initTrafficGuard({
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    if (hourBoundaryTimer) {
+      clearTimeout(hourBoundaryTimer);
+      hourBoundaryTimer = null;
+    }
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
@@ -594,14 +755,26 @@ export function initTrafficGuard({
       }
       channel = null;
     }
-    if (typeof globalThis !== 'undefined' && typeof globalThis.removeEventListener === 'function') {
+    if (winTarget && typeof winTarget.removeEventListener === 'function') {
       try {
         if (unloadHandler) {
-          globalThis.removeEventListener('pagehide', unloadHandler);
-          globalThis.removeEventListener('beforeunload', unloadHandler);
+          winTarget.removeEventListener('pagehide', unloadHandler);
+          winTarget.removeEventListener('beforeunload', unloadHandler);
+        }
+        if (pageshowHandler) {
+          winTarget.removeEventListener('pageshow', pageshowHandler);
         }
         if (storageHandler) {
-          globalThis.removeEventListener('storage', storageHandler);
+          winTarget.removeEventListener('storage', storageHandler);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (docTarget && typeof docTarget.removeEventListener === 'function') {
+      try {
+        if (visibilityHandler) {
+          docTarget.removeEventListener('visibilitychange', visibilityHandler);
         }
       } catch {
         // ignore

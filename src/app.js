@@ -1756,11 +1756,18 @@ function renderTrafficSnapshot(snap) {
   if (!snap) return;
   const textEl = $('liveTrafficText');
   if (textEl) {
-    const online = Math.max(1, Number(snap.online_now) || 1);
+    const rawOnline = snap.online_now;
+    const online =
+      rawOnline !== null && rawOnline !== '' && Number.isFinite(Number(rawOnline))
+        ? Math.max(0, Math.floor(Number(rawOnline)))
+        : 1;
     const visits = Math.max(0, Number(snap.hourly_visits) || 0);
     const cap = Math.max(1, Number(snap.hourly_cap) || HOURLY_VISIT_CAP);
     const slotLabel = snap.hour_label ? ` (${snap.hour_label})` : '';
-    textEl.textContent = `${online} đang học · ${visits}/${cap} lượt${slotLabel}`;
+    const nextText = `${online} đang học · ${visits}/${cap} lượt${slotLabel}`;
+    if (textEl.textContent !== nextText) {
+      textEl.textContent = nextText;
+    }
   }
   const badge = $('liveTrafficBadge');
   if (badge) {
@@ -1771,12 +1778,31 @@ function renderTrafficSnapshot(snap) {
   const overlay = $('trafficCapOverlay');
   if (overlay) {
     overlay.classList.toggle('hidden', !snap.blocked);
-    if (snap.blocked && $('trafficCapMeta')) {
-      $('trafficCapMeta').textContent =
+    const capMetaEl = $('trafficCapMeta');
+    if (snap.blocked && capMetaEl) {
+      const nextMeta =
         `Khung giờ ${snap.hour_label || ''}: ${snap.hourly_visits}/${snap.hourly_cap} lượt · ` +
         `Vui lòng quay lại sau khoảng ${snap.retry_minutes || 1} phút (người đang học F5 không bị gián đoạn).`;
+      if (capMetaEl.textContent !== nextMeta) {
+        capMetaEl.textContent = nextMeta;
+      }
     }
   }
+}
+
+function computeCloudVocabSnapshotKey(words) {
+  const arr = Array.isArray(words) ? words : [];
+  const customKey = loadCustomNotebooks()
+    .map((nb) => `${nb?.id || ''}:${nb?.name || ''}`)
+    .join('|');
+  const wordsKey = arr
+    .map((w) => {
+      const k = String(w?.hanzi_key || w?.hanzi || w?.w || '').trim();
+      const nbs = Array.isArray(w?.notebooks) ? w.notebooks.join(',') : (w?.notebook || '');
+      return `${k}~${w?.status || ''}~${w?.meaning_vi || ''}~${w?.note || ''}~${nbs}~${w?.updated_at || w?.saved_at || ''}`;
+    })
+    .join(';');
+  return `${customKey}::${wordsKey}`;
 }
 
 function computePersonalNotebookSignature(words) {
@@ -6867,11 +6893,17 @@ function bindEvents() {
       }
       const pulled = await pullFromCloud(state.settings);
       if (pulled.ok) {
-        state.vocab = pulled.merged;
-        refreshHeaderAndStats();
-        refreshNotebookStudioSafe();
-        renderVocabList();
-        showToast(`☁️ Đồng bộ đám mây hoàn tất! Tổng kho: ${pulled.stats.total_active} từ.`);
+        if (!pulled.unchanged && Array.isArray(pulled.merged)) {
+          const prevKey = computeCloudVocabSnapshotKey(state.vocab);
+          const nextKey = computeCloudVocabSnapshotKey(pulled.merged);
+          state.vocab = pulled.merged;
+          if (prevKey !== nextKey) {
+            refreshHeaderAndStats();
+            refreshNotebookStudioSafe();
+            renderVocabList();
+          }
+        }
+        showToast(`☁️ Đồng bộ đám mây hoàn tất! Tổng kho: ${pulled.stats?.total_active ?? activeNotebookWords().length} từ.`);
       } else {
         showToast('Lỗi đồng bộ: ' + (pulled.error || 'Không rõ'));
       }
@@ -7245,11 +7277,23 @@ async function init() {
   // Refresh UI immediately whenever Gmail sync modal completes Cloudflare R2 Vault pull in background
   window.addEventListener('hancidian:cloud-sync-done', (ev) => {
     const detail = ev?.detail || {};
-    state.vocab = Array.isArray(detail.merged) ? detail.merged : loadLocalVocab();
-    hydrateSettingsForm();
+    if (detail.unchanged === true) return;
+    const nextVocab = Array.isArray(detail.merged)
+      ? detail.merged
+      : (Array.isArray(detail.words) ? detail.words : loadLocalVocab());
+    const prevKey = computeCloudVocabSnapshotKey(state.vocab);
+    const nextKey = computeCloudVocabSnapshotKey(nextVocab);
+    const accountInput = $('cfgUserAccountInput');
+    const emailChanged = Boolean(detail.email) && (!accountInput || accountInput.value !== detail.email);
+
+    if (emailChanged) {
+      hydrateSettingsForm();
+    }
+    if (prevKey === nextKey) return;
+
+    state.vocab = nextVocab;
     refreshHeaderAndStats();
     refreshNotebookStudioSafe();
-    renderHomeNotebooksStrip();
     renderVocabList();
     if (state.currentWord) updateBookmarkButtonUI(state.currentWord.w);
     ensurePersonalNotebookExercises().catch(() => {});
@@ -7262,15 +7306,17 @@ async function init() {
     }
     pullFromCloud(state.settings)
       .then((res) => {
-        if (res && res.ok && Array.isArray(res.merged)) {
-          state.vocab = res.merged;
-          refreshHeaderAndStats();
-          refreshNotebookStudioSafe();
-          renderHomeNotebooksStrip();
-          renderVocabList();
-          if (state.currentWord) updateBookmarkButtonUI(state.currentWord.w);
-          ensurePersonalNotebookExercises().catch(() => {});
-        }
+        if (!res || !res.ok || res.unchanged === true || !Array.isArray(res.merged)) return;
+        const prevKey = computeCloudVocabSnapshotKey(state.vocab);
+        const nextKey = computeCloudVocabSnapshotKey(res.merged);
+        if (prevKey === nextKey) return;
+
+        state.vocab = res.merged;
+        refreshHeaderAndStats();
+        refreshNotebookStudioSafe();
+        renderVocabList();
+        if (state.currentWord) updateBookmarkButtonUI(state.currentWord.w);
+        ensurePersonalNotebookExercises().catch(() => {});
       })
       .catch(() => {});
   }

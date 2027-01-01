@@ -35,6 +35,8 @@ export {
   USER_SYNC_KEY_STORAGE_KEY,
 };
 
+export const VAULT_META_STORAGE_KEY = 'hancidian_vault_meta_v8';
+
 const STORAGE_KEYS = {
   VOCAB: 'alibaba_hanzii_vocab_v1',
   SETTINGS: 'alibaba_hanzii_settings_v1',
@@ -44,6 +46,7 @@ const STORAGE_KEYS = {
   CUSTOM_NOTEBOOKS: CUSTOM_NOTEBOOKS_STORAGE_KEY,
   PENDING_SYNC: PENDING_SYNC_QUEUE_STORAGE_KEY,
   SYNC_KEY: USER_SYNC_KEY_STORAGE_KEY,
+  VAULT_META: VAULT_META_STORAGE_KEY,
 };
 
 export const USER_IDENTITY_STORAGE_KEY = STORAGE_KEYS.USER_IDENTITY;
@@ -125,6 +128,13 @@ function safeStorageSet(key, val) {
 export function _resetCloudSyncMemoryForTests() {
   _memoryStorage.clear();
   _flushInProgress = false;
+  try {
+    if (hasBrowserLocalStorage() && typeof globalThis.localStorage.removeItem === 'function') {
+      globalThis.localStorage.removeItem(STORAGE_KEYS.VAULT_META);
+    }
+  } catch {
+    // ignore
+  }
 }
 
 function stripVietnameseAccents(str) {
@@ -928,6 +938,39 @@ function isCloudSyncExplicitlyDisabled(settings) {
   return hasExplicitEmptyBridge;
 }
 
+function getRespHeader(resp, name) {
+  if (!resp || !resp.headers) return '';
+  if (typeof resp.headers.get === 'function') {
+    return String(resp.headers.get(name) || '');
+  }
+  const direct = resp.headers[name] ?? resp.headers[name.toLowerCase()];
+  return direct ? String(direct) : '';
+}
+
+export function loadVaultMeta() {
+  const raw = safeStorageGet(STORAGE_KEYS.VAULT_META, null);
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    email: String(raw.email || '').trim().toLowerCase(),
+    etag: String(raw.etag || '').trim(),
+    updatedAt: String(raw.updatedAt || '').trim(),
+    count: Number.isFinite(Number(raw.count)) ? Number(raw.count) : 0,
+  };
+}
+
+function saveVaultMeta({ email, etag, updatedAt, count } = {}) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const meta = {
+    email: cleanEmail,
+    etag: String(etag || '').trim(),
+    updatedAt: String(updatedAt || '').trim(),
+    count: Number.isFinite(Number(count)) ? Number(count) : 0,
+  };
+  safeStorageSet(STORAGE_KEYS.VAULT_META, meta);
+  return meta;
+}
+
 function resolveVaultSyncUrl(settings, identityMaybe = null) {
   if (isCloudSyncExplicitlyDisabled(settings)) return '';
   const identity = identityMaybe || resolveIdentityForRequest(settings);
@@ -1078,6 +1121,17 @@ export async function pushSnapshotToCloudflareVault(words, settings = {}, opts =
   }
 
   const res = await resp.json();
+  const hdrEtag = getRespHeader(resp, 'ETag');
+  const hdrUpdatedAt = getRespHeader(resp, 'X-Vault-Updated-At');
+  const hdrWordCount = Number.parseInt(getRespHeader(resp, 'X-Vault-Word-Count'), 10);
+  saveVaultMeta({
+    email: identity.email,
+    etag: String(hdrEtag || res?.etag || '').trim(),
+    updatedAt: String(hdrUpdatedAt || res?.updated_at || payload.updated_at || '').trim(),
+    count: Number.isFinite(hdrWordCount)
+      ? hdrWordCount
+      : (Number.isFinite(Number(res?.count)) ? Number(res.count) : encoded.count),
+  });
   return {
     message: 'Đã đồng bộ đám mây',
     backend: 'cloudflare_r2_vault',
@@ -1087,23 +1141,56 @@ export async function pushSnapshotToCloudflareVault(words, settings = {}, opts =
 
 /**
  * Pulls user's compressed notebook vault from Cloudflare R2 (`GET /api/notebook/vault?email=...`).
+ * Supports smart Delta sync via `ETag` (`If-None-Match`) + HTTP 304 short-circuit.
  */
-export async function pullFromCloudflareVault(settings = {}) {
+export async function pullFromCloudflareVault(settings = {}, opts = {}) {
   const identity = resolveIdentityForRequest(settings);
   const vaultUrl = resolveVaultSyncUrl(settings, identity);
   if (!vaultUrl) {
     return { ok: false, skipped: true, reason: 'NO_VAULT_OR_EMAIL' };
   }
 
+  const localWords = loadLocalVocab();
+  const savedMeta = loadVaultMeta();
   const targetUrl = new URL(vaultUrl);
   targetUrl.searchParams.set('email', identity.email);
+
+  const reqHeaders = {
+    ...(identity.syncKey ? { 'X-Sync-Key': identity.syncKey } : {}),
+  };
+  if (
+    !opts?.force &&
+    localWords.length > 0 &&
+    savedMeta &&
+    savedMeta.email === identity.email &&
+    savedMeta.etag
+  ) {
+    reqHeaders['If-None-Match'] = savedMeta.etag;
+  }
+
   const resp = await fetch(targetUrl.toString(), {
     method: 'GET',
-    headers: {
-      ...(identity.syncKey ? { 'X-Sync-Key': identity.syncKey } : {}),
-    },
+    headers: reqHeaders,
   });
 
+  if (resp.status === 304) {
+    return {
+      ok: true,
+      unchanged: true,
+      backend: 'cloudflare_r2_vault',
+      message: 'Sổ tay đã đồng bộ mới nhất',
+      user_tab: identity.sheetTabName,
+      merged: localWords,
+      count: localWords.length,
+      stats: {
+        added: 0,
+        updated: 0,
+        unchanged: localWords.length,
+        total_active: localWords.filter((w) => w.status !== 'archived').length,
+      },
+      drive_doc_url: settings?.driveDocUrl,
+    };
+  }
   if (resp.status === 404) {
     return { ok: false, notFound: true, status: 404 };
   }
@@ -1116,7 +1203,18 @@ export async function pullFromCloudflareVault(settings = {}) {
   const remoteWords = decoded.words;
   mergeCustomNotebooksZeroWipe(decoded.customNotebooks);
 
-  const localWords = loadLocalVocab();
+  const hdrEtag = getRespHeader(resp, 'ETag');
+  const hdrUpdatedAt = getRespHeader(resp, 'X-Vault-Updated-At');
+  const hdrWordCount = Number.parseInt(getRespHeader(resp, 'X-Vault-Word-Count'), 10);
+  saveVaultMeta({
+    email: identity.email,
+    etag: String(hdrEtag || data?.etag || '').trim(),
+    updatedAt: String(hdrUpdatedAt || data?.updated_at || data?.updatedAt || '').trim(),
+    count: Number.isFinite(hdrWordCount)
+      ? hdrWordCount
+      : (Number.isFinite(Number(data?.count)) ? Number(data.count) : remoteWords.length),
+  });
+
   if (remoteWords.length === 0) {
     if (localWords.length > 0) {
       pushSnapshotToCloudflareVault(localWords, settings, { source: 'vault_backfill_local' }).catch(() => {});
@@ -1187,7 +1285,7 @@ export async function pingCloudBridge(settings) {
  * Primary: Cloudflare R2 Vault (sub-second gzipped snapshot) when email is set.
  * Fallback: Apps Script `bridgeUrl` if vault is empty/404 or email is absent.
  */
-export async function pullFromCloud(settings) {
+export async function pullFromCloud(settings, opts = {}) {
   const identity = resolveIdentityForRequest(settings);
   const vaultUrl = resolveVaultSyncUrl(settings, identity);
   const cloudUrl = resolveCloudSyncUrl(settings);
@@ -1195,7 +1293,7 @@ export async function pullFromCloud(settings) {
   // 1. Primary ultra-fast backend: Cloudflare R2 Compressed Vault
   if (vaultUrl) {
     try {
-      const vaultRes = await pullFromCloudflareVault(settings);
+      const vaultRes = await pullFromCloudflareVault(settings, opts);
       if (vaultRes && vaultRes.ok) {
         return vaultRes;
       }

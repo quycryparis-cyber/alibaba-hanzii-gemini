@@ -289,6 +289,8 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   };
 
   containerEl.classList?.remove('hidden');
+  containerEl.classList?.add('v3-visual-card');
+  containerEl.classList?.remove('is-no-photo');
   containerEl.textContent = '';
 
   // Header
@@ -397,6 +399,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
 
   function showLoadingPlaceholder(labelText = 'Đang tải ảnh thật...') {
     cardState.showingRealPhoto = false;
+    containerEl.classList?.remove('is-no-photo');
     loadingLabel.textContent = labelText;
     loadingStage.classList.remove('hidden');
     noPhotoStage.classList.add('hidden');
@@ -411,6 +414,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
 
   function showNoPhotoNote(message = 'Từ trừu tượng — bấm 🧩 Chiết tự để xem cấu tạo chữ') {
     cardState.showingRealPhoto = false;
+    containerEl.classList?.add('is-no-photo');
     loadingStage.classList.add('hidden');
     svgStage.classList.add('hidden');
     svgStage.textContent = '';
@@ -421,7 +425,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     const msgEl = createEl(doc, 'span', 'v3-visual-no-photo-text', message);
     noPhotoStage.appendChild(msgEl);
 
-    if (hasDecompSvg) {
+    if (decompSvg) {
       const goDecompBtn = createEl(doc, 'button', 'btn btn-surface-sm v3-visual-go-decomp-btn', '🧩 Xem Chiết tự');
       goDecompBtn.type = 'button';
       goDecompBtn.addEventListener('click', () => setMode('decomp'));
@@ -435,6 +439,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
 
   function showDecompLayer() {
     cardState.showingRealPhoto = false;
+    containerEl.classList?.remove('is-no-photo');
     loadingStage.classList.add('hidden');
     noPhotoStage.classList.add('hidden');
     noPhotoStage.textContent = '';
@@ -504,6 +509,7 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
         noPhotoStage.classList.add('hidden');
         svgStage.classList.add('hidden');
         photoStage.classList.remove('hidden');
+        containerEl.classList?.remove('is-no-photo');
         cardState.showingRealPhoto = true;
         setStatusMessage('');
         updateNextImageButton();

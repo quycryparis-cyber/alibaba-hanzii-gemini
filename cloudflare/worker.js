@@ -1,8 +1,9 @@
 /**
- * HanCidian v8.1.0 — Cloudflare Edge Worker
- * Pure ES Module · 0 external dependencies
+ * HanCidian v8.2.0 — Cloudflare Edge Worker
+ * Pure ES Module · 0 external dependencies (no `cloudflare:workers` import for Node test compatibility)
  * Bindings:
- *   - `TRAFFIC_KV` : KV Namespace (`HANCIDIAN_TRAFFIC_KV`) with 5-min write throttle & try/catch quota guard
+ *   - `TRAFFIC_DO` : SQLite Durable Object (`TrafficRoomDO`) for exact online_now & UTC+7 hourly reset
+ *   - `TRAFFIC_KV` : KV Namespace (`HANCIDIAN_TRAFFIC_KV`) fallback with 5-min write throttle & try/catch quota guard
  *   - `TTS_R2`     : R2 Bucket (`hancidian-audio`) read-through & write-through MP3 cache
  *   - `IMG_R2`     : R2 Bucket (`hancidian-images`) 100% Real-Photo WebP vault (`photos/`, `real_idx/`, `real_packs/`)
  *                    + private Secret-Path Compressed User Notebook Vault (`user_vaults/v1/<hmac>/notebook.json.gz`)
@@ -13,10 +14,10 @@
  *   - GET/POST     /api/translate        : CORS-safe Google Translate (`single text` OR batched `items[] <= 12` 1:1)
  *   - GET          /api/vocab-image      : 100% Real-Photo vocabulary image via R2 (`photos/` + `real_packs/` + write-through)
  *   - GET          /api/vocab-image/stats: Real-Photo vault statistics (`real_manifest.json` from `IMG_R2`)
- *   - GET/PUT/POST /api/notebook/vault   : Secret-Path HMAC-SHA256 gzipped user notebook vault (Zero-Wipe + backup)
+ *   - GET/PUT/POST /api/notebook/vault   : Secret-Path HMAC-SHA256 gzipped user notebook vault (ETag 304 + Zero-Wipe + migration)
  *   - GET          /api/image-search     : Multi-source web image resolver (Wikidata P18 -> Wikipedia zh/en/vi -> Commons -> Openverse)
  *   - GET          /api/image-proxy      : SSRF-proof HTTPS allowlisted image proxy (7d Edge Cache, <= 5 MB, image/* only)
- *   - POST         /api/traffic/enter|heartbeat, GET /api/traffic/status : KV-safe hourly traffic guard
+ *   - POST         /api/traffic/enter|heartbeat|leave, GET /api/traffic/status : DO SQLite + KV fallback traffic guard
  *   - GET          /health               : Service diagnostics & binding status
  */
 
@@ -24,6 +25,7 @@ const DEFAULT_HOURLY_CAP = 300;
 const DEFAULT_TZ_OFFSET_HOURS = 7; // Asia/Ho_Chi_Minh (UTC+7)
 const HOURLY_COUNTER_TTL_SEC = 7200;
 const ONLINE_SESSION_TTL_SEC = 180;
+const DO_ONLINE_TTL_MS = 150_000;
 const KV_WRITE_THROTTLE_MS = 5 * 60 * 1000; // Protect CF Free 1,000 KV writes/day
 
 const NEURAL_VOICE_MAP = Object.freeze({
@@ -360,13 +362,32 @@ async function safeKvPut(env, key, value, ttlSec, { throttleKey = '' } = {}) {
 }
 
 const _isolateOnlineSessions = new Map();
+let _lastIsolateSlotKey = '';
 
-function touchOnlineSession(sessionId) {
+function pruneIsolateTrafficState(currentSlotKey) {
   const now = Date.now();
-  _isolateOnlineSessions.set(sessionId, now + ONLINE_SESSION_TTL_SEC * 1000);
   for (const [k, exp] of _isolateOnlineSessions.entries()) {
     if (exp <= now) _isolateOnlineSessions.delete(k);
   }
+  if (_lastIsolateSlotKey && _lastIsolateSlotKey !== currentSlotKey) {
+    for (const k of _isolateKvCache.keys()) {
+      if ((k.startsWith('visit_count:') || k.startsWith('visit_ticket:')) && !k.includes(currentSlotKey)) {
+        _isolateKvCache.delete(k);
+      }
+    }
+    for (const k of _isolateLastKvWrite.keys()) {
+      if (!k.includes(currentSlotKey)) {
+        _isolateLastKvWrite.delete(k);
+      }
+    }
+  }
+  _lastIsolateSlotKey = currentSlotKey;
+}
+
+function touchOnlineSession(sessionId, currentSlotKey = '') {
+  const now = Date.now();
+  _isolateOnlineSessions.set(sessionId, now + ONLINE_SESSION_TTL_SEC * 1000);
+  pruneIsolateTrafficState(currentSlotKey);
   return Math.max(1, _isolateOnlineSessions.size);
 }
 
@@ -378,18 +399,23 @@ function pad2(n) {
 }
 
 function getHourSlotInfo(nowDate = new Date(), tzOffsetHours = DEFAULT_TZ_OFFSET_HOURS) {
-  const shiftedMs = nowDate.getTime() + tzOffsetHours * 3600 * 1000;
+  const nowMs = nowDate.getTime();
+  const shiftedMs = nowMs + tzOffsetHours * 3600 * 1000;
   const d = new Date(shiftedMs);
   const year = d.getUTCFullYear();
   const month = pad2(d.getUTCMonth() + 1);
   const day = pad2(d.getUTCDate());
   const hour = d.getUTCHours();
   const nextHour = hour + 1;
+  const nextHourBoundaryShifted = (Math.floor(shiftedMs / 3_600_000) + 1) * 3_600_000;
+  const resetInMs = Math.max(1, nextHourBoundaryShifted - shiftedMs);
   const minutesRemaining = Math.max(1, 60 - d.getUTCMinutes());
   return {
     key: `${year}${month}${day}${pad2(hour)}`,
     label: `${hour}h–${nextHour}h`,
     minutesRemaining,
+    serverNowMs: nowMs,
+    resetInMs,
   };
 }
 
@@ -409,8 +435,8 @@ function buildCorsHeaders(request, env) {
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Content-Encoding, X-Vault-Email, X-Word-Count, X-Sync-Key',
-    'Access-Control-Expose-Headers': 'X-Vault-Compressed-Bytes, X-Vault-Word-Count, X-Vault-Updated-At, X-Vocab-Image, X-Vocab-Cache',
+    'Access-Control-Allow-Headers': 'Content-Type, Content-Encoding, If-None-Match, X-Vault-Email, X-Word-Count, X-Sync-Key',
+    'Access-Control-Expose-Headers': 'ETag, X-Vault-Compressed-Bytes, X-Vault-Word-Count, X-Vault-Updated-At, X-Vocab-Image, X-Vocab-Cache',
     'Access-Control-Max-Age': '86400',
   };
 }
@@ -1643,6 +1669,18 @@ async function gunzipBytesWorker(gzBytes) {
   return new Uint8Array(await outPromise);
 }
 
+function matchesIfNoneMatch(ifNoneMatchHeader, etag) {
+  const raw = String(ifNoneMatchHeader || '').trim();
+  if (!raw) return false;
+  if (raw === '*') return true;
+  const normalizeTag = (t) => t.trim().replace(/^W\//i, '');
+  const targetNorm = normalizeTag(etag);
+  return raw.split(',').some((part) => {
+    const p = part.trim();
+    return p === etag || normalizeTag(p) === targetNorm;
+  });
+}
+
 async function handleNotebookVaultGet(request, url, env, corsHeaders) {
   const email = normalizeVaultEmail(url.searchParams.get('email') || request.headers.get('X-Vault-Email'));
   if (!email) {
@@ -1652,22 +1690,69 @@ async function handleNotebookVaultGet(request, url, env, corsHeaders) {
     return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND' }, 503, corsHeaders);
   }
 
-  const { primaryKey } = await resolveUserVaultKeys(email, env);
-  const obj = await env.IMG_R2.get(primaryKey);
+  const { primaryKey, backupKey } = await resolveUserVaultKeys(email, env);
+  let obj = await env.IMG_R2.get(primaryKey);
+  let legacyBytesCache = null;
+  let migratedFromLegacy = false;
+
+  const configuredSecret = String(env?.VAULT_SECRET || '').trim();
+  if (!obj && configuredSecret && configuredSecret !== DEFAULT_VAULT_SECRET) {
+    const legacyKeys = await resolveUserVaultKeys(email, { ...env, VAULT_SECRET: DEFAULT_VAULT_SECRET });
+    if (legacyKeys.primaryKey !== primaryKey) {
+      const legacyObj = await env.IMG_R2.get(legacyKeys.primaryKey);
+      if (legacyObj) {
+        legacyBytesCache = new Uint8Array(await legacyObj.arrayBuffer());
+        if (typeof env.IMG_R2.put === 'function') {
+          await env.IMG_R2.put(primaryKey, legacyBytesCache, {
+            httpMetadata: legacyObj.httpMetadata || { contentType: 'application/gzip' },
+            customMetadata: {
+              ...(legacyObj.customMetadata || {}),
+              email,
+              migratedFrom: 'default-vault-secret',
+            },
+          });
+          try {
+            const legacyPrev = await env.IMG_R2.get(legacyKeys.backupKey);
+            if (legacyPrev) {
+              const prevBytes = new Uint8Array(await legacyPrev.arrayBuffer());
+              await env.IMG_R2.put(backupKey, prevBytes, {
+                httpMetadata: legacyPrev.httpMetadata || { contentType: 'application/gzip' },
+                customMetadata: legacyPrev.customMetadata || { email },
+              });
+            }
+          } catch { /* ignore backup migration failure */ }
+        }
+        obj = legacyObj;
+        migratedFromLegacy = true;
+      }
+    }
+  }
+
   if (!obj) {
     return jsonResponse({ ok: false, error: 'VAULT_NOT_FOUND', email }, 404, corsHeaders);
   }
 
-  const rawBytes = new Uint8Array(await obj.arrayBuffer());
+  const rawBytes = legacyBytesCache || new Uint8Array(await obj.arrayBuffer());
   const wordCount = String(obj.customMetadata?.wordCount || '0');
   const updatedAt = String(obj.customMetadata?.updatedAt || '');
+  const etag = `W/"${updatedAt}|${wordCount}|${rawBytes.byteLength}"`;
   const vaultHeaders = {
     ...corsHeaders,
     'Cache-Control': 'no-store',
+    ETag: etag,
     'X-Vault-Compressed-Bytes': String(rawBytes.byteLength),
     'X-Vault-Word-Count': wordCount,
     ...(updatedAt ? { 'X-Vault-Updated-At': updatedAt } : {}),
+    ...(migratedFromLegacy ? { 'X-Vault-Migrated': '1' } : {}),
   };
+
+  const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+  if (!force && matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: vaultHeaders,
+    });
+  }
 
   const wantRaw =
     url.searchParams.get('raw') === '1' ||
@@ -1899,6 +1984,271 @@ async function handleNotebookVaultWrite(request, url, env, corsHeaders) {
 }
 
 // =============================================================================
+// SQLite Durable Object: Exact Global Traffic Counter & Online Presence (v8.2.0)
+// =============================================================================
+export class TrafficRoomDO {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.sql = ctx?.storage?.sql;
+    this._initPromise =
+      this.ctx && typeof this.ctx.blockConcurrencyWhile === 'function'
+        ? Promise.resolve(
+            this.ctx.blockConcurrencyWhile(async () => {
+              this._ensureTables();
+            }),
+          )
+        : Promise.resolve(this._ensureTables());
+  }
+
+  _ensureTables() {
+    if (!this.sql || typeof this.sql.exec !== 'function') return;
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS hourly_visits (
+         slot_key TEXT PRIMARY KEY,
+         count INTEGER NOT NULL
+       );`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS hourly_tickets (
+         slot_key TEXT NOT NULL,
+         session_id TEXT NOT NULL,
+         created_at_ms INTEGER NOT NULL,
+         PRIMARY KEY (slot_key, session_id)
+       );`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS online_sessions (
+         session_id TEXT PRIMARY KEY,
+         last_seen_ms INTEGER NOT NULL,
+         slot_key TEXT NOT NULL
+       );`,
+    );
+  }
+
+  _firstRow(query, ...params) {
+    const cursor = this.sql.exec(query, ...params);
+    if (!cursor) return null;
+    if (typeof cursor.toArray === 'function') {
+      const rows = cursor.toArray();
+      return rows.length > 0 ? rows[0] : null;
+    }
+    for (const row of cursor) {
+      return row;
+    }
+    return null;
+  }
+
+  _getCounts(slotKey) {
+    const onlineRow = this._firstRow('SELECT COUNT(*) AS cnt FROM online_sessions');
+    const onlineNow = Math.max(0, Number(onlineRow?.cnt || 0));
+    const visitRow = this._firstRow('SELECT count FROM hourly_visits WHERE slot_key = ?', slotKey);
+    const hourlyVisits = Math.max(0, Number(visitRow?.count || 0));
+    return { onlineNow, hourlyVisits };
+  }
+
+  async fetch(request) {
+    await this._initPromise;
+    const url = new URL(request.url);
+    const pathname = url.pathname.replace(/\/+$/, '') || '/';
+    const hourlyCap = Math.max(
+      1,
+      Math.floor(Number(request.headers.get('X-Hourly-Cap') ?? this.env?.HOURLY_VISIT_CAP) || DEFAULT_HOURLY_CAP),
+    );
+    const tzRaw = request.headers.get('X-Tz-Offset') ?? this.env?.TZ_OFFSET_HOURS;
+    const tzOffset =
+      tzRaw !== null && tzRaw !== undefined && String(tzRaw).trim() !== '' && Number.isFinite(Number(tzRaw))
+        ? Number(tzRaw)
+        : DEFAULT_TZ_OFFSET_HOURS;
+
+    const nowMs = Date.now();
+    const slot = getHourSlotInfo(new Date(nowMs), tzOffset);
+
+    // Prune stale sessions (150s), purge old-hour tickets, and hard-reset hourly_visits on hour boundary
+    this.sql.exec('DELETE FROM online_sessions WHERE last_seen_ms <= ?', nowMs - DO_ONLINE_TTL_MS);
+    this.sql.exec('DELETE FROM hourly_tickets WHERE slot_key != ?', slot.key);
+    this.sql.exec('DELETE FROM hourly_visits WHERE slot_key != ?', slot.key);
+
+    if (pathname === '/api/traffic/enter' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const sessionId = sanitizeSessionId(body.session_id);
+
+      this.sql.exec(
+        `INSERT INTO online_sessions (session_id, last_seen_ms, slot_key)
+         VALUES (?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET last_seen_ms = excluded.last_seen_ms, slot_key = excluded.slot_key`,
+        sessionId,
+        nowMs,
+        slot.key,
+      );
+
+      const existingTicket = this._firstRow(
+        'SELECT 1 AS ok FROM hourly_tickets WHERE slot_key = ? AND session_id = ?',
+        slot.key,
+        sessionId,
+      );
+      const { onlineNow, hourlyVisits: currentCount } = this._getCounts(slot.key);
+
+      if (existingTicket) {
+        return jsonResponse(
+          {
+            ok: true,
+            admitted: true,
+            blocked: false,
+            refreshed_without_increment: true,
+            hourly_visits: currentCount,
+            hourly_cap: hourlyCap,
+            online_now: onlineNow,
+            hour_slot: slot.key,
+            hour_label: slot.label,
+            retry_minutes: 0,
+            server_now_ms: nowMs,
+            reset_in_ms: slot.resetInMs,
+          },
+          200,
+          {},
+        );
+      }
+
+      if (currentCount >= hourlyCap) {
+        return jsonResponse(
+          {
+            ok: true,
+            admitted: false,
+            blocked: true,
+            refreshed_without_increment: false,
+            hourly_visits: currentCount,
+            hourly_cap: hourlyCap,
+            online_now: onlineNow,
+            hour_slot: slot.key,
+            hour_label: slot.label,
+            retry_minutes: slot.minutesRemaining,
+            server_now_ms: nowMs,
+            reset_in_ms: slot.resetInMs,
+          },
+          200,
+          {},
+        );
+      }
+
+      this.sql.exec(
+        `INSERT INTO hourly_visits (slot_key, count)
+         VALUES (?, 1)
+         ON CONFLICT(slot_key) DO UPDATE SET count = count + 1`,
+        slot.key,
+      );
+      this.sql.exec(
+        `INSERT OR IGNORE INTO hourly_tickets (slot_key, session_id, created_at_ms)
+         VALUES (?, ?, ?)`,
+        slot.key,
+        sessionId,
+        nowMs,
+      );
+
+      return jsonResponse(
+        {
+          ok: true,
+          admitted: true,
+          blocked: false,
+          refreshed_without_increment: false,
+          hourly_visits: currentCount + 1,
+          hourly_cap: hourlyCap,
+          online_now: onlineNow,
+          hour_slot: slot.key,
+          hour_label: slot.label,
+          retry_minutes: 0,
+          server_now_ms: nowMs,
+          reset_in_ms: slot.resetInMs,
+        },
+        200,
+        {},
+      );
+    }
+
+    if (pathname === '/api/traffic/heartbeat' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const sessionId = sanitizeSessionId(body.session_id);
+
+      this.sql.exec(
+        `INSERT INTO online_sessions (session_id, last_seen_ms, slot_key)
+         VALUES (?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET last_seen_ms = excluded.last_seen_ms, slot_key = excluded.slot_key`,
+        sessionId,
+        nowMs,
+        slot.key,
+      );
+
+      const { onlineNow, hourlyVisits } = this._getCounts(slot.key);
+      const blocked = hourlyVisits >= hourlyCap;
+      return jsonResponse(
+        {
+          ok: true,
+          online_now: onlineNow,
+          hourly_visits: hourlyVisits,
+          hourly_cap: hourlyCap,
+          blocked,
+          hour_slot: slot.key,
+          hour_label: slot.label,
+          retry_minutes: blocked ? slot.minutesRemaining : 0,
+          server_now_ms: nowMs,
+          reset_in_ms: slot.resetInMs,
+        },
+        200,
+        {},
+      );
+    }
+
+    if (pathname === '/api/traffic/leave' && request.method === 'POST') {
+      const body = await readJsonBody(request);
+      const rawSid = String(body.session_id || '').trim();
+      if (rawSid) {
+        const sessionId = sanitizeSessionId(rawSid);
+        this.sql.exec('DELETE FROM online_sessions WHERE session_id = ?', sessionId);
+      }
+      const { onlineNow, hourlyVisits } = this._getCounts(slot.key);
+      return jsonResponse(
+        {
+          ok: true,
+          left: true,
+          online_now: onlineNow,
+          hourly_visits: hourlyVisits,
+          hourly_cap: hourlyCap,
+          hour_slot: slot.key,
+          hour_label: slot.label,
+          server_now_ms: nowMs,
+          reset_in_ms: slot.resetInMs,
+        },
+        200,
+        {},
+      );
+    }
+
+    if (pathname === '/api/traffic/status' && request.method === 'GET') {
+      const { onlineNow, hourlyVisits } = this._getCounts(slot.key);
+      const blocked = hourlyVisits >= hourlyCap;
+      return jsonResponse(
+        {
+          ok: true,
+          online_now: onlineNow,
+          hourly_visits: hourlyVisits,
+          hourly_cap: hourlyCap,
+          blocked,
+          hour_slot: slot.key,
+          hour_label: slot.label,
+          retry_minutes: blocked ? slot.minutesRemaining : 0,
+          server_now_ms: nowMs,
+          reset_in_ms: slot.resetInMs,
+        },
+        200,
+        {},
+      );
+    }
+
+    return jsonResponse({ ok: false, error: 'NOT_FOUND', path: pathname }, 404, {});
+  }
+}
+
+// =============================================================================
 // Main Worker Router
 // =============================================================================
 export default {
@@ -1912,18 +2262,47 @@ export default {
     const url = new URL(request.url);
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
     const hourlyCap = Math.max(1, Math.floor(Number(env?.HOURLY_VISIT_CAP) || DEFAULT_HOURLY_CAP));
-    const tzOffset = Number.isFinite(Number(env?.TZ_OFFSET_HOURS))
-      ? Number(env.TZ_OFFSET_HOURS)
-      : DEFAULT_TZ_OFFSET_HOURS;
-    const slot = getHourSlotInfo(new Date(), tzOffset);
+    const tzRaw = env?.TZ_OFFSET_HOURS;
+    const tzOffset =
+      tzRaw !== null && tzRaw !== undefined && String(tzRaw).trim() !== '' && Number.isFinite(Number(tzRaw))
+        ? Number(tzRaw)
+        : DEFAULT_TZ_OFFSET_HOURS;
+    const nowMs = Date.now();
+    const slot = getHourSlotInfo(new Date(nowMs), tzOffset);
     const countKey = `visit_count:${slot.key}`;
 
     try {
+      if (pathname.startsWith('/api/traffic/') && env?.TRAFFIC_DO && typeof env.TRAFFIC_DO.get === 'function') {
+        const stubId = env.TRAFFIC_DO.idFromName('global_traffic_v82');
+        const stub = env.TRAFFIC_DO.get(stubId);
+        const fwdHeaders = new Headers(request.headers);
+        fwdHeaders.set('X-Hourly-Cap', String(hourlyCap));
+        fwdHeaders.set('X-Tz-Offset', String(tzOffset));
+        const fwdInit = {
+          method: request.method,
+          headers: fwdHeaders,
+        };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          fwdInit.body = await request.arrayBuffer();
+        }
+        const doResp = await stub.fetch(new Request(request.url, fwdInit));
+        const respHeaders = new Headers(doResp.headers);
+        for (const [k, v] of Object.entries(corsHeaders)) {
+          respHeaders.set(k, v);
+        }
+        return new Response(doResp.body, {
+          status: doResp.status,
+          headers: respHeaders,
+        });
+      }
+
+      pruneIsolateTrafficState(slot.key);
+
       if (pathname === '/api/traffic/enter' && request.method === 'POST') {
         const body = await readJsonBody(request);
         const sessionId = sanitizeSessionId(body.session_id);
         const ticketKey = `visit_ticket:${slot.key}:${sessionId}`;
-        const onlineNow = touchOnlineSession(sessionId);
+        const onlineNow = touchOnlineSession(sessionId, slot.key);
 
         const [rawCount, existingTicket] = await Promise.all([
           safeKvGet(env, countKey),
@@ -1944,6 +2323,8 @@ export default {
               hour_slot: slot.key,
               hour_label: slot.label,
               retry_minutes: 0,
+              server_now_ms: nowMs,
+              reset_in_ms: slot.resetInMs,
             },
             200,
             corsHeaders,
@@ -1963,6 +2344,8 @@ export default {
               hour_slot: slot.key,
               hour_label: slot.label,
               retry_minutes: slot.minutesRemaining,
+              server_now_ms: nowMs,
+              reset_in_ms: slot.resetInMs,
             },
             200,
             corsHeaders,
@@ -1986,6 +2369,8 @@ export default {
             hour_slot: slot.key,
             hour_label: slot.label,
             retry_minutes: 0,
+            server_now_ms: nowMs,
+            reset_in_ms: slot.resetInMs,
           },
           200,
           corsHeaders,
@@ -1995,7 +2380,7 @@ export default {
       if (pathname === '/api/traffic/heartbeat' && request.method === 'POST') {
         const body = await readJsonBody(request);
         const sessionId = sanitizeSessionId(body.session_id);
-        const onlineNow = touchOnlineSession(sessionId);
+        const onlineNow = touchOnlineSession(sessionId, slot.key);
         const rawCount = await safeKvGet(env, countKey);
         const hourlyVisits = Math.max(0, Number.parseInt(rawCount || '0', 10) || 0);
 
@@ -2009,6 +2394,36 @@ export default {
             hour_slot: slot.key,
             hour_label: slot.label,
             retry_minutes: hourlyVisits >= hourlyCap ? slot.minutesRemaining : 0,
+            server_now_ms: nowMs,
+            reset_in_ms: slot.resetInMs,
+          },
+          200,
+          corsHeaders,
+        );
+      }
+
+      if (pathname === '/api/traffic/leave' && request.method === 'POST') {
+        const body = await readJsonBody(request);
+        const rawSid = String(body.session_id || '').trim();
+        if (rawSid) {
+          _isolateOnlineSessions.delete(sanitizeSessionId(rawSid));
+        }
+        pruneIsolateTrafficState(slot.key);
+        const onlineNow = _isolateOnlineSessions.size;
+        const rawCount = await safeKvGet(env, countKey);
+        const hourlyVisits = Math.max(0, Number.parseInt(rawCount || '0', 10) || 0);
+
+        return jsonResponse(
+          {
+            ok: true,
+            left: true,
+            online_now: onlineNow,
+            hourly_visits: hourlyVisits,
+            hourly_cap: hourlyCap,
+            hour_slot: slot.key,
+            hour_label: slot.label,
+            server_now_ms: nowMs,
+            reset_in_ms: slot.resetInMs,
           },
           200,
           corsHeaders,
@@ -2018,7 +2433,7 @@ export default {
       if (pathname === '/api/traffic/status' && request.method === 'GET') {
         const rawCount = await safeKvGet(env, countKey);
         const hourlyVisits = Math.max(0, Number.parseInt(rawCount || '0', 10) || 0);
-        const onlineNow = Math.max(1, _isolateOnlineSessions.size);
+        const onlineNow = _isolateOnlineSessions.size;
 
         return jsonResponse(
           {
@@ -2030,6 +2445,8 @@ export default {
             hour_slot: slot.key,
             hour_label: slot.label,
             retry_minutes: hourlyVisits >= hourlyCap ? slot.minutesRemaining : 0,
+            server_now_ms: nowMs,
+            reset_in_ms: slot.resetInMs,
           },
           200,
           corsHeaders,
@@ -2073,11 +2490,14 @@ export default {
           {
             ok: true,
             service: 'hancidian-edge',
-            version: '8.1.0',
+            version: '8.2.0',
             hourly_cap: hourlyCap,
             hour_slot: slot.key,
             hour_label: slot.label,
+            server_now_ms: nowMs,
+            reset_in_ms: slot.resetInMs,
             bindings: {
+              do: Boolean(env?.TRAFFIC_DO),
               kv: Boolean(env?.TRAFFIC_KV),
               r2: Boolean(env?.TTS_R2),
               img_r2: Boolean(env?.IMG_R2),
@@ -2086,6 +2506,7 @@ export default {
             endpoints: [
               'POST /api/traffic/enter',
               'POST /api/traffic/heartbeat',
+              'POST /api/traffic/leave',
               'GET /api/traffic/status',
               'GET/POST /api/translate',
               'GET/POST /api/tts',

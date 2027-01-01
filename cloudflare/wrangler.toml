@@ -1,4 +1,4 @@
-# HanCidian v8.0.0 — Cloudflare Edge Worker Configuration
+# HanCidian v8.2.0 — Cloudflare Edge Worker Configuration
 # Live URL: https://hancidian-edge.quycryparis.workers.dev
 
 name = "hancidian-edge"
@@ -9,6 +9,14 @@ compatibility_date = "2026-12-30"
 HOURLY_VISIT_CAP = "300"
 TZ_OFFSET_HOURS = "7"
 ALLOWED_ORIGINS = "*"
+
+[[durable_objects.bindings]]
+name = "TRAFFIC_DO"
+class_name = "TrafficRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TrafficRoomDO"]
 
 [[kv_namespaces]]
 binding = "TRAFFIC_KV"

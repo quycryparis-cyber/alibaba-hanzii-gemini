@@ -1,9 +1,9 @@
 {
   "name": "alibaba-hanzii-gemini",
-  "version": "8.1.0",
+  "version": "8.2.0",
   "private": true,
   "type": "module",
-  "description": "HanCidian v8.1.0 — Tu dien Trung-Viet 78.000+ tu da nghia, Anh that WebP Cloudflare R2, So tay dam may nen Gzip, 600 de HSK 3.0 thuan Han tu & 214 Bo thu Gian-Phon",
+  "description": "HanCidian v8.2.0 — Tu dien Trung-Viet 78.333 tu da nghia, Durable Object TrafficGuard 300/gio, Anh that WebP & Neural TTS Cloudflare R2, So tay dam may ETag 304, 600 de HSK 3.0 & 214 Bo thu Gian-Phon",
   "scripts": {
     "test": "node --test tests/*.test.js",
     "verify": "node --test tests/*.test.js"
