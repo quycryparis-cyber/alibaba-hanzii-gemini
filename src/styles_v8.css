@@ -1409,6 +1409,32 @@ html[data-theme="light"] .v3-visual-no-photo,
 }
 
 @media (max-width: 767px) {
+  .nav-mobile {
+    padding: 5px 4px calc(15px + env(safe-area-inset-bottom));
+  }
+
+  .version-badge {
+    left: 10px;
+    bottom: 2px;
+    z-index: 60;
+    font-size: 9px;
+    line-height: 1.1;
+    padding: 0 4px;
+    background: transparent;
+    border-color: transparent;
+    opacity: 0.82;
+  }
+
+  .detail-head-card {
+    padding: 12px 14px;
+    margin-bottom: 8px;
+  }
+
+  .detail-meta-block {
+    padding: 8px 12px;
+    margin-bottom: 8px;
+  }
+
   .v3-visual-card {
     padding: 10px 12px;
     margin-bottom: 10px;
