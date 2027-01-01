@@ -743,6 +743,7 @@ const state = {
   colloquialList: [],
   colloquialCategories: [],
   colloquialMeta: null,
+  heritageSupplementMap: {},
   v8Loaded: false,
   v8Promise: null,
   v8BaseUrl: null,
@@ -1233,11 +1234,14 @@ function buildSearchRecordFromV8Entry(w, entry, kind, idx) {
   const viClean = cleanViForSearch(vi);
   const isIdiom = kind === 'idiom';
   const isColloquial = kind === 'colloquial_curated' || kind === 'colloquial_mined';
+  const isHeritage = kind === 'heritage_supplement';
   const rank = kind === 'colloquial_curated'
     ? 6000 + idx
     : isIdiom
       ? (entry?.origin_hint ? 12000 + idx : 18000 + idx)
-      : 22000 + idx;
+      : isHeritage
+        ? 14000 + idx
+        : 22000 + idx;
 
   return {
     w: word,
@@ -1340,6 +1344,11 @@ function mergeV8EntriesIntoSearchIndex() {
     mergeEntry(k, v, 'colloquial_mined', idx);
     idx += 1;
   }
+  idx = 0;
+  for (const [k, v] of Object.entries(state.heritageSupplementMap || {})) {
+    mergeEntry(k, v, 'heritage_supplement', idx);
+    idx += 1;
+  }
 
   if (added > 0) {
     invalidateDerivedCaches();
@@ -1439,6 +1448,7 @@ export function _hydrateV8LexiconData({
   colloquial2027,
   grammarCurated,
   corpusExIndex,
+  heritageSupplement,
 } = {}) {
   let hydratedAny = false;
 
@@ -1489,6 +1499,14 @@ export function _hydrateV8LexiconData({
     if (okC) hydratedAny = true;
   }
 
+  if (heritageSupplement && typeof heritageSupplement === 'object') {
+    const entries = heritageSupplement.entries && typeof heritageSupplement.entries === 'object'
+      ? heritageSupplement.entries
+      : heritageSupplement;
+    state.heritageSupplementMap = entries;
+    if (Object.keys(entries).length > 0) hydratedAny = true;
+  }
+
   const addedToSearch = mergeV8EntriesIntoSearchIndex();
   if (hydratedAny) {
     state.v8Loaded = true;
@@ -1515,12 +1533,13 @@ export async function ensureV8LexiconLoaded(baseUrl = state.baseUrl) {
 
   state.v8BaseUrl = v8Base;
   state.v8Promise = (async () => {
-    const [polyRes, idiomsRes, colloqRes, gramRes, corpusRes] = await Promise.allSettled([
+    const [polyRes, idiomsRes, colloqRes, gramRes, corpusRes, heritageRes] = await Promise.allSettled([
       safeFetchJson(`${v8Base}/polysemy_deep.json`),
       safeFetchJson(`${v8Base}/idioms_dict.json`),
       safeFetchJson(`${v8Base}/colloquial_2027.json`),
       safeFetchJson(`${v8Base}/grammar_curated.json`),
       safeFetchJson(`${v8Base}/corpus_ex_index.json`),
+      safeFetchJson(`${v8Base}/heritage_supplement_300.json`),
     ]);
 
     const res = _hydrateV8LexiconData({
@@ -1529,6 +1548,7 @@ export async function ensureV8LexiconLoaded(baseUrl = state.baseUrl) {
       colloquial2027: colloqRes.status === 'fulfilled' ? colloqRes.value : null,
       grammarCurated: gramRes.status === 'fulfilled' ? gramRes.value : null,
       corpusExIndex: corpusRes.status === 'fulfilled' ? corpusRes.value : null,
+      heritageSupplement: heritageRes.status === 'fulfilled' ? heritageRes.value : null,
     });
     state.v8Promise = null;
     return { ...res, cached: false };
@@ -1537,10 +1557,15 @@ export async function ensureV8LexiconLoaded(baseUrl = state.baseUrl) {
   return state.v8Promise;
 }
 
+function countHeritageSupplement() {
+  return Object.keys(state.heritageSupplementMap || {}).length;
+}
+
 /**
- * Returns statistics for HanCidian v8.0.0 Lexicon datasets.
+ * Returns statistics for HanCidian v8.0.0–v8.3.0 Lexicon datasets.
  */
 export function getV8LexiconStats() {
+  const heritageCount = countHeritageSupplement();
   return {
     v8_loaded: state.v8Loaded,
     total_indexed_words: state.searchRecords.length,
@@ -1552,6 +1577,8 @@ export function getV8LexiconStats() {
     grammar_curated_count: state.grammarCuratedCount,
     corpus_ex_indexed_words: state.corpusExIndexedWords,
     corpus_ex_unique_sentences: state.corpusExUniqueSentences,
+    heritage_supplement_count: heritageCount,
+    total_catalog_words: Math.max(state.searchRecords.length, state.v8Loaded ? 78333 + heritageCount : 0),
   };
 }
 
@@ -2036,6 +2063,7 @@ export async function initDictionary(baseUrl = './data/dict') {
       colloqRes,
       gramRes,
       corpusRes,
+      heritageRes,
     ] = await Promise.allSettled([
       safeFetchJson(`${cleanBase}/meta.json`),
       safeFetchJson(`${cleanBase}/search_index.json`),
@@ -2049,6 +2077,7 @@ export async function initDictionary(baseUrl = './data/dict') {
       safeFetchJson(`${v8Base}/colloquial_2027.json`),
       safeFetchJson(`${v8Base}/grammar_curated.json`),
       safeFetchJson(`${v8Base}/corpus_ex_index.json`),
+      safeFetchJson(`${v8Base}/heritage_supplement_300.json`),
     ]);
 
     const meta = metaRes.status === 'fulfilled' ? metaRes.value : null;
@@ -2063,6 +2092,7 @@ export async function initDictionary(baseUrl = './data/dict') {
     const colloquial2027 = colloqRes.status === 'fulfilled' ? colloqRes.value : null;
     const grammarCurated = gramRes.status === 'fulfilled' ? gramRes.value : null;
     const corpusExIndex = corpusRes.status === 'fulfilled' ? corpusRes.value : null;
+    const heritageSupplement = heritageRes.status === 'fulfilled' ? heritageRes.value : null;
 
     if (meta && typeof meta === 'object') state.meta = meta;
     if (radicals && typeof radicals === 'object') rebuildRadicalMaps(radicals);
@@ -2079,13 +2109,14 @@ export async function initDictionary(baseUrl = './data/dict') {
     if (synAntMap && typeof synAntMap === 'object') {
       hydrateSynAntMap(synAntMap);
     }
-    if (polysemyDeep || idiomsDict || colloquial2027 || grammarCurated || corpusExIndex) {
+    if (polysemyDeep || idiomsDict || colloquial2027 || grammarCurated || corpusExIndex || heritageSupplement) {
       _hydrateV8LexiconData({
         polysemyDeep,
         idiomsDict,
         colloquial2027,
         grammarCurated,
         corpusExIndex,
+        heritageSupplement,
       });
     }
 
@@ -2131,6 +2162,7 @@ export function _hydrateDictionaryData({
   colloquial2027,
   grammarCurated,
   corpusExIndex,
+  heritageSupplement,
 } = {}) {
   cancelIdleExtLoad();
   if (meta !== undefined) state.meta = meta;
@@ -2163,13 +2195,14 @@ export function _hydrateDictionaryData({
       state.shardCache.set(`${state.baseUrl}::${hex}`, obj);
     }
   }
-  if (polysemyDeep || idiomsDict || colloquial2027 || grammarCurated || corpusExIndex) {
+  if (polysemyDeep || idiomsDict || colloquial2027 || grammarCurated || corpusExIndex || heritageSupplement) {
     _hydrateV8LexiconData({
       polysemyDeep,
       idiomsDict,
       colloquial2027,
       grammarCurated,
       corpusExIndex,
+      heritageSupplement,
     });
   }
   state.initialized = true;
@@ -2227,6 +2260,7 @@ export function _resetDictionaryForTests() {
   state.colloquialList = [];
   state.colloquialCategories = [];
   state.colloquialMeta = null;
+  state.heritageSupplementMap = {};
   state.v8Loaded = false;
   state.v8Promise = null;
   state.v8BaseUrl = null;
@@ -3343,27 +3377,30 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
   let shardEntry = shard && typeof shard === 'object' ? shard[key] || null : null;
   let curatedEntry = state.curatedRich[key] || null;
   let idiomEntry = state.idiomsMap[key] || null;
+  let heritageEntry = (state.heritageSupplementMap && state.heritageSupplementMap[key]) || null;
   let colloqCuratedEntry = state.colloquialCuratedMap[key] || null;
   let colloqMinedEntry = state.colloquialMinedMap[key] || null;
   let polyEntry = state.polysemyDeepMap[key] || null;
 
   // Fallback to rawKey if it exists verbatim while simplified form does not
-  if (!shardEntry && !curatedEntry && !idiomEntry && !colloqCuratedEntry && !colloqMinedEntry && !polyEntry && rawKey !== simpKey) {
+  if (!shardEntry && !curatedEntry && !idiomEntry && !heritageEntry && !colloqCuratedEntry && !colloqMinedEntry && !polyEntry && rawKey !== simpKey) {
     const rawCurated = state.curatedRich[rawKey] || null;
     const rawIdiom = state.idiomsMap[rawKey] || null;
+    const rawHeritage = (state.heritageSupplementMap && state.heritageSupplementMap[rawKey]) || null;
     const rawColloqCurated = state.colloquialCuratedMap[rawKey] || null;
     const rawColloqMined = state.colloquialMinedMap[rawKey] || null;
     const rawPoly = state.polysemyDeepMap[rawKey] || null;
     const rawShardHex = fnv1aShardHex(rawKey);
     const rawShard = rawShardHex === shardHex ? shard : await fetchShard(rawShardHex, cleanBase);
     const rawShardEntry = rawShard && typeof rawShard === 'object' ? rawShard[rawKey] || null : null;
-    if (rawCurated || rawShardEntry || rawIdiom || rawColloqCurated || rawColloqMined || rawPoly) {
+    if (rawCurated || rawShardEntry || rawIdiom || rawHeritage || rawColloqCurated || rawColloqMined || rawPoly) {
       key = rawKey;
       shardHex = rawShardHex;
       shard = rawShard;
       shardEntry = rawShardEntry;
       curatedEntry = rawCurated;
       idiomEntry = rawIdiom;
+      heritageEntry = rawHeritage;
       colloqCuratedEntry = rawColloqCurated;
       colloqMinedEntry = rawColloqMined;
       polyEntry = rawPoly;
@@ -3384,7 +3421,7 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
   const syntheticPy = charBreakdown.map((c) => c.py).filter(Boolean).join(' ');
 
   const foundInAnySource = Boolean(
-    shardEntry || curatedEntry || idiomEntry || colloqEntry || polyEntry || notebookEntry || aiCached || indexedEntry
+    shardEntry || curatedEntry || idiomEntry || heritageEntry || colloqEntry || polyEntry || notebookEntry || aiCached || indexedEntry
   );
 
   // Merge base -> index -> notebook -> v8 -> curated -> AI cache
@@ -3392,6 +3429,7 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
     curatedEntry?.tr ||
     colloqCuratedEntry?.tr ||
     idiomEntry?.tr ||
+    heritageEntry?.tr ||
     shardEntry?.tr ||
     colloqMinedEntry?.tr ||
     notebookEntry?.traditional ||
@@ -3403,6 +3441,7 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
       curatedEntry?.py ||
       colloqCuratedEntry?.py ||
       idiomEntry?.py ||
+      heritageEntry?.py ||
       shardEntry?.py ||
       colloqMinedEntry?.py ||
       indexedEntry?.py ||
@@ -3416,6 +3455,7 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
       curatedEntry?.hv ||
       colloqCuratedEntry?.hv ||
       idiomEntry?.hv ||
+      heritageEntry?.hv ||
       shardEntry?.hv ||
       colloqMinedEntry?.hv ||
       indexedEntry?.hv ||
@@ -3423,14 +3463,15 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
       aiCached?.hv ||
       syntheticHv ||
       '',
-    rad: curatedEntry?.rad || shardEntry?.rad || syntheticRad || '',
-    hsk: curatedEntry?.hsk || shardEntry?.hsk || indexedEntry?.hsk || aiCached?.hsk || '',
-    tocfl: curatedEntry?.tocfl || shardEntry?.tocfl || aiCached?.tocfl || '',
+    rad: curatedEntry?.rad || heritageEntry?.rad || shardEntry?.rad || syntheticRad || '',
+    hsk: curatedEntry?.hsk || heritageEntry?.hsk || shardEntry?.hsk || indexedEntry?.hsk || aiCached?.hsk || '',
+    tocfl: curatedEntry?.tocfl || heritageEntry?.tocfl || shardEntry?.tocfl || aiCached?.tocfl || '',
     rank: curatedEntry?.rank || shardEntry?.rank || indexedEntry?.rank || 0,
     vi:
       curatedEntry?.vi ||
       colloqCuratedEntry?.vi ||
       idiomEntry?.vi ||
+      heritageEntry?.vi ||
       shardEntry?.vi ||
       colloqMinedEntry?.vi ||
       indexedEntry?.vi ||
@@ -3490,10 +3531,17 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
     if (colloqEntry.cat) merged.cat = String(colloqEntry.cat);
   }
 
+  if (heritageEntry) {
+    merged.is_heritage = true;
+    if (!merged.cat && heritageEntry.cat) merged.cat = String(heritageEntry.cat);
+    if (!merged.origin_hint && heritageEntry.origin_hint) merged.origin_hint = String(heritageEntry.origin_hint);
+    merged.source_tag = String(heritageEntry.source_tag || 'heritage_supplement_v83');
+  }
+
   // Polyphones list
   const pySet = new Set();
   if (merged.py) pySet.add(merged.py);
-  for (const list of [curatedEntry?.pys, polyEntry?.pys, shardEntry?.pys, aiCached?.pys]) {
+  for (const list of [curatedEntry?.pys, polyEntry?.pys, heritageEntry?.pys, shardEntry?.pys, aiCached?.pys]) {
     if (Array.isArray(list)) list.filter(Boolean).forEach((p) => pySet.add(String(p)));
   }
   if (Array.isArray(polyEntry?.senses)) {
@@ -3504,7 +3552,7 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
   }
   merged.pys = Array.from(pySet);
 
-  // Base POS definitions (preserving curated -> AI -> colloquial curated -> idiom -> shard -> notebook -> synthetic)
+  // Base POS definitions (preserving curated -> AI -> colloquial curated -> idiom -> heritage -> shard -> notebook -> synthetic)
   let basePosDefs = [];
   if (Array.isArray(curatedEntry?.pos_defs) && curatedEntry.pos_defs.length > 0) {
     basePosDefs = curatedEntry.pos_defs;
@@ -3514,6 +3562,8 @@ export async function lookupWordFull(hanzi, baseUrl = './data/dict') {
     basePosDefs = colloqCuratedEntry.pos_defs;
   } else if (Array.isArray(idiomEntry?.pos_defs) && idiomEntry.pos_defs.length > 0) {
     basePosDefs = idiomEntry.pos_defs;
+  } else if (Array.isArray(heritageEntry?.pos_defs) && heritageEntry.pos_defs.length > 0) {
+    basePosDefs = heritageEntry.pos_defs;
   } else if (Array.isArray(shardEntry?.pos_defs) && shardEntry.pos_defs.length > 0) {
     basePosDefs = shardEntry.pos_defs;
   } else if (colloqMinedEntry?.vi) {

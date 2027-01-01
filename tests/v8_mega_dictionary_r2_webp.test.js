@@ -401,18 +401,18 @@ test('v8.7 Version sync v8.0.0, SW precache/R2 cache, .gitignore .wrangler & sty
   const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
   const stylesV8 = fs.readFileSync(path.join(ROOT, 'src/styles_v8.css'), 'utf8');
 
-  assert.equal(versionJson.version, 'v8.2.0');
+  assert.equal(versionJson.version, 'v8.3.0');
   assert.ok(typeof versionJson.updated_at === 'string' && versionJson.updated_at.length > 0);
   assert.ok(typeof versionJson.notes === 'string' && versionJson.notes.length > 0);
-  assert.equal(pkg.version, '8.2.0');
+  assert.equal(pkg.version, '8.3.0');
 
-  assert.match(html, /styles_v8\.css\?v=8\.2\.0/);
-  assert.match(html, /src\/app\.js\?v=8\.2\.0/);
-  assert.match(html, /id="appVersionBadge"[^>]*>v8\.2\.0</);
+  assert.match(html, /styles_v8\.css\?v=8\.3\.0/);
+  assert.match(html, /src\/app\.js\?v=8\.3\.0/);
+  assert.match(html, /id="appVersionBadge"[^>]*>v8\.3\.0</);
 
-  assert.match(sw, /APP_VERSION\s*=\s*'v8\.2\.0'/);
-  assert.match(sw, /hancidian-v8\.2\.0/);
-  assert.match(sw, /hancidian-content-v8\.2\.0/);
+  assert.match(sw, /APP_VERSION\s*=\s*'v8\.3\.0'/);
+  assert.match(sw, /hancidian-v8\.3\.0/);
+  assert.match(sw, /hancidian-content-v8\.3\.0/);
   assert.match(sw, /\.\/src\/styles_v8\.css/);
   assert.match(sw, /\.\/src\/services\/sense_example_engine\.js/);
   assert.match(sw, /\.\/src\/services\/grammar_realism_engine\.js/);

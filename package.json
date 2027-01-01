@@ -1,6 +1,6 @@
 {
   "name": "alibaba-hanzii-gemini",
-  "version": "8.2.0",
+  "version": "8.3.0",
   "private": true,
   "type": "module",
   "description": "HanCidian v8.2.0 — Tu dien Trung-Viet 78.333 tu da nghia, Durable Object TrafficGuard 300/gio, Anh that WebP & Neural TTS Cloudflare R2, So tay dam may ETag 304, 600 de HSK 3.0 & 214 Bo thu Gian-Phon",

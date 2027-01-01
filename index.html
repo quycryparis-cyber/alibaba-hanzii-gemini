@@ -6,15 +6,15 @@
   <meta name="theme-color" content="#0D9488" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>HanCidian 汉典 — Từ điển Trung–Việt 72.000 từ · 600 Đề HSK 3.0 · 1.600 Chủ đề</title>
+  <title>HanCidian 汉典 — Từ điển Trung–Việt 78.633 từ · Lịch sử Chữ viết &amp; Điển tích · 600 Đề HSK 3.0</title>
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="stylesheet" href="./src/styles.css?v=8.2.0" />
-  <link rel="stylesheet" href="./src/styles_v3.css?v=8.2.0" />
-  <link rel="stylesheet" href="./src/styles_v4_hancidian.css?v=8.2.0" />
-  <link rel="stylesheet" href="./src/styles_v6_tet2027.css?v=8.2.0" />
-  <link rel="stylesheet" href="./src/styles_v7.css?v=8.2.0" />
-  <link rel="stylesheet" href="./src/styles_v8.css?v=8.2.0" />
+  <link rel="stylesheet" href="./src/styles.css?v=8.3.0" />
+  <link rel="stylesheet" href="./src/styles_v3.css?v=8.3.0" />
+  <link rel="stylesheet" href="./src/styles_v4_hancidian.css?v=8.3.0" />
+  <link rel="stylesheet" href="./src/styles_v6_tet2027.css?v=8.3.0" />
+  <link rel="stylesheet" href="./src/styles_v7.css?v=8.3.0" />
+  <link rel="stylesheet" href="./src/styles_v8.css?v=8.3.0" />
   <script defer src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js"></script>
 </head>
 <body>
@@ -30,7 +30,7 @@
             <h1 class="brand-title">HanCidian</h1>
             <span class="hc-brand-cn">汉典</span>
           </div>
-          <p class="brand-sub"><span id="topDictCount">72.000 từ</span> · 600 Đề HSK 3.0 · 1.600 Chủ đề</p>
+          <p class="brand-sub"><span id="topDictCount">78.633 từ</span> · 600 Đề HSK 3.0 · 1.600 Chủ đề</p>
         </div>
       </button>
 
@@ -81,7 +81,7 @@
                 <span id="homeUserName" class="greeting-name">Người học</span>
                 <span class="edit-hint">✎</span>
               </div>
-              <span id="dictStatusPill" class="dict-status-pill">72.000 từ Trung–Việt</span>
+              <span id="dictStatusPill" class="dict-status-pill">78.633 từ Trung–Việt</span>
             </div>
           </button>
 
@@ -413,6 +413,9 @@
           <!-- Collapsible POS Definition Blocks (4+ inline examples open) -->
           <div id="detailPosDefs" class="detail-sections"></div>
 
+          <!-- Lịch sử Chữ viết 6 Triều đại, Diễn biến Ý nghĩa & Điển tích (HanCidian v8.3.0) -->
+          <div id="detailHistoryCard" class="detail-section-wrap hc-history-card"></div>
+
           <!-- Inline Cách dùng & Ngữ pháp cốt lõi (HanCidian v4.0.0) -->
           <div id="detailInlineGrammar" class="hc-inline-grammar-card hidden"></div>
 
@@ -484,6 +487,7 @@
               <button id="btnDetailHwSpeak" class="btn btn-surface" type="button">Nghe đọc</button>
             </div>
           </div>
+          <div id="detailHanziHistoryMount" class="detail-section-wrap hc-history-card"></div>
           <div id="detailCharBreakdown" class="breakdown-grid"></div>
         </div>
 
@@ -1498,8 +1502,8 @@
   </div>
 
   <!-- Mandatory Bottom-Left Version Badge (pointer-events: none, hidden on print, zero nav overlap) -->
-  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v8.2.0</div>
+  <div id="appVersionBadge" class="version-badge" aria-hidden="true">v8.3.0</div>
 
-  <script type="module" src="./src/app.js?v=8.2.0"></script>
+  <script type="module" src="./src/app.js?v=8.3.0"></script>
 </body>
 </html>

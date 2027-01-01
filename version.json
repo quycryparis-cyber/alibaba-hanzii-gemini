@@ -1,7 +1,7 @@
 {
-  "version": "v8.2.0",
-  "batch": "8.2-durable-object-traffic-r2-mega-notebook-60fps",
+  "version": "v8.3.0",
+  "batch": "8.3-etymology-78633-six-eras-semantic-allusions",
   "app_name": "HanCidian 汉典",
-  "updated_at": "2027-01-01T16:20:00+07:00",
-  "notes": "HanCidian v8.2.0: Đo chính xác tuyệt đối số người đang học & reset cứng mỗi giờ UTC+7 (Durable Object TrafficRoomDO + sendBeacon), ETag 304 delta sync + lọc Sổ tay 8.527 từ 60fps, đưa Ảnh thật lên đầu thẻ từ, mở rộng kho Ảnh thật WebP & Giọng Neural R2, bật VAULT_SECRET thực và dọn sạch 368 MB tmp cục bộ."
+  "updated_at": "2027-01-01T18:10:00+07:00",
+  "notes": "HanCidian v8.3.0: Mở rộng trọn bộ 78.633 từ độc nhất (+300 thành ngữ & từ cổ thực chứng), tích hợp Lịch sử Chữ viết 6 Triều đại (Giáp cốt Thương → Kim văn Chu → Tiểu triện Tần–Hán → Lệ thư Hán → Chính khải Đường–Tống → Hiện đại) qua font cổ & thác bản SVG CC0 trên Cloudflare R2, Dòng thời gian phát triển ý nghĩa 3 chặng (cổ → nay) và Điển tích/Biến cố lịch sử thực chứng không sót từ nào."
 }

@@ -99,6 +99,8 @@ async function main() {
   const colloquial2027 = readJson(path.join(DICT_V8_DIR, 'colloquial_2027.json'));
   const grammarCurated = readJson(path.join(DICT_V8_DIR, 'grammar_curated.json'));
   const corpusExIndex = readJson(path.join(DICT_V8_DIR, 'corpus_ex_index.json'));
+  const heritageSuppPath = path.join(DICT_V8_DIR, 'heritage_supplement_300.json');
+  const heritageSupplement = fs.existsSync(heritageSuppPath) ? readJson(heritageSuppPath) : null;
 
   // 3. Hydrate dict_engine + sense_example_engine + grammar_realism_engine
   _resetDictionaryForTests();
@@ -119,12 +121,14 @@ async function main() {
     colloquial2027,
     grammarCurated,
     corpusExIndex,
+    heritageSupplement,
   });
 
   const polyEntries = polysemyDeep.entries || {};
   const idiomEntries = idiomsDict.entries || {};
   const colloqCuratedEntries = colloquial2027.curated || {};
   const colloqMinedEntries = colloquial2027.mined_colloquial || {};
+  const heritageEntries = heritageSupplement?.entries || {};
 
   // 4. Build union of 100% unique words across ALL datasets (ZERO sampling!)
   const allWordKeys = new Set();
@@ -134,6 +138,7 @@ async function main() {
   for (const k of Object.keys(colloqCuratedEntries)) allWordKeys.add(k);
   for (const k of Object.keys(colloqMinedEntries)) allWordKeys.add(k);
   for (const k of Object.keys(polyEntries)) allWordKeys.add(k);
+  for (const k of Object.keys(heritageEntries)) allWordKeys.add(k);
 
   const loadMs = performance.now() - tStart;
   const tAuditStart = performance.now();

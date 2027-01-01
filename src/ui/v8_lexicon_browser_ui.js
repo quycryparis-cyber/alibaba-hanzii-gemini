@@ -491,8 +491,9 @@ export function renderIdiomsExplorer(mountEl, hostAdapter = {}) {
       body.appendChild(createEl(doc, 'div', 'v8-lex-meaning vp-vi', truncateText(fig || literal || fallbackVi, 110)));
     }
 
-    if (item.origin_hint) {
-      body.appendChild(createEl(doc, 'div', 'v8-lex-hint', `📜 ${truncateText(item.origin_hint, 68)}`));
+    const originHint = String(item.origin_hint || '').trim();
+    if (originHint) {
+      body.appendChild(createEl(doc, 'div', 'v8-lex-hint', `📜 ${truncateText(originHint, 68)}`));
     }
 
     const footer = createEl(doc, 'div', 'v8-lex-card-foot');
@@ -505,7 +506,7 @@ export function renderIdiomsExplorer(mountEl, hostAdapter = {}) {
         senseCount > 1 ? `${senseCount} nghĩa · 10+ ví dụ/nghĩa` : '10+ ví dụ/nghĩa',
       ),
     );
-    footer.appendChild(createEl(doc, 'span', 'v8-lex-open-cta', 'Chi tiết →'));
+    footer.appendChild(createEl(doc, 'span', 'v8-lex-open-cta', '📜 Lịch sử & Chi tiết →'));
     body.appendChild(footer);
 
     card.appendChild(body);

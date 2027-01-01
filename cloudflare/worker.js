@@ -1,24 +1,28 @@
 /**
- * HanCidian v8.2.0 — Cloudflare Edge Worker
+ * HanCidian v8.3.0 — Cloudflare Edge Worker
  * Pure ES Module · 0 external dependencies (no `cloudflare:workers` import for Node test compatibility)
  * Bindings:
  *   - `TRAFFIC_DO` : SQLite Durable Object (`TrafficRoomDO`) for exact online_now & UTC+7 hourly reset
  *   - `TRAFFIC_KV` : KV Namespace (`HANCIDIAN_TRAFFIC_KV`) fallback with 5-min write throttle & try/catch quota guard
  *   - `TTS_R2`     : R2 Bucket (`hancidian-audio`) read-through & write-through MP3 cache
  *   - `IMG_R2`     : R2 Bucket (`hancidian-images`) 100% Real-Photo WebP vault (`photos/`, `real_idx/`, `real_packs/`)
+ *                    + Etymology v8.3 assets (`etymology_v83/fonts/`, `etymology_v83/svg_packs/`, `etymology_v83/manifest.json`)
  *                    + private Secret-Path Compressed User Notebook Vault (`user_vaults/v1/<hmac>/notebook.json.gz`)
  *
  * Endpoints:
- *   - GET/POST     /api/tts              : True Microsoft Edge Neural TTS (`zh-CN-XiaoxiaoNeural` & `zh-CN-YunxiNeural`)
- *                                          via WebSocket (`Sec-MS-GEC v2`), backed by Edge Cache + R2 `TTS_R2`
- *   - GET/POST     /api/translate        : CORS-safe Google Translate (`single text` OR batched `items[] <= 12` 1:1)
- *   - GET          /api/vocab-image      : 100% Real-Photo vocabulary image via R2 (`photos/` + `real_packs/` + write-through)
- *   - GET          /api/vocab-image/stats: Real-Photo vault statistics (`real_manifest.json` from `IMG_R2`)
- *   - GET/PUT/POST /api/notebook/vault   : Secret-Path HMAC-SHA256 gzipped user notebook vault (ETag 304 + Zero-Wipe + migration)
- *   - GET          /api/image-search     : Multi-source web image resolver (Wikidata P18 -> Wikipedia zh/en/vi -> Commons -> Openverse)
- *   - GET          /api/image-proxy      : SSRF-proof HTTPS allowlisted image proxy (7d Edge Cache, <= 5 MB, image/* only)
+ *   - GET/POST     /api/tts                       : True Microsoft Edge Neural TTS (`zh-CN-XiaoxiaoNeural` & `zh-CN-YunxiNeural`)
+ *                                                   via WebSocket (`Sec-MS-GEC v2`), backed by Edge Cache + R2 `TTS_R2`
+ *   - GET/POST     /api/translate                 : CORS-safe Google Translate (`single text` OR batched `items[] <= 12` 1:1)
+ *   - GET          /api/vocab-image               : 100% Real-Photo vocabulary image via R2 (`photos/` + `real_packs/` + write-through)
+ *   - GET          /api/vocab-image/stats         : Real-Photo vault statistics (`real_manifest.json` from `IMG_R2`)
+ *   - GET          /api/script-font/:filename     : Paleographic script fonts (`etymology_v83/fonts/*`, woff2/ttf, ETag 304)
+ *   - GET          /api/etymology/svg-pack/:pack  : Sharded etymology SVG packs (`etymology_v83/svg_packs/<hex>.json`, ETag 304)
+ *   - GET          /api/etymology/stats           : Etymology v8.3 manifest (`etymology_v83/manifest.json`)
+ *   - GET/PUT/POST /api/notebook/vault            : Secret-Path HMAC-SHA256 gzipped user notebook vault (ETag 304 + Zero-Wipe + migration)
+ *   - GET          /api/image-search              : Multi-source web image resolver (Wikidata P18 -> Wikipedia zh/en/vi -> Commons -> Openverse)
+ *   - GET          /api/image-proxy               : SSRF-proof HTTPS allowlisted image proxy (7d Edge Cache, <= 5 MB, image/* only)
  *   - POST         /api/traffic/enter|heartbeat|leave, GET /api/traffic/status : DO SQLite + KV fallback traffic guard
- *   - GET          /health               : Service diagnostics & binding status
+ *   - GET          /health                        : Service diagnostics & binding status
  */
 
 const DEFAULT_HOURLY_CAP = 300;
@@ -1984,6 +1988,145 @@ async function handleNotebookVaultWrite(request, url, env, corsHeaders) {
 }
 
 // =============================================================================
+// Route 6: Etymology v8.3.0 Assets (`IMG_R2` prefix `etymology_v83/`)
+// =============================================================================
+const ETYMOLOGY_R2_PREFIX = 'etymology_v83';
+const SCRIPT_FONT_FILENAME_RE = /^[A-Za-z0-9._-]+\.(?:woff2|ttf)$/;
+const ETYMOLOGY_SVG_PACK_RE = /^[0-9a-f]{2}\.json$/;
+
+function decodeRouteParamSafe(rawParam) {
+  try {
+    return decodeURIComponent(String(rawParam || ''));
+  } catch {
+    return null;
+  }
+}
+
+function resolveR2ObjectEtag(obj, fallbackPrefix = 'etym') {
+  if (obj?.httpEtag) return String(obj.httpEtag);
+  if (obj?.etag) return `"${String(obj.etag).replace(/^"+|"+$/g, '')}"`;
+  if (Number.isFinite(Number(obj?.size))) return `W/"${fallbackPrefix}-${Number(obj.size)}"`;
+  return '';
+}
+
+async function readR2ObjectBody(obj) {
+  if (typeof obj?.arrayBuffer === 'function') return await obj.arrayBuffer();
+  if (typeof obj?.text === 'function') return await obj.text();
+  if (typeof obj?.json === 'function') return JSON.stringify(await obj.json());
+  return '';
+}
+
+async function handleScriptFontRoute(request, rawFilename, env, corsHeaders) {
+  const filename = decodeRouteParamSafe(rawFilename);
+  if (
+    !filename ||
+    filename.includes('..') ||
+    filename.includes('/') ||
+    filename.includes('\\') ||
+    !SCRIPT_FONT_FILENAME_RE.test(filename)
+  ) {
+    return jsonResponse(
+      { ok: false, error: 'INVALID_FONT_FILENAME' },
+      400,
+      { ...corsHeaders, 'Access-Control-Allow-Origin': '*' },
+    );
+  }
+  const fontCorsHeaders = { ...corsHeaders, 'Access-Control-Allow-Origin': '*' };
+  if (!env?.IMG_R2 || typeof env.IMG_R2.get !== 'function') {
+    return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND' }, 503, fontCorsHeaders);
+  }
+
+  const obj = await env.IMG_R2.get(`${ETYMOLOGY_R2_PREFIX}/fonts/${filename}`);
+  if (!obj) {
+    return jsonResponse({ ok: false, error: 'FONT_NOT_FOUND', filename }, 404, fontCorsHeaders);
+  }
+
+  const etag = resolveR2ObjectEtag(obj, `font-${filename}`);
+  const headers = {
+    ...fontCorsHeaders,
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    ...(etag ? { ETag: etag } : {}),
+  };
+  if (etag && matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+
+  const contentType = filename.endsWith('.woff2') ? 'font/woff2' : 'font/ttf';
+  const body = await readR2ObjectBody(obj);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...headers,
+      'Content-Type': contentType,
+    },
+  });
+}
+
+async function handleEtymologySvgPackRoute(request, rawPack, env, corsHeaders) {
+  const pack = decodeRouteParamSafe(rawPack);
+  if (!pack || !ETYMOLOGY_SVG_PACK_RE.test(pack)) {
+    return jsonResponse({ ok: false, error: 'INVALID_SVG_PACK' }, 400, corsHeaders);
+  }
+  if (!env?.IMG_R2 || typeof env.IMG_R2.get !== 'function') {
+    return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND' }, 503, corsHeaders);
+  }
+
+  const obj = await env.IMG_R2.get(`${ETYMOLOGY_R2_PREFIX}/svg_packs/${pack}`);
+  if (!obj) {
+    return jsonResponse({ ok: false, error: 'SVG_PACK_NOT_FOUND', pack }, 404, corsHeaders);
+  }
+
+  const etag = resolveR2ObjectEtag(obj, `svg-${pack}`);
+  const headers = {
+    ...corsHeaders,
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    ...(etag ? { ETag: etag } : {}),
+  };
+  if (etag && matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+
+  const body = await readR2ObjectBody(obj);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json; charset=utf-8',
+    },
+  });
+}
+
+async function handleEtymologyStatsRoute(request, env, corsHeaders) {
+  if (!env?.IMG_R2 || typeof env.IMG_R2.get !== 'function') {
+    return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND' }, 503, corsHeaders);
+  }
+
+  const obj = await env.IMG_R2.get(`${ETYMOLOGY_R2_PREFIX}/manifest.json`);
+  if (!obj) {
+    return jsonResponse({ ok: false, error: 'ETYMOLOGY_MANIFEST_NOT_FOUND' }, 404, corsHeaders);
+  }
+
+  const etag = resolveR2ObjectEtag(obj, 'etym-manifest');
+  const headers = {
+    ...corsHeaders,
+    'Cache-Control': 'public, max-age=3600',
+    ...(etag ? { ETag: etag } : {}),
+  };
+  if (etag && matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+
+  const body = await readR2ObjectBody(obj);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json; charset=utf-8',
+    },
+  });
+}
+
+// =============================================================================
 // SQLite Durable Object: Exact Global Traffic Counter & Online Presence (v8.2.0)
 // =============================================================================
 export class TrafficRoomDO {
@@ -2469,6 +2612,20 @@ export default {
         return await handleVocabImageStatsRoute(request, env, ctx, corsHeaders);
       }
 
+      if (pathname.startsWith('/api/script-font/') && request.method === 'GET') {
+        const rawFilename = pathname.slice('/api/script-font/'.length);
+        return await handleScriptFontRoute(request, rawFilename, env, corsHeaders);
+      }
+
+      if (pathname.startsWith('/api/etymology/svg-pack/') && request.method === 'GET') {
+        const rawPack = pathname.slice('/api/etymology/svg-pack/'.length);
+        return await handleEtymologySvgPackRoute(request, rawPack, env, corsHeaders);
+      }
+
+      if (pathname === '/api/etymology/stats' && request.method === 'GET') {
+        return await handleEtymologyStatsRoute(request, env, corsHeaders);
+      }
+
       if (pathname === '/api/notebook/vault' && request.method === 'GET') {
         return await handleNotebookVaultGet(request, url, env, corsHeaders);
       }
@@ -2490,7 +2647,7 @@ export default {
           {
             ok: true,
             service: 'hancidian-edge',
-            version: '8.2.0',
+            version: '8.3.0',
             hourly_cap: hourlyCap,
             hour_slot: slot.key,
             hour_label: slot.label,
@@ -2512,6 +2669,9 @@ export default {
               'GET/POST /api/tts',
               'GET /api/vocab-image',
               'GET /api/vocab-image/stats',
+              'GET /api/script-font/:filename',
+              'GET /api/etymology/svg-pack/:pack',
+              'GET /api/etymology/stats',
               'GET/PUT/POST /api/notebook/vault',
               'GET /api/image-search',
               'GET /api/image-proxy',

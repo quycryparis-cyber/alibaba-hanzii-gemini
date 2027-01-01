@@ -1,14 +1,16 @@
-const APP_VERSION = 'v8.2.0';
-const CACHE_NAME = 'hancidian-v8.2.0';
-const DICT_INDEX_CACHE = 'hancidian-dict-index-v8.2.0';
-const CONTENT_CACHE = 'hancidian-content-v8.2.0';
+const APP_VERSION = 'v8.3.0';
+const CACHE_NAME = 'hancidian-v8.3.0';
+const DICT_INDEX_CACHE = 'hancidian-dict-index-v8.3.0';
+const CONTENT_CACHE = 'hancidian-content-v8.3.0';
 const VOCAB_IMAGE_CACHE = 'hancidian-vocab-images-v8.2';
+const ETYMOLOGY_CACHE = 'hancidian-etymology-v8.3';
 const DICT_SHARDS_CACHE = 'alibaba-hanzii-shards-v2';
 const PRESERVED_CACHES = new Set([
   CACHE_NAME,
   DICT_INDEX_CACHE,
   CONTENT_CACHE,
   VOCAB_IMAGE_CACHE,
+  ETYMOLOGY_CACHE,
   DICT_SHARDS_CACHE,
   'hancidian-tts-v7',
   'alibaba-hanzii-dict-v2.0.0',
@@ -43,6 +45,7 @@ const SHELL_ASSETS = [
   './src/services/dict_engine.js',
   './src/services/sense_example_engine.js',
   './src/services/grammar_realism_engine.js',
+  './src/services/etymology_engine.js',
   './src/services/display_prefs.js',
   './src/services/word_studio_engine.js',
   './src/services/procedural_exercise_engine.js',
@@ -65,6 +68,7 @@ const SHELL_ASSETS = [
   './src/ui/gmail_sync_modal.js',
   './src/ui/vanphong_badge_ui.js',
   './src/ui/v8_lexicon_browser_ui.js',
+  './src/ui/history_etymology_ui.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -91,6 +95,27 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+
+  // Cloudflare R2 ancient script fonts & SVG rubbing packs (/api/script-font/, /api/etymology/svg-pack/): immutable cache-first
+  if (
+    url.pathname.includes('/api/script-font/') ||
+    url.pathname.includes('/api/etymology/svg-pack/')
+  ) {
+    event.respondWith(
+      caches.open(ETYMOLOGY_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((resp) => {
+            if (resp && resp.status === 200) {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          });
+        })
+      )
+    );
+    return;
+  }
 
   // Cloudflare R2 100% WebP vocabulary images (/api/vocab-image): cache-first for instant repeat & offline display
   if (

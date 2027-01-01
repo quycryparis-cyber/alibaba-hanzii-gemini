@@ -111,7 +111,7 @@ test('v8.2.1 wrangler.toml binds TrafficRoomDO SQLite migration & /health report
       ALLOWED_ORIGINS: '*',
     })
   ).json();
-  assert.equal(healthWithDo.version, '8.2.0');
+  assert.equal(healthWithDo.version, '8.3.0');
   assert.equal(healthWithDo.bindings.do, true);
   assert.ok(healthWithDo.endpoints.includes('POST /api/traffic/leave'));
   assert.equal(typeof healthWithDo.server_now_ms, 'number');

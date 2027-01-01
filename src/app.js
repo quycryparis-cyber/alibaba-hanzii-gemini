@@ -1,4 +1,7 @@
 import {
+  resolveEffectiveWorkerUrl,
+} from './core/runtime_config.js';
+import {
   DEFAULT_NOTEBOOK,
   DEFAULT_NOTEBOOK_LABEL,
   exportVocabToHanziiCsv,
@@ -171,6 +174,10 @@ import {
   renderColloquial2027Explorer,
   renderIdiomsExplorer,
 } from './ui/v8_lexicon_browser_ui.js';
+import {
+  renderActiveCharHistoryPanel,
+  renderWordHistorySection,
+} from './ui/history_etymology_ui.js';
 import {
   auditChineseNaturalness,
   cleanDictGlossNatural,
@@ -846,6 +853,7 @@ function updateDictStatusPill() {
     meta?.total_entries || 0,
     meta?.indexed_entries || 0,
     v8Stats?.total_indexed_words || 0,
+    v8Stats?.total_catalog_words || 0,
   );
   const label = total >= 1000
     ? `${formatNumberVi(total)} từ Trung–Việt`
@@ -2139,6 +2147,25 @@ function renderWordDetail(w) {
   // 4. Collapsible POS Definition Blocks (guaranteed >= 4 open examples via pack.examples)
   renderPosDefinitions(w, pack);
 
+  // 4A. Lịch sử Chữ viết 6 Triều đại · Diễn biến Ý nghĩa & Điển tích (HanCidian v8.3.0)
+  const historyEl = $('detailHistoryCard');
+  if (historyEl) {
+    renderWordHistorySection(historyEl, w, {
+      baseUrl: './data/dict_v8',
+      workerUrl: resolveEffectiveWorkerUrl(),
+      activeCharIdx: state.detailHanziCharIdx || 0,
+      onRequestAiCulture: (wordObj) => {
+        const targetW = wordObj?.w || w.w;
+        switchTab('homework');
+        switchHomeworkSubpane('dynamic');
+        if ($('hwTopicSelect')) $('hwTopicSelect').value = 'custom';
+        $('hwCustomTopicWrap')?.classList.remove('hidden');
+        if ($('hwCustomTopic')) $('hwCustomTopic').value = `Văn hóa & đời sống Trung Quốc xoay quanh từ "${targetW}"`;
+        handleGenerateHomework();
+      },
+    }).catch(() => {});
+  }
+
   // 4B. Inline Cách dùng & Ngữ pháp cốt lõi Card on Tab 1 Từ vựng
   renderDetailInlineGrammar(w, pack);
 
@@ -3141,6 +3168,15 @@ function renderDetailHanziTab(w) {
   const modeTag = mode === 'traditional' ? ' · Phồn thể' : mode === 'both' ? ' · Song song' : '';
   $('detailHanziInfo').textContent = `${displayWord} • ${chars.length} chữ Hán${modeTag}`;
 
+  const syncHanziHistoryMount = (idx) => {
+    const mountEl = $('detailHanziHistoryMount');
+    if (!mountEl) return;
+    renderActiveCharHistoryPanel(mountEl, w, idx, {
+      baseUrl: './data/dict_v8',
+      workerUrl: resolveEffectiveWorkerUrl(),
+    }).catch(() => {});
+  };
+
   chars.forEach((ch, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -3150,9 +3186,12 @@ function renderDetailHanziTab(w) {
       state.detailHanziCharIdx = idx;
       pillWrap.querySelectorAll('.c-pill').forEach((b, bi) => b.classList.toggle('active', bi === idx));
       mountDetailHanziChar();
+      syncHanziHistoryMount(idx);
     });
     pillWrap.appendChild(btn);
   });
+
+  syncHanziHistoryMount(state.detailHanziCharIdx || 0);
 
   const bdGrid = $('detailCharBreakdown');
   bdGrid.innerHTML = '';
@@ -6119,13 +6158,15 @@ function bindEvents() {
   });
   $('btnDetailCulture')?.addEventListener('click', () => {
     if (!state.currentWord) return;
-    const w = state.currentWord.w;
-    switchTab('homework');
-    switchHomeworkSubpane('dynamic');
-    if ($('hwTopicSelect')) $('hwTopicSelect').value = 'custom';
-    $('hwCustomTopicWrap')?.classList.remove('hidden');
-    if ($('hwCustomTopic')) $('hwCustomTopic').value = `Văn hóa & đời sống Trung Quốc xoay quanh từ "${w}"`;
-    handleGenerateHomework();
+    switchDetailSubtab('vocab');
+    const historyEl = $('detailHistoryCard');
+    if (historyEl) {
+      historyEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      historyEl.classList.remove('hc-history-highlight');
+      void historyEl.offsetWidth;
+      historyEl.classList.add('hc-history-highlight');
+      setTimeout(() => historyEl.classList.remove('hc-history-highlight'), 1800);
+    }
   });
   $('btnDetailJumpExamples')?.addEventListener('click', () => switchDetailSubtab('examples'));
   $('btnDetailJumpPractice')?.addEventListener('click', () => switchDetailSubtab('practice'));
