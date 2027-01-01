@@ -92,6 +92,35 @@ const ABSTRACT_VI_META_RE =
 
 // Curated keyword hints for commerce, everyday, HSK core & visualizable adjectives/nouns
 const CURATED_COMMONS_HINTS = Object.freeze({
+  词典: 'dictionary book pages',
+  字典: 'Chinese dictionary book',
+  书: 'books stack library',
+  笔记本: 'notebook pen desk',
+  桌子: 'wooden table furniture',
+  椅子: 'wooden chair',
+  衣服: 'clothing wardrobe',
+  鞋子: 'shoes pair',
+  汽车: 'car sedan road',
+  自行车: 'bicycle road',
+  水: 'glass of water',
+  杯子: 'ceramic cup mug',
+  饭: 'bowl of rice',
+  菜: 'Chinese cuisine dish',
+  鱼: 'fish swimming',
+  鸟: 'bird perched branch',
+  马: 'horse running meadow',
+  牛: 'cow pasture',
+  羊: 'sheep meadow',
+  猪: 'pig farm',
+  鸡: 'chicken farm',
+  花: 'blooming flowers garden',
+  树: 'green tree nature',
+  山: 'mountain landscape',
+  河: 'river landscape',
+  海: 'ocean waves beach',
+  雨: 'rain drops window',
+  雪: 'snow winter landscape',
+  风: 'wind trees grass',
   阿里巴巴: 'Alibaba Group Hangzhou',
   供应商: 'factory warehouse manufacturing',
   采购: 'wholesale warehouse procurement',
@@ -340,20 +369,31 @@ export function isAllowedWebImageUrl(url) {
 }
 
 /**
- * Builds the live Cloudflare R2 WebP vocabulary image URL (`/api/vocab-image?w=...`)
- * covering 78,333 / 78,333 words across base lexicon, idioms, and 2027 colloquialisms.
+ * Builds the live Cloudflare R2 real-photo WebP vocabulary image URL (`/api/vocab-image?w=...`)
+ * with optional `&vi=...` context hint for on-demand write-through real photo resolution.
+ * Backward compatible when 1–3 arguments are passed.
  * @param {string} hanzi
  * @param {string|object} [workerUrl]
  * @param {string} [simplified]
+ * @param {string} [viHint]
  * @returns {string}
  */
-export function buildR2VocabImageUrl(hanzi, workerUrl = '', simplified = '') {
-  const url = resolveEffectiveVocabImageUrl(hanzi, workerUrl, simplified);
-  return url && isAllowedWebImageUrl(url) ? url : '';
+export function buildR2VocabImageUrl(hanzi, workerUrl = '', simplified = '', viHint = '') {
+  const baseUrl = resolveEffectiveVocabImageUrl(hanzi, workerUrl, simplified);
+  if (!baseUrl) return '';
+  let finalUrl = baseUrl;
+  const rawVi = String(viHint ?? '').trim();
+  if (rawVi) {
+    const cleanVi = cleanViTermForSearch(rawVi) || stripHtmlToText(rawVi, 48);
+    if (cleanVi) {
+      finalUrl = `${baseUrl}&vi=${encodeURIComponent(cleanVi)}`;
+    }
+  }
+  return isAllowedWebImageUrl(finalUrl) ? finalUrl : '';
 }
 
 /**
- * Builds the instant primary Cloudflare R2 WebP candidate object for any vocabulary item.
+ * Builds the instant primary Cloudflare R2 real-photo WebP candidate object for any vocabulary item.
  * @param {object|string} wordObj
  * @param {string|object} [workerUrl]
  * @returns {object|null}
@@ -364,11 +404,12 @@ export function buildR2VocabImageCandidate(wordObj, workerUrl = '') {
   const hanzi = String(obj.w || obj.hanzi || obj.word || '').trim();
   if (!hanzi) return null;
   const simplified = String(obj.simplified || obj.simp || '').trim();
-  const url = buildR2VocabImageUrl(hanzi, workerUrl, simplified);
+  const rawVi = String(obj.vi || obj.meaning_vi || '').trim();
+  const url = buildR2VocabImageUrl(hanzi, workerUrl, simplified, rawVi);
   if (!url) return null;
 
-  const cleanVi = stripHtmlToText(obj.vi || obj.meaning_vi || '', 96);
-  const caption = cleanVi ? `${hanzi} — ${cleanVi}` : `Minh họa WebP cho "${hanzi}"`;
+  const cleanVi = stripHtmlToText(rawVi, 96);
+  const caption = cleanVi ? `${hanzi} — ${cleanVi}` : `Ảnh thật cho "${hanzi}"`;
 
   return {
     url,
@@ -378,7 +419,7 @@ export function buildR2VocabImageCandidate(wordObj, workerUrl = '') {
     height: 200,
     title: hanzi,
     caption,
-    attribution: 'HanCidian R2 WebP Vault',
+    attribution: 'Ảnh thật · Cloudflare R2',
     source_url: '',
     page_url: '',
     source: 'r2_webp_pack',

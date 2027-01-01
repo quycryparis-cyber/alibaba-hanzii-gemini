@@ -78,41 +78,35 @@ function truncateText(text, maxLen = 88) {
 }
 
 /**
- * Generates an instant 0ms offline SVG fallback data URI for any lexicon card
- * when offline or if an image load fails.
+ * Attaches a live Cloudflare R2 real-photo WebP thumbnail with Vietnamese gloss context.
+ * If the word has no real photo (HTTP 404) or is offline, hides the thumbnail container cleanly
+ * (zero broken `<img>`, zero fake SVG cards).
  */
-function buildOfflineCardSvgUri(word, badgeLabel = 'HanCidian', accentColor = '#0D9488') {
-  const safeWord = escapeXml(truncateText(word || '汉典', 12));
-  const safeBadge = escapeXml(truncateText(badgeLabel || 'HanCidian', 20));
-  const fontSize = safeWord.length >= 6 ? 26 : (safeWord.length >= 4 ? 32 : 40);
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" width="320" height="200">` +
-    `<rect x="0" y="0" width="320" height="200" rx="14" fill="#0F172A"/>` +
-    `<rect x="6" y="6" width="308" height="188" rx="10" fill="none" stroke="${accentColor}" stroke-opacity="0.48" stroke-width="1.5"/>` +
-    `<rect x="14" y="14" width="128" height="22" rx="11" fill="${accentColor}" fill-opacity="0.22"/>` +
-    `<text x="78" y="29" text-anchor="middle" fill="#FCD34D" font-size="11" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="700">${safeBadge}</text>` +
-    `<text x="160" y="114" text-anchor="middle" fill="#F1F5F9" font-size="${fontSize}" font-family="Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif" font-weight="700">${safeWord}</text>` +
-    `</svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-function attachExplorerR2Image(imgEl, item, workerUrl, badgeLabel, accentColor) {
-  const fallbackUri = buildOfflineCardSvgUri(item.w, badgeLabel, accentColor);
-  const r2Url = buildR2VocabImageUrl(item.w, workerUrl);
-  imgEl.alt = `${item.w}${item.vi ? ` - ${truncateText(item.vi, 60)}` : ''}`;
+function attachExplorerR2Image(imgEl, thumbWrap, item, workerUrl) {
+  const viHint = String(item?.fig_vi || item?.vi || '').trim();
+  const r2Url = buildR2VocabImageUrl(item.w, workerUrl, item.simplified || '', viHint);
+  imgEl.alt = `${item.w}${viHint ? ` - ${truncateText(viHint, 60)}` : ''}`;
   imgEl.loading = 'lazy';
   imgEl.decoding = 'async';
   imgEl.referrerPolicy = 'no-referrer';
 
+  const hideThumb = () => {
+    imgEl.onerror = null;
+    try {
+      imgEl.removeAttribute('src');
+    } catch {
+      // ignore
+    }
+    const wrap = thumbWrap || imgEl.closest?.('.v8-lex-thumb-wrap');
+    wrap?.classList?.add('hidden');
+  };
+
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
   if (r2Url && !isOffline) {
-    imgEl.onerror = () => {
-      imgEl.onerror = null;
-      imgEl.src = fallbackUri;
-    };
+    imgEl.onerror = hideThumb;
     imgEl.src = r2Url;
   } else {
-    imgEl.src = fallbackUri;
+    hideThumb();
   }
 }
 
@@ -294,7 +288,7 @@ export function renderIdiomsExplorer(mountEl, hostAdapter = {}) {
 
   const heroBadges = createEl(doc, 'div', 'v8-explorer-hero-badges');
   heroBadges.appendChild(createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', '10+ ví dụ/nghĩa'));
-  heroBadges.appendChild(createEl(doc, 'span', 'hc-ex-badge', 'Ảnh WebP R2 100%'));
+  heroBadges.appendChild(createEl(doc, 'span', 'hc-ex-badge', '📷 Ảnh thật · Cloudflare R2'));
   hero.appendChild(heroCopy);
   hero.appendChild(heroBadges);
   shell.appendChild(hero);
@@ -433,11 +427,11 @@ export function renderIdiomsExplorer(mountEl, hostAdapter = {}) {
       }
     });
 
-    // R2 WebP thumbnail frame (keep unobstructed so baked-in WebP tags stay crisp)
+    // Real-photo R2 WebP thumbnail frame (hides cleanly on 404 for abstract idioms)
     const thumbWrap = createEl(doc, 'div', 'v8-lex-thumb-wrap');
     const img = doc.createElement('img');
     img.className = 'v8-lex-thumb';
-    attachExplorerR2Image(img, item, workerUrl, 'Thành ngữ 成语', '#D97706');
+    attachExplorerR2Image(img, thumbWrap, item, workerUrl);
     thumbWrap.appendChild(img);
     card.appendChild(thumbWrap);
 
@@ -718,7 +712,7 @@ export function renderColloquial2027Explorer(mountEl, hostAdapter = {}) {
 
   const heroBadges = createEl(doc, 'div', 'v8-explorer-hero-badges');
   heroBadges.appendChild(createEl(doc, 'span', 'hc-ex-badge hc-ex-badge-gold', '🆕 Cập nhật 2027'));
-  heroBadges.appendChild(createEl(doc, 'span', 'hc-ex-badge', 'Ảnh WebP R2 100%'));
+  heroBadges.appendChild(createEl(doc, 'span', 'hc-ex-badge', '📷 Ảnh thật · Cloudflare R2'));
   hero.appendChild(heroCopy);
   hero.appendChild(heroBadges);
   shell.appendChild(hero);
@@ -872,12 +866,12 @@ export function renderColloquial2027Explorer(mountEl, hostAdapter = {}) {
       }
     });
 
-    // R2 WebP thumbnail frame (keep unobstructed so baked-in WebP tags stay crisp)
+    // Real-photo R2 WebP thumbnail frame (hides cleanly on 404 for abstract expressions)
     const thumbWrap = createEl(doc, 'div', 'v8-lex-thumb-wrap');
     const img = doc.createElement('img');
     img.className = 'v8-lex-thumb';
     const is2027 = String(item.year_tag || '').includes('2027');
-    attachExplorerR2Image(img, item, workerUrl, is2027 ? 'Khẩu ngữ 2027' : 'Khẩu ngữ', '#0D9488');
+    attachExplorerR2Image(img, thumbWrap, item, workerUrl);
     thumbWrap.appendChild(img);
     card.appendChild(thumbWrap);
 

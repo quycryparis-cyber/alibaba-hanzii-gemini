@@ -14,11 +14,11 @@
  *  - 100% of question prompts, context sentences, choices, and explanations render through
  *    `appendStructuredText()` (0 raw `{{py:...}}` leaks, 0-XSS, preserves Vietnamese notes
  *    like `(bụng)` / `(nho)`).
- *  - Zero loose no-hide protection on exercise containers (only `protectPinyin: true`
- *    on actual `pinyin_tone` / `pinyinRequired` choices).
- *  - Syncs `.v3-practice-scope` + `.exercise-hide-pinyin` with `toggleHideExercisePinyin()`
- *    and `toggleHideVietnamese()` via `subscribeDisplayPrefs()` and enables click-to-peek
- *    via `bindClickToPeek(root)`.
+ *  - Pure-Chinese Exercise Lock (`.exam-pure-cn` + `data-exam-locked="1"`):
+ *    100% immune to global Hide Pinyin / Hide Vietnamese / Hide Han-Viet toggles (no inner
+ *    hide/show buttons, no click-to-peek). Pinyin is shown and locked ONLY for HSK 1–2
+ *    (or explicit `pinyin_tone` tasks); HSK 3+ and general exercises strip all Pinyin tokens
+ *    and show zero Vietnamese glosses or Han-Viet inside stems/options.
  *  - Tab 3 720k Random Studio includes official HSK 3.0 level selector (`Tất cả 72.000 từ`,
  *    `HSK 1`..`HSK 6`, `HSK 7–9`) wired directly into `buildRandomCatalogDrill({ hskLevel })`.
  */
@@ -28,14 +28,9 @@ import {
 } from '../services/cloud_sync.js';
 import {
   appendStructuredText,
-  bindClickToPeek,
   formatHanziHtml,
   getDisplayPrefs,
   refreshScriptNodesInDom,
-  subscribeDisplayPrefs,
-  toggleHideExercisePinyin,
-  toggleHideSinoVi,
-  toggleHideVietnamese,
 } from '../services/display_prefs.js';
 import {
   getDictionarySamplePool,
@@ -58,6 +53,8 @@ import { mountQuizVisualImage } from './visual_card_ui.js';
 const HANZI_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const STRUCTURED_PY_SPLIT_RE = /(\{\{py:[^}]+\}\})/g;
 const STRUCTURED_PY_SINGLE_RE = /^\{\{py:[^}]+\}\}$/;
+const PY_PAREN_WRAP_RE = /\s*\(\s*\{\{py:[^}]+\}\}\s*\)/g;
+const INLINE_NGHIA_GLOSS_RE = /\s*\(nghĩa:\s*[^)]*\)/gi;
 
 const paneCleanupMap = new WeakMap();
 
@@ -97,14 +94,6 @@ function createEl(doc, tag, className = '', text = '') {
   return el;
 }
 
-function readCurrentPrefs(hostAdapter) {
-  if (typeof hostAdapter?.getDisplayPrefs === 'function') {
-    const p = hostAdapter.getDisplayPrefs();
-    if (p && typeof p === 'object') return p;
-  }
-  return getDisplayPrefs();
-}
-
 /**
  * Creates a Hanzi span marked with `data-cn-simp` & `data-cn-trad` so in-place
  * script switching updates it cleanly while keeping all exercise state intact.
@@ -128,21 +117,50 @@ function createCnSpan(doc, simpText, tradText = '', className = '', opts = {}) {
   return span;
 }
 
+function isHsk12Level(val) {
+  if (val === null || val === undefined) return false;
+  const s = String(val).trim().toLowerCase().replace(/^hsk\s*/i, '');
+  return s === '1' || s === '2';
+}
+
+function resolveQuestionAllowPinyin(item, contextAllowPinyin) {
+  if (contextAllowPinyin === true) return true;
+  if (item && item.hsk !== undefined && item.hsk !== null && String(item.hsk).trim() !== '') {
+    return isHsk12Level(item.hsk);
+  }
+  if (item && item.level !== undefined && item.level !== null && String(item.level).trim() !== '') {
+    return isHsk12Level(item.level);
+  }
+  return Boolean(contextAllowPinyin);
+}
+
+function stripExercisePinyin(rawText) {
+  return String(rawText ?? '')
+    .replace(PY_PAREN_WRAP_RE, '')
+    .replace(STRUCTURED_PY_SPLIT_RE, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 /**
  * Renders structured text cleanly via `appendStructuredText()` (0 raw `{{py:...}}`, 0-XSS).
- * When `enableScriptSwitch` is true, plain Hanzi segments outside `{{py:...}}` also receive
- * `[data-cn-simp]` nodes so Simplified / Traditional / Both toggles update them in place.
+ * Enforces Pure-Chinese Exercise Policy:
+ *  - When `allowPinyin === false` and `!protectPinyin`: strips all `{{py:...}}` tokens cleanly.
+ *  - When `allowPinyin === true` (HSK 1–2) or `protectPinyin === true` (explicit `pinyin_tone` task):
+ *    locks Pinyin visible (`protectPinyin: true`) so global Hide Pinyin toggles NEVER hide or blur it.
  */
 function appendRichText(doc, containerEl, rawText, opts = {}) {
-  const text = String(rawText ?? '');
+  const allowPinyin = Boolean(opts.allowPinyin);
+  const keepPinyin = allowPinyin || Boolean(opts.protectPinyin);
+  const text = keepPinyin ? String(rawText ?? '') : stripExercisePinyin(rawText);
   if (!text || !containerEl) return containerEl;
 
-  const protectPinyin = Boolean(opts.protectPinyin);
+  const pyOpts = { protectPinyin: true };
   const enableScriptSwitch = Boolean(opts.enableScriptSwitch);
-  const hasToken = text.includes('{{py:');
+  const hasToken = keepPinyin && text.includes('{{py:');
 
   if (!enableScriptSwitch) {
-    appendStructuredText(doc, containerEl, text, { protectPinyin });
+    appendStructuredText(doc, containerEl, text, pyOpts);
     return containerEl;
   }
 
@@ -150,7 +168,7 @@ function appendRichText(doc, containerEl, rawText, opts = {}) {
     if (HANZI_RE.test(text)) {
       containerEl.appendChild(createCnSpan(doc, text, opts.tradText || '', opts.cnClass || ''));
     } else {
-      appendStructuredText(doc, containerEl, text, { protectPinyin });
+      appendStructuredText(doc, containerEl, text, pyOpts);
     }
     return containerEl;
   }
@@ -160,11 +178,11 @@ function appendRichText(doc, containerEl, rawText, opts = {}) {
     const part = parts[i];
     if (!part) continue;
     if (STRUCTURED_PY_SINGLE_RE.test(part)) {
-      appendStructuredText(doc, containerEl, part, { protectPinyin });
+      appendStructuredText(doc, containerEl, part, pyOpts);
     } else if (HANZI_RE.test(part)) {
       containerEl.appendChild(createCnSpan(doc, part, '', opts.cnClass || ''));
     } else {
-      appendStructuredText(doc, containerEl, part, { protectPinyin });
+      appendStructuredText(doc, containerEl, part, pyOpts);
     }
   }
   return containerEl;
@@ -191,105 +209,6 @@ function runCleanup(rootEl) {
     }
   }
   list.length = 0;
-}
-
-/**
- * Mounts the shared `👁 Ẩn/Hiện Pinyin bài tập` + `👁 Ẩn/Hiện Tiếng Việt` control bar
- * and syncs `.exercise-hide-pinyin` + `bindClickToPeek()` on `scopeEl`.
- */
-function mountExercisePinyinBar(doc, scopeEl, hostAdapter, cleanupTarget, hintText) {
-  const bar = createEl(doc, 'div', 'hc-ex-pinyin-bar');
-  const tip = createEl(
-    doc,
-    'span',
-    'muted-sm',
-    hintText || 'Chạm vào Pinyin hoặc nghĩa Việt bị mờ để hé xem từng chỗ (câu chọn thanh điệu luôn giữ rõ).',
-  );
-
-  const btnGroup = createEl(doc, 'div', 'hsk-timer-actions');
-
-  const toggleBtn = createEl(doc, 'button', 'hc-ex-pinyin-btn', '👁 Ẩn Pinyin bài tập');
-  toggleBtn.type = 'button';
-  toggleBtn.setAttribute('data-ex-pinyin-toggle', '1');
-  toggleBtn.setAttribute('aria-pressed', 'false');
-
-  const viToggleBtn = createEl(doc, 'button', 'hc-ex-vi-btn hc-ex-pinyin-btn', '👁 Ẩn Tiếng Việt');
-  viToggleBtn.type = 'button';
-  viToggleBtn.setAttribute('data-ex-vi-toggle', '1');
-  viToggleBtn.setAttribute('aria-pressed', 'false');
-
-  const sinoViToggleBtn = createEl(doc, 'button', 'hc-ex-sinovi-btn hc-ex-pinyin-btn', '👁 Ẩn Hán Việt');
-  sinoViToggleBtn.type = 'button';
-  sinoViToggleBtn.setAttribute('data-ex-sinovi-toggle', '1');
-  sinoViToggleBtn.setAttribute('aria-pressed', 'false');
-
-  btnGroup.appendChild(toggleBtn);
-  btnGroup.appendChild(viToggleBtn);
-  btnGroup.appendChild(sinoViToggleBtn);
-
-  bar.appendChild(tip);
-  bar.appendChild(btnGroup);
-
-  function syncHideState(prefs) {
-    const activePrefs = prefs || readCurrentPrefs(hostAdapter);
-    const hideEx = Boolean(activePrefs.hideExercisePinyin || activePrefs.hidePinyin);
-    const hideVi = Boolean(activePrefs.hideVietnamese);
-    const hideSinoVi = Boolean(activePrefs.hideSinoVi);
-
-    scopeEl.classList.toggle('exercise-hide-pinyin', hideEx);
-    toggleBtn.classList.toggle('active', hideEx);
-    toggleBtn.setAttribute('aria-pressed', hideEx ? 'true' : 'false');
-    toggleBtn.textContent = hideEx ? '👁 Hiện Pinyin bài tập' : '👁 Ẩn Pinyin bài tập';
-
-    viToggleBtn.classList.toggle('active', hideVi);
-    viToggleBtn.setAttribute('aria-pressed', hideVi ? 'true' : 'false');
-    viToggleBtn.textContent = hideVi ? '👁 Hiện Tiếng Việt' : '👁 Ẩn Tiếng Việt';
-
-    sinoViToggleBtn.classList.toggle('active', hideSinoVi);
-    sinoViToggleBtn.setAttribute('aria-pressed', hideSinoVi ? 'true' : 'false');
-    sinoViToggleBtn.textContent = hideSinoVi ? '👁 Hiện Hán Việt' : '👁 Ẩn Hán Việt';
-  }
-
-  toggleBtn.addEventListener('click', () => {
-    const next = toggleHideExercisePinyin();
-    syncHideState(next);
-    if (next.hideExercisePinyin) {
-      hostAdapter?.showToast?.('Đã ẩn Pinyin trong bài tập — chạm trực tiếp vào chữ mờ để hé xem!');
-    } else {
-      hostAdapter?.showToast?.('Đã hiện lại Pinyin trong bài tập.');
-    }
-  });
-
-  viToggleBtn.addEventListener('click', () => {
-    const next = toggleHideVietnamese();
-    syncHideState(next);
-    if (next.hideVietnamese) {
-      hostAdapter?.showToast?.('Đã ẩn nghĩa Tiếng Việt — chạm trực tiếp vào chữ mờ để hé xem!');
-    } else {
-      hostAdapter?.showToast?.('Đã hiện lại nghĩa Tiếng Việt.');
-    }
-  });
-
-  sinoViToggleBtn.addEventListener('click', () => {
-    const next = toggleHideSinoVi();
-    syncHideState(next);
-    if (next.hideSinoVi) {
-      hostAdapter?.showToast?.('Đã ẩn âm Hán Việt — chạm trực tiếp vào chữ mờ để hé xem!');
-    } else {
-      hostAdapter?.showToast?.('Đã hiện lại âm Hán Việt.');
-    }
-  });
-
-  const unsub = subscribeDisplayPrefs((prefs) => {
-    syncHideState(prefs);
-  });
-  const unbindPeek = bindClickToPeek(scopeEl);
-
-  registerCleanup(cleanupTarget, unsub);
-  registerCleanup(cleanupTarget, unbindPeek);
-
-  syncHideState(readCurrentPrefs(hostAdapter));
-  return bar;
 }
 
 function fallbackGradeOffline({ requiredWords = [], userAnswerCn = '', referenceCn = '' }) {
@@ -392,6 +311,7 @@ function renderMcQuizList(doc, container, quizzes, hostAdapter, opts = {}) {
       const isScriptDistinction = q.type === 'simp_trad' || q.type === 'script_trad_simp';
       const isPinyinRequired =
         q.type === 'pinyin_tone' || q.type === 'tone_pinyin' || q.pinyinRequired === true;
+      const qAllowPinyin = resolveQuestionAllowPinyin(q, opts.allowPinyin);
 
       // Top metadata row (Index + Type badge)
       const topRow = createEl(doc, 'div', 'v3-card-top');
@@ -402,9 +322,10 @@ function renderMcQuizList(doc, container, quizzes, hostAdapter, opts = {}) {
       topRow.appendChild(typeBadge);
       card.appendChild(topRow);
 
-      // Question prompt — rendered via appendStructuredText (0 raw {{py:...}})
+      // Question prompt — strip Pinyin unless HSK 1-2 (or explicit pinyin_tone task)
       const qEl = createEl(doc, 'div', 'quiz-q');
       appendRichText(doc, qEl, q.question_vi || '', {
+        allowPinyin: qAllowPinyin,
         protectPinyin: isPinyinRequired,
         enableScriptSwitch: false,
       });
@@ -415,6 +336,7 @@ function renderMcQuizList(doc, container, quizzes, hostAdapter, opts = {}) {
         const sentRow = createEl(doc, 'div', 'quiz-sent v3-quiz-sent-row');
         const sentBody = createEl(doc, 'span', '');
         appendRichText(doc, sentBody, q.sentence_cn, {
+          allowPinyin: qAllowPinyin,
           protectPinyin: isPinyinRequired,
           enableScriptSwitch: !isScriptDistinction,
           tradText: q.sentence_tr || '',
@@ -434,7 +356,7 @@ function renderMcQuizList(doc, container, quizzes, hostAdapter, opts = {}) {
         card.appendChild(sentRow);
       }
 
-      // 4 Options — rendered cleanly via appendStructuredText (protectPinyin ONLY for pinyin_tone!)
+      // 4 Options — Pure Hanzi for HSK 3+, locked Pinyin for HSK 1-2 or explicit pinyin_tone task
       const optsGrid = createEl(doc, 'div', 'quiz-opts');
       const expBox = createEl(doc, 'div', 'quiz-exp hidden');
       let locked = false;
@@ -453,6 +375,7 @@ function renderMcQuizList(doc, container, quizzes, hostAdapter, opts = {}) {
           appendStructuredText(doc, optContent, `{{py:${optText}}}`, { protectPinyin: true });
         } else {
           appendRichText(doc, optContent, optText, {
+            allowPinyin: qAllowPinyin,
             protectPinyin: isPinyinRequired,
             enableScriptSwitch: !isScriptDistinction,
           });
@@ -477,7 +400,10 @@ function renderMcQuizList(doc, container, quizzes, hostAdapter, opts = {}) {
 
           expBox.textContent = '';
           const expRaw = `${isRight ? '✅ Chính xác! ' : '❌ Chưa đúng. '}${q.explanation_vi || `Đáp án đúng: ${q.answer}`}`;
-          appendRichText(doc, expBox, expRaw, { protectPinyin: isPinyinRequired });
+          appendRichText(doc, expBox, expRaw, {
+            allowPinyin: qAllowPinyin,
+            protectPinyin: isPinyinRequired,
+          });
           expBox.classList.remove('hidden');
           expBox.classList.toggle('v3-exp-wrong', !isRight);
 
@@ -535,11 +461,16 @@ function renderTranslationDrillList(doc, container, drills, hostAdapter, opts = 
       card.appendChild(reqRow);
     }
 
-    // Pinyin hint (toggleable via Hide Exercise Pinyin / Hide Pinyin / Click-to-Peek)
-    if (tr.hint_pinyin) {
+    const trAllowPinyin = resolveQuestionAllowPinyin(tr, opts.allowPinyin);
+
+    // Pinyin hint (strictly HSK 1-2 ONLY, locked visible)
+    if (trAllowPinyin && tr.hint_pinyin) {
       const pyRow = createEl(doc, 'div', 'v3-tr-hint-row');
       pyRow.appendChild(createEl(doc, 'span', 'v3-hint-prefix', 'Gợi ý Pinyin: '));
-      appendStructuredText(doc, pyRow, `{{py:${tr.hint_pinyin}}}`, { pinyinClass: 'v3-tr-pinyin' });
+      appendStructuredText(doc, pyRow, `{{py:${tr.hint_pinyin}}}`, {
+        pinyinClass: 'v3-tr-pinyin',
+        protectPinyin: true,
+      });
       card.appendChild(pyRow);
     }
 
@@ -579,9 +510,11 @@ function renderTranslationDrillList(doc, container, drills, hostAdapter, opts = 
     refTop.appendChild(btnSpeakRef);
     refBox.appendChild(refTop);
 
-    if (tr.reference_pinyin || tr.hint_pinyin) {
+    if (trAllowPinyin && (tr.reference_pinyin || tr.hint_pinyin)) {
       const refPyLine = createEl(doc, 'div', 'v3-tr-ref-py');
-      appendStructuredText(doc, refPyLine, `{{py:${tr.reference_pinyin || tr.hint_pinyin}}}`);
+      appendStructuredText(doc, refPyLine, `{{py:${tr.reference_pinyin || tr.hint_pinyin}}}`, {
+        protectPinyin: true,
+      });
       refBox.appendChild(refPyLine);
     }
     if (tr.grammar_note_vi) {
@@ -671,21 +604,21 @@ function renderTranslationDrillList(doc, container, drills, hostAdapter, opts = 
 /**
  * Built-in interactive Word-Order Puzzle renderer (used when hostAdapter does not supply one).
  */
-function renderBuiltInWordOrderList(doc, container, puzzles, hostAdapter) {
+function renderBuiltInWordOrderList(doc, container, puzzles, hostAdapter, opts = {}) {
   container.textContent = '';
   const list = createEl(doc, 'div', 'wo-list');
   container.appendChild(list);
 
   (puzzles || []).forEach((puzzle, idx) => {
+    const puzzleAllowPinyin = resolveQuestionAllowPinyin(puzzle, opts.allowPinyin);
     const card = createEl(doc, 'div', 'wo-card v3-wo-card');
     const tokensShuffled = Array.isArray(puzzle.tokens_shuffled) ? puzzle.tokens_shuffled : [];
     const tokensAnswer = Array.isArray(puzzle.tokens_answer) ? puzzle.tokens_answer : [];
     const answerJoined = tokensAnswer.join('');
 
     const promptRow = createEl(doc, 'div', 'wo-prompt-row');
-    const meaning = createEl(doc, 'div', 'wo-meaning');
-    appendStructuredText(doc, meaning, `${idx + 1}. ${puzzle.meaning_vi || 'Sắp xếp thành câu tiếng Trung hoàn chỉnh:'}`);
-    const spkBtn = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 Nghe câu mẫu');
+    const meaning = createEl(doc, 'div', 'wo-meaning', `Câu ${idx + 1}. Sắp xếp thành câu tiếng Trung hoàn chỉnh:`);
+    const spkBtn = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 Nghe lại');
     spkBtn.type = 'button';
     spkBtn.addEventListener('click', () => hostAdapter?.speakChinese?.(puzzle.target_cn || answerJoined));
     promptRow.appendChild(meaning);
@@ -761,9 +694,9 @@ function renderBuiltInWordOrderList(doc, container, puzzles, hostAdapter) {
 
       const meta = createEl(doc, 'div', 'wo-feedback-meta');
       meta.appendChild(createCnSpan(doc, puzzle.target_cn || answerJoined, puzzle.target_tr || '', ''));
-      if (puzzle.target_py) {
+      if (puzzleAllowPinyin && puzzle.target_py) {
         const pyLine = createEl(doc, 'div', '');
-        appendStructuredText(doc, pyLine, `{{py:${puzzle.target_py}}}`);
+        appendStructuredText(doc, pyLine, `{{py:${puzzle.target_py}}}`, { protectPinyin: true });
         meta.appendChild(pyLine);
       }
       feedback.appendChild(meta);
@@ -789,7 +722,7 @@ function renderBuiltInWordOrderList(doc, container, puzzles, hostAdapter) {
 /**
  * Renders an interactive 4×4 Matching board (`matching_4x4`).
  */
-function renderMatching4x4Card(doc, container, matching, hostAdapter) {
+function renderMatching4x4Card(doc, container, matching, hostAdapter, opts = {}) {
   if (!matching || !Array.isArray(matching.pairs) || matching.pairs.length < 2) return;
 
   const card = createEl(doc, 'div', 'v3-variant-card v3-match-card-wrap');
@@ -887,9 +820,9 @@ function renderMatching4x4Card(doc, container, matching, hostAdapter) {
       hanziLine.appendChild(createCnSpan(doc, item.cn, item.tr || '', ''));
       btn.appendChild(hanziLine);
 
-      if (item.py) {
+      if (resolveQuestionAllowPinyin(item, opts.allowPinyin) && item.py) {
         const pyLine = createEl(doc, 'div', 'v3-match-py');
-        appendStructuredText(doc, pyLine, `{{py:${item.py}}}`);
+        appendStructuredText(doc, pyLine, `{{py:${item.py}}}`, { protectPinyin: true });
         btn.appendChild(pyLine);
       }
 
@@ -942,7 +875,7 @@ function renderMatching4x4Card(doc, container, matching, hostAdapter) {
 /**
  * Renders True/False context drills (`true_false`).
  */
-function renderTrueFalseSection(doc, container, items, hostAdapter) {
+function renderTrueFalseSection(doc, container, items, hostAdapter, opts = {}) {
   if (!Array.isArray(items) || items.length === 0) return;
 
   const section = createEl(doc, 'div', 'v3-variant-card');
@@ -954,11 +887,13 @@ function renderTrueFalseSection(doc, container, items, hostAdapter) {
   const stack = createEl(doc, 'div', 'v3-variant-stack');
   items.forEach((tf, idx) => {
     const isPinyinRequired = tf.pinyinRequired === true;
+    const tfAllowPinyin = resolveQuestionAllowPinyin(tf, opts.allowPinyin);
     const itemEl = createEl(doc, 'div', 'v3-tf-card');
     const sentRow = createEl(doc, 'div', 'v3-tf-sent-row');
     const sentText = tf.sentence_cn || tf.statement_cn || '';
     const sentSpan = createEl(doc, 'span', 'v3-tf-cn');
     appendRichText(doc, sentSpan, sentText, {
+      allowPinyin: tfAllowPinyin,
       protectPinyin: isPinyinRequired,
       enableScriptSwitch: true,
       tradText: tf.sentence_tr || '',
@@ -976,14 +911,15 @@ function renderTrueFalseSection(doc, container, items, hostAdapter) {
     }
     itemEl.appendChild(sentRow);
 
-    if (tf.statement_py && !sentText.includes('{{py:')) {
+    if ((tfAllowPinyin || isPinyinRequired) && tf.statement_py && !sentText.includes('{{py:')) {
       const pyLine = createEl(doc, 'div', 'v3-tf-py');
-      appendStructuredText(doc, pyLine, `{{py:${tf.statement_py}}}`, { protectPinyin: isPinyinRequired });
+      appendStructuredText(doc, pyLine, `{{py:${tf.statement_py}}}`, { protectPinyin: true });
       itemEl.appendChild(pyLine);
     }
 
     const claimEl = createEl(doc, 'div', 'v3-tf-claim');
-    appendStructuredText(doc, claimEl, `${idx + 1}. ${tf.claim_vi || tf.statement_vi || ''}`, {
+    appendRichText(doc, claimEl, `${idx + 1}. ${tf.claim_vi || tf.statement_vi || ''}`, {
+      allowPinyin: tfAllowPinyin,
       protectPinyin: isPinyinRequired,
     });
     itemEl.appendChild(claimEl);
@@ -1013,6 +949,7 @@ function renderTrueFalseSection(doc, container, items, hostAdapter) {
       }
       exp.textContent = '';
       appendRichText(doc, exp, `${isRight ? '✅ Chuẩn xác! ' : '❌ Chưa đúng. '}${tf.explanation_vi || ''}`, {
+        allowPinyin: tfAllowPinyin,
         protectPinyin: isPinyinRequired,
       });
       exp.classList.remove('hidden');
@@ -1032,7 +969,7 @@ function renderTrueFalseSection(doc, container, items, hostAdapter) {
 /**
  * Renders Spot-Error drills (`spot_error`).
  */
-function renderSpotErrorSection(doc, container, items, hostAdapter) {
+function renderSpotErrorSection(doc, container, items, hostAdapter, opts = {}) {
   if (!Array.isArray(items) || items.length === 0) return;
 
   const section = createEl(doc, 'div', 'v3-variant-card');
@@ -1044,17 +981,21 @@ function renderSpotErrorSection(doc, container, items, hostAdapter) {
   const stack = createEl(doc, 'div', 'v3-variant-stack');
   items.forEach((se, idx) => {
     const isPinyinRequired = se.pinyinRequired === true || se.mutation_type === 'tone_mismatch';
+    const seAllowPinyin = resolveQuestionAllowPinyin(se, opts.allowPinyin);
     const itemEl = createEl(doc, 'div', 'v3-spot-card');
 
     const qEl = createEl(doc, 'div', 'quiz-q');
-    appendStructuredText(doc, qEl, `${idx + 1}. ${se.prompt_vi || se.question_vi || ''}`, {
+    appendRichText(doc, qEl, `${idx + 1}. ${se.prompt_vi || se.question_vi || ''}`, {
+      allowPinyin: seAllowPinyin,
       protectPinyin: isPinyinRequired,
     });
     itemEl.appendChild(qEl);
 
     if (se.sentence_display) {
       const disp = createEl(doc, 'div', 'quiz-sent v3-spot-display');
-      appendRichText(doc, disp, se.sentence_display, {
+      const cleanDisplay = String(se.sentence_display).replace(INLINE_NGHIA_GLOSS_RE, '').trim();
+      appendRichText(doc, disp, cleanDisplay, {
+        allowPinyin: seAllowPinyin,
         protectPinyin: isPinyinRequired,
         enableScriptSwitch: true,
       });
@@ -1078,6 +1019,7 @@ function renderSpotErrorSection(doc, container, items, hostAdapter) {
         appendStructuredText(doc, optSpan, `{{py:${val}}}`, { protectPinyin: true });
       } else {
         appendRichText(doc, optSpan, val, {
+          allowPinyin: seAllowPinyin,
           protectPinyin: isPinyinRequired,
           enableScriptSwitch: true,
         });
@@ -1099,6 +1041,7 @@ function renderSpotErrorSection(doc, container, items, hostAdapter) {
         exp.textContent = '';
         const expSpan = createEl(doc, 'span', '');
         appendRichText(doc, expSpan, `${ok ? '✅ Sửa chuẩn! ' : '❌ Chưa đúng. '}${se.explanation_vi || ''}`, {
+          allowPinyin: seAllowPinyin,
           protectPinyin: isPinyinRequired,
         });
         exp.appendChild(expSpan);
@@ -1107,6 +1050,7 @@ function renderSpotErrorSection(doc, container, items, hostAdapter) {
           const corrLine = createEl(doc, 'div', 'v3-spot-corrected');
           corrLine.appendChild(createEl(doc, 'span', '', 'Câu chuẩn: '));
           appendRichText(doc, corrLine, se.corrected_cn, {
+            allowPinyin: seAllowPinyin,
             protectPinyin: isPinyinRequired,
             enableScriptSwitch: true,
             tradText: se.corrected_tr || '',
@@ -1134,7 +1078,7 @@ function renderSpotErrorSection(doc, container, items, hostAdapter) {
 /**
  * Renders Audio Quiz drills (`audio_quiz`).
  */
-function renderAudioQuizSection(doc, container, items, hostAdapter) {
+function renderAudioQuizSection(doc, container, items, hostAdapter, opts = {}) {
   if (!Array.isArray(items) || items.length === 0) return;
 
   const section = createEl(doc, 'div', 'v3-variant-card');
@@ -1145,19 +1089,19 @@ function renderAudioQuizSection(doc, container, items, hostAdapter) {
 
   const stack = createEl(doc, 'div', 'v3-variant-stack');
   items.forEach((aq, idx) => {
+    const aqAllowPinyin = resolveQuestionAllowPinyin(aq, opts.allowPinyin);
     const itemEl = createEl(doc, 'div', 'v3-audio-card');
-    const qEl = createEl(doc, 'div', 'quiz-q');
-    appendStructuredText(doc, qEl, `${idx + 1}. ${aq.question_vi || 'Nghe phát âm và chọn chữ Hán đúng:'}`);
+    const qEl = createEl(doc, 'div', 'quiz-q', `${idx + 1}. Nghe phát âm và chọn chữ Hán đúng:`);
     itemEl.appendChild(qEl);
 
     const controls = createEl(doc, 'div', 'v3-audio-controls');
-    const playBtn = createEl(doc, 'button', 'btn btn-coral-sm', '🔊 Nghe câu/từ');
+    const playBtn = createEl(doc, 'button', 'btn btn-coral-sm', '🔊 Nghe lại');
     playBtn.type = 'button';
     playBtn.addEventListener('click', () => {
       if (typeof hostAdapter?.speakChinese === 'function') {
         hostAdapter.speakChinese(aq.audio_text_cn || aq.answer_cn || '');
       } else {
-        hostAdapter?.showToast?.(`Âm cần nghe: ${aq.hint_py || aq.audio_text_cn}`);
+        hostAdapter?.showToast?.(`Âm cần nghe: ${aq.audio_text_cn || ''}`);
       }
     });
 
@@ -1169,9 +1113,12 @@ function renderAudioQuizSection(doc, container, items, hostAdapter) {
 
     controls.appendChild(playBtn);
     controls.appendChild(slowBtn);
-    if (aq.hint_py) {
+    if (aqAllowPinyin && aq.hint_py) {
       const peekHint = createEl(doc, 'span', 'v3-audio-hint-wrap');
-      appendStructuredText(doc, peekHint, `{{py:${aq.hint_py}}}`, { pinyinClass: 'v3-audio-py-chip' });
+      appendStructuredText(doc, peekHint, `{{py:${aq.hint_py}}}`, {
+        pinyinClass: 'v3-audio-py-chip',
+        protectPinyin: true,
+      });
       controls.appendChild(peekHint);
     }
     itemEl.appendChild(controls);
@@ -1185,17 +1132,11 @@ function renderAudioQuizSection(doc, container, items, hostAdapter) {
     (aq.options || []).forEach((opt) => {
       const optCn = typeof opt === 'string' ? opt : String(opt?.cn || '');
       const optTr = typeof opt === 'object' ? String(opt?.tr || '') : '';
-      const optVi = typeof opt === 'object' ? String(opt?.vi || '') : '';
 
       const btn = createEl(doc, 'button', 'quiz-opt v3-audio-opt');
       btn.type = 'button';
       btn.dataset.val = optCn;
       btn.appendChild(createCnSpan(doc, optCn, optTr, 'v3-choice-cn'));
-      if (optVi) {
-        const viSpan = createEl(doc, 'span', 'v3-choice-vi vp-vi');
-        appendStructuredText(doc, viSpan, ` — ${optVi}`);
-        btn.appendChild(viSpan);
-      }
 
       btn.addEventListener('click', () => {
         if (locked) return;
@@ -1210,7 +1151,9 @@ function renderAudioQuizSection(doc, container, items, hostAdapter) {
         for (const b of btns) b.disabled = true;
 
         exp.textContent = '';
-        appendStructuredText(doc, exp, `${ok ? '✅ Nghe rất chuẩn! ' : '❌ Chưa đúng. '}${aq.explanation_vi || ''}`);
+        appendRichText(doc, exp, `${ok ? '✅ Nghe rất chuẩn! ' : '❌ Chưa đúng. '}${aq.explanation_vi || ''}`, {
+          allowPinyin: aqAllowPinyin,
+        });
         exp.classList.remove('hidden');
         exp.classList.toggle('v3-exp-wrong', !ok);
         hostAdapter?.recordActivity?.('word_practice_audio');
@@ -1232,8 +1175,12 @@ function renderAudioQuizSection(doc, container, items, hostAdapter) {
 /**
  * Renders Image Guess drill (`image_guess`) using `mountQuizVisualImage` (zero answer leak).
  */
-function renderImageGuessSection(doc, container, drill, wordObj, hostAdapter, cleanupRoot) {
+function renderImageGuessSection(doc, container, drill, wordObj, hostAdapter, cleanupRoot, opts = {}) {
   if (!drill || typeof drill !== 'object') return;
+  const imgAllowPinyin = resolveQuestionAllowPinyin(
+    drill,
+    opts.allowPinyin !== undefined ? opts.allowPinyin : isHsk12Level(wordObj?.hsk),
+  );
 
   const section = createEl(doc, 'div', 'v3-variant-card v3-img-guess-card');
   const head = createEl(doc, 'div', 'v3-variant-head');
@@ -1253,12 +1200,6 @@ function renderImageGuessSection(doc, container, drill, wordObj, hostAdapter, cl
     registerCleanup(cleanupRoot, () => visualCtrl.destroy());
   }
 
-  if (drill.clue_vi) {
-    const clueEl = createEl(doc, 'div', 'v3-img-clue');
-    appendStructuredText(doc, clueEl, drill.clue_vi);
-    section.appendChild(clueEl);
-  }
-
   const optsGrid = createEl(doc, 'div', 'quiz-opts');
   const exp = createEl(doc, 'div', 'quiz-exp hidden');
   let locked = false;
@@ -1274,8 +1215,11 @@ function renderImageGuessSection(doc, container, drill, wordObj, hostAdapter, cl
     btn.type = 'button';
     btn.dataset.val = optCn;
     btn.appendChild(createCnSpan(doc, optCn, optTr, 'v3-choice-cn'));
-    if (optPy) {
-      appendStructuredText(doc, btn, ` {{py:(${optPy})}}`, { pinyinClass: 'v3-choice-py' });
+    if (imgAllowPinyin && optPy) {
+      appendStructuredText(doc, btn, ` {{py:(${optPy})}}`, {
+        pinyinClass: 'v3-choice-py',
+        protectPinyin: true,
+      });
     }
 
     btn.addEventListener('click', () => {
@@ -1291,7 +1235,9 @@ function renderImageGuessSection(doc, container, drill, wordObj, hostAdapter, cl
       for (const b of btns) b.disabled = true;
 
       exp.textContent = '';
-      appendStructuredText(doc, exp, `${ok ? '✅ Đoán chính xác! ' : '❌ Chưa đúng. '}${drill.explanation_vi || ''}`);
+      appendRichText(doc, exp, `${ok ? '✅ Đoán chính xác! ' : '❌ Chưa đúng. '}${drill.explanation_vi || ''}`, {
+        allowPinyin: imgAllowPinyin,
+      });
       exp.classList.remove('hidden');
       exp.classList.toggle('v3-exp-wrong', !ok);
       hostAdapter?.recordActivity?.('word_practice_image');
@@ -1309,9 +1255,12 @@ function renderImageGuessSection(doc, container, drill, wordObj, hostAdapter, cl
 /**
  * Renders the Related Words Chain tab + inline "⚡ Luyện chuỗi Từ liên quan (0-AI)" arena.
  */
-function renderRelatedChainTab(doc, container, wordObj, pack, hostAdapter) {
+function renderRelatedChainTab(doc, container, wordObj, pack, hostAdapter, opts = {}) {
   container.textContent = '';
   const chain = Array.isArray(pack?.related_chain) ? pack.related_chain : [];
+  const chainAllowPinyin = opts.allowPinyin !== undefined
+    ? Boolean(opts.allowPinyin)
+    : isHsk12Level(wordObj?.hsk || pack?.hsk);
 
   const topCard = createEl(doc, 'div', 'v3-related-hero');
   const titleWrap = createEl(doc, 'div', '');
@@ -1364,12 +1313,15 @@ function renderRelatedChainTab(doc, container, wordObj, pack, hostAdapter) {
     chainArena.appendChild(banner);
 
     const matchSlot = createEl(doc, 'div', '');
-    renderMatching4x4Card(doc, matchSlot, chainPack.chain_matching_4x4, hostAdapter);
+    renderMatching4x4Card(doc, matchSlot, chainPack.chain_matching_4x4, hostAdapter, {
+      allowPinyin: chainAllowPinyin,
+    });
     chainArena.appendChild(matchSlot);
 
     const mcSlot = createEl(doc, 'div', '');
     renderMcQuizList(doc, mcSlot, chainPack.chain_mc_quizzes, hostAdapter, {
       activityKey: 'word_practice_related_chain',
+      allowPinyin: chainAllowPinyin,
     });
     chainArena.appendChild(mcSlot);
   });
@@ -1383,16 +1335,14 @@ function renderRelatedChainTab(doc, container, wordObj, pack, hostAdapter) {
 
     const headLine = createEl(doc, 'div', 'v3-related-head');
     headLine.appendChild(createCnSpan(doc, rel.w, rel.tr || '', 'v3-related-hanzi'));
-    if (rel.py) {
-      appendStructuredText(doc, headLine, ` {{py:${rel.py}}}`, { pinyinClass: 'v3-related-py' });
+    if (isHsk12Level(rel.hsk) && rel.py) {
+      appendStructuredText(doc, headLine, ` {{py:${rel.py}}}`, {
+        pinyinClass: 'v3-related-py',
+        protectPinyin: true,
+      });
     }
-    if (rel.hv) headLine.appendChild(createEl(doc, 'span', 'v3-related-hv vp-sinovi', rel.hv));
     if (rel.hsk) headLine.appendChild(createEl(doc, 'span', 'ac-hsk', rel.hsk));
     info.appendChild(headLine);
-
-    if (rel.vi) {
-      info.appendChild(createEl(doc, 'div', 'vp-vi v3-related-vi', rel.vi));
-    }
 
     const actions = createEl(doc, 'div', 'v3-related-actions');
     const btnPractice = createEl(doc, 'button', 'btn btn-indigo-sm', '📝 Làm 10+10+10 bài của từ này');
@@ -1426,7 +1376,10 @@ function renderRelatedChainTab(doc, container, wordObj, pack, hostAdapter) {
 /**
  * Renders the 100-Question O(1) Slot Pager & 10-Track Filter Bank (`T0..T9`) for any word.
  */
-function renderWordQuestionBank100(doc, container, wordObj, pack, hostAdapter, cleanupRoot) {
+function renderWordQuestionBank100(doc, container, wordObj, pack, hostAdapter, cleanupRoot, opts = {}) {
+  const bankAllowPinyin = opts.allowPinyin !== undefined
+    ? Boolean(opts.allowPinyin)
+    : isHsk12Level(wordObj?.hsk || pack?.hsk);
   const bankState = {
     track: 'all',
     page: 1,
@@ -1517,21 +1470,29 @@ function renderWordQuestionBank100(doc, container, wordObj, pack, hostAdapter, c
 
       const slotBody = createEl(doc, 'div', '');
       if (item.kind === 'mc') {
-        renderMcQuizList(doc, slotBody, [item], hostAdapter, { activityKey: 'word_practice_bank100_mc' });
+        renderMcQuizList(doc, slotBody, [item], hostAdapter, {
+          activityKey: 'word_practice_bank100_mc',
+          allowPinyin: bankAllowPinyin,
+        });
       } else if (item.kind === 'spot_error') {
-        renderSpotErrorSection(doc, slotBody, [item], hostAdapter);
+        renderSpotErrorSection(doc, slotBody, [item], hostAdapter, { allowPinyin: bankAllowPinyin });
       } else if (item.kind === 'translation') {
-        renderTranslationDrillList(doc, slotBody, [item], hostAdapter, { activityKey: 'word_practice_bank100_tr' });
+        renderTranslationDrillList(doc, slotBody, [item], hostAdapter, {
+          activityKey: 'word_practice_bank100_tr',
+          allowPinyin: bankAllowPinyin,
+        });
       } else if (item.kind === 'word_order') {
-        renderBuiltInWordOrderList(doc, slotBody, [item], hostAdapter);
+        renderBuiltInWordOrderList(doc, slotBody, [item], hostAdapter, { allowPinyin: bankAllowPinyin });
       } else if (item.kind === 'true_false') {
-        renderTrueFalseSection(doc, slotBody, [item], hostAdapter);
+        renderTrueFalseSection(doc, slotBody, [item], hostAdapter, { allowPinyin: bankAllowPinyin });
       } else if (item.kind === 'audio_quiz') {
-        renderAudioQuizSection(doc, slotBody, [item], hostAdapter);
+        renderAudioQuizSection(doc, slotBody, [item], hostAdapter, { allowPinyin: bankAllowPinyin });
       } else if (item.kind === 'matching_4x4') {
-        renderMatching4x4Card(doc, slotBody, item, hostAdapter);
+        renderMatching4x4Card(doc, slotBody, item, hostAdapter, { allowPinyin: bankAllowPinyin });
       } else if (item.kind === 'image_guess') {
-        renderImageGuessSection(doc, slotBody, item, wordObj, hostAdapter, cleanupRoot);
+        renderImageGuessSection(doc, slotBody, item, wordObj, hostAdapter, cleanupRoot, {
+          allowPinyin: bankAllowPinyin,
+        });
       }
       slotWrap.appendChild(slotBody);
       itemsWrap.appendChild(slotWrap);
@@ -1611,9 +1572,11 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
   function renderAll() {
     runCleanup(paneEl);
     paneEl.textContent = '';
+    const wordIsHsk12 = isHsk12Level(wordObj?.hsk || currentPack?.hsk || currentPack?.level);
 
-    const root = createEl(doc, 'div', 'v3-practice-root v3-practice-scope');
+    const root = createEl(doc, 'div', 'v3-practice-root v3-practice-scope exam-pure-cn');
     root.setAttribute('data-exercise-scope', '1');
+    root.setAttribute('data-exam-locked', '1');
     paneEl.appendChild(root);
 
     // 1. Hero Header Bar
@@ -1638,8 +1601,11 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
     const h2 = createEl(doc, 'h2', 'v3-hero-word-title');
     h2.appendChild(createEl(doc, 'span', '', 'Luyện tập: '));
     h2.appendChild(createCnSpan(doc, currentPack.w || wordObj?.w || '', currentPack.tr || '', 'v3-hero-hanzi'));
-    if (currentPack.py) {
-      appendStructuredText(doc, h2, ` {{py:(${currentPack.py})}}`, { pinyinClass: 'v3-hero-py' });
+    if (wordIsHsk12 && currentPack.py) {
+      appendStructuredText(doc, h2, ` {{py:(${currentPack.py})}}`, {
+        pinyinClass: 'v3-hero-py',
+        protectPinyin: true,
+      });
     }
     titleBlock.appendChild(h2);
 
@@ -1649,7 +1615,7 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
     // Seed + Quick Action Controls
     const heroActions = createEl(doc, 'div', 'v3-hero-actions');
 
-    const btnNewSeed = createEl(doc, 'button', 'btn btn-coral-sm', '🎲 Tạo đề mới (0-AI)');
+    const btnNewSeed = createEl(doc, 'button', 'btn btn-coral-sm', '🎲 Tạo bộ đề mới');
     btnNewSeed.type = 'button';
     btnNewSeed.dataset.action = 'new-seed';
     btnNewSeed.addEventListener('click', () => {
@@ -1662,7 +1628,7 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
       hostAdapter?.showToast?.(`Đã tạo đề mới 0ms (${currentPack.seed_code})!`);
     });
 
-    const btnOrigSeed = createEl(doc, 'button', 'btn btn-surface-sm', '↺ Đề gốc #0');
+    const btnOrigSeed = createEl(doc, 'button', 'btn btn-surface-sm', '↺ Làm lại');
     btnOrigSeed.type = 'button';
     btnOrigSeed.dataset.action = 'reset-seed';
     btnOrigSeed.disabled = (currentPack.seed || 0) === 0;
@@ -1675,7 +1641,7 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
       hostAdapter?.showToast?.('Đã quay lại Đề gốc #0000.');
     });
 
-    const btnSpeak = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 Nghe');
+    const btnSpeak = createEl(doc, 'button', 'btn btn-surface-sm', '🔊 Nghe lại');
     btnSpeak.type = 'button';
     btnSpeak.addEventListener('click', () => hostAdapter?.speakChinese?.(currentPack.w || wordObj?.w || ''));
 
@@ -1695,18 +1661,7 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
     hero.appendChild(heroActions);
     root.appendChild(hero);
 
-    // 1.5 Exercise Pinyin Hide/Show Bar (synced via subscribeDisplayPrefs + bindClickToPeek)
-    root.appendChild(
-      mountExercisePinyinBar(
-        doc,
-        root,
-        hostAdapter,
-        paneEl,
-        'Ẩn Pinyin riêng trong khu bài tập (chạm chữ mờ để hé xem; giữ rõ câu chọn thanh điệu).',
-      ),
-    );
-
-    // 2. 5-Pill Navigation Bar (compact & smooth horizontal scroll on Mobile 390px)
+    // 2. 6-Pill Navigation Bar (compact & smooth horizontal scroll on Mobile 390px)
     const mcCount = (currentPack.mc_quizzes || []).length;
     const trCount = (currentPack.translation_drills || []).length;
     const woCount = (currentPack.word_order_puzzles || []).length;
@@ -1729,7 +1684,7 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
     const pillButtons = new Map();
     const paneNodes = new Map();
 
-    // Build all 5 panes once per seed so switching pills NEVER wipes answers!
+    // Build all 6 panes once per seed so switching pills NEVER wipes answers!
     for (const def of pillDefs) {
       const btn = createEl(doc, 'button', 'v3-pill-tab', def.label);
       btn.type = 'button';
@@ -1749,7 +1704,9 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
     root.appendChild(panesWrap);
 
     // Populate Pane 1: MC Quizzes (10)
-    renderMcQuizList(doc, paneNodes.get('mc'), currentPack.mc_quizzes || [], hostAdapter);
+    renderMcQuizList(doc, paneNodes.get('mc'), currentPack.mc_quizzes || [], hostAdapter, {
+      allowPinyin: wordIsHsk12,
+    });
 
     // Populate Pane 2: Translation Drills (10)
     renderTranslationDrillList(
@@ -1757,15 +1714,20 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
       paneNodes.get('translation'),
       currentPack.translation_drills || [],
       hostAdapter,
+      { allowPinyin: wordIsHsk12 },
     );
 
     // Populate Pane 3: Word-Order Puzzles (4)
     const woPane = paneNodes.get('word_order');
     if (typeof hostAdapter?.renderWordOrderPuzzleList === 'function') {
-      hostAdapter.renderWordOrderPuzzleList(woPane, currentPack.word_order_puzzles || []);
+      hostAdapter.renderWordOrderPuzzleList(woPane, currentPack.word_order_puzzles || [], {
+        allowPinyin: wordIsHsk12,
+      });
       refreshScriptNodesInDom(woPane, (s) => toTraditional(s), getDisplayPrefs().scriptMode);
     } else {
-      renderBuiltInWordOrderList(doc, woPane, currentPack.word_order_puzzles || [], hostAdapter);
+      renderBuiltInWordOrderList(doc, woPane, currentPack.word_order_puzzles || [], hostAdapter, {
+        allowPinyin: wordIsHsk12,
+      });
     }
 
     // Populate Pane 4: 5 New 0-AI Variant Families
@@ -1778,17 +1740,23 @@ export function renderWordPracticeV3Pane(paneEl, wordObj, packV3, hostAdapter = 
     const audioItems = variants.audio_quiz || variants.listening_choice || extra.filter((d) => d.type === 'audio_quiz');
     const imageGuess = variants.image_guess || extra.find((d) => d.type === 'image_guess');
 
-    renderTrueFalseSection(doc, varPane, tfItems, hostAdapter);
-    renderMatching4x4Card(doc, varPane, match4x4, hostAdapter);
-    renderSpotErrorSection(doc, varPane, spotItems, hostAdapter);
-    renderAudioQuizSection(doc, varPane, audioItems, hostAdapter);
-    renderImageGuessSection(doc, varPane, imageGuess, wordObj, hostAdapter, paneEl);
+    renderTrueFalseSection(doc, varPane, tfItems, hostAdapter, { allowPinyin: wordIsHsk12 });
+    renderMatching4x4Card(doc, varPane, match4x4, hostAdapter, { allowPinyin: wordIsHsk12 });
+    renderSpotErrorSection(doc, varPane, spotItems, hostAdapter, { allowPinyin: wordIsHsk12 });
+    renderAudioQuizSection(doc, varPane, audioItems, hostAdapter, { allowPinyin: wordIsHsk12 });
+    renderImageGuessSection(doc, varPane, imageGuess, wordObj, hostAdapter, paneEl, {
+      allowPinyin: wordIsHsk12,
+    });
 
     // Populate Pane 5: 100-Question Slot Pager & 10-Track Bank (T0..T9)
-    renderWordQuestionBank100(doc, paneNodes.get('bank_100'), wordObj, currentPack, hostAdapter, paneEl);
+    renderWordQuestionBank100(doc, paneNodes.get('bank_100'), wordObj, currentPack, hostAdapter, paneEl, {
+      allowPinyin: wordIsHsk12,
+    });
 
     // Populate Pane 6: Related Chain
-    renderRelatedChainTab(doc, paneNodes.get('related'), wordObj, currentPack, hostAdapter);
+    renderRelatedChainTab(doc, paneNodes.get('related'), wordObj, currentPack, hostAdapter, {
+      allowPinyin: wordIsHsk12,
+    });
 
     function selectGroup(groupId) {
       activeGroup = paneNodes.has(groupId) ? groupId : 'mc';
@@ -1852,8 +1820,9 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
     drill: null,
   };
 
-  const studio = createEl(doc, 'section', 'card v3-catalog-studio v3-practice-scope');
+  const studio = createEl(doc, 'section', 'card v3-catalog-studio v3-practice-scope exam-pure-cn');
   studio.setAttribute('data-exercise-scope', '1');
+  studio.setAttribute('data-exam-locked', '1');
   containerEl.appendChild(studio);
 
   // Header
@@ -1881,21 +1850,10 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
   head.appendChild(metaBox);
   studio.appendChild(head);
 
-  // Dedicated Exercise Pinyin Hide/Show Bar (synced via subscribeDisplayPrefs + bindClickToPeek)
-  studio.appendChild(
-    mountExercisePinyinBar(
-      doc,
-      studio,
-      hostAdapter,
-      containerEl,
-      'Ẩn Pinyin trong toàn bộ bài tập ngẫu nhiên — chạm trực tiếp vào vùng mờ để hé xem.',
-    ),
-  );
-
   // HSK 3.0 Level Selector Bar (.hc-hsk-pills)
   const hskGroup = createEl(doc, 'div', 'v3-studio-group');
   hskGroup.style.marginBottom = '10px';
-  hskGroup.appendChild(createEl(doc, 'span', 'v3-studio-label', 'Cấp độ HSK 3.0:'));
+  hskGroup.appendChild(createEl(doc, 'span', 'v3-studio-label', 'Chọn cấp độ:'));
   const hskPills = createEl(doc, 'div', 'hc-hsk-pills');
   hskPills.setAttribute('role', 'group');
   hskPills.setAttribute('aria-label', 'Lọc cấp độ HSK 3.0');
@@ -2067,7 +2025,8 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
       : 'Tất cả 72.000 từ';
     speedBadge.textContent = `${drill.stats?.elapsed_ms ?? 0} ms`;
 
-    // Clickable selected-words strip
+    // Clickable selected-words strip (Pure Hanzi + HSK badge ONLY — zero Vietnamese gloss leak!)
+    const studioAllowPinyin = isHsk12Level(state.hskLevel);
     wordsStrip.textContent = '';
     if (Array.isArray(drill.selected_words) && drill.selected_words.length > 0) {
       wordsStrip.appendChild(createEl(doc, 'span', 'v3-studio-label', 'Từ trong đề:'));
@@ -2076,7 +2035,6 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
         chip.type = 'button';
         chip.appendChild(createCnSpan(doc, sw.w, sw.tr || '', 'v3-word-chip-cn'));
         if (sw.hsk) chip.appendChild(createEl(doc, 'span', 'ac-hsk', sw.hsk));
-        if (sw.vi) chip.appendChild(createEl(doc, 'span', 'vp-vi', sw.vi));
         chip.addEventListener('click', () => hostAdapter?.openWordDetail?.(sw.w));
         wordsStrip.appendChild(chip);
       }
@@ -2093,6 +2051,7 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
       const slot = createEl(doc, 'div', '');
       renderMcQuizList(doc, slot, drill.mc_quizzes.slice(0, mcSliceCount), hostAdapter, {
         activityKey: 'catalog_720k_mc',
+        allowPinyin: studioAllowPinyin,
       });
       sec.appendChild(slot);
       drillBody.appendChild(sec);
@@ -2101,21 +2060,27 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
     // 2. True/False section
     if (drill.true_false?.length > 0) {
       const sec = createEl(doc, 'div', 'v3-studio-section');
-      renderTrueFalseSection(doc, sec, drill.true_false.slice(0, 3), hostAdapter);
+      renderTrueFalseSection(doc, sec, drill.true_false.slice(0, 3), hostAdapter, {
+        allowPinyin: studioAllowPinyin,
+      });
       drillBody.appendChild(sec);
     }
 
     // 3. Matching 4x4
     if (drill.matching_4x4) {
       const sec = createEl(doc, 'div', 'v3-studio-section');
-      renderMatching4x4Card(doc, sec, drill.matching_4x4, hostAdapter);
+      renderMatching4x4Card(doc, sec, drill.matching_4x4, hostAdapter, {
+        allowPinyin: studioAllowPinyin,
+      });
       drillBody.appendChild(sec);
     }
 
     // 4. Spot Error
     if (drill.spot_error?.length > 0) {
       const sec = createEl(doc, 'div', 'v3-studio-section');
-      renderSpotErrorSection(doc, sec, drill.spot_error.slice(0, 2), hostAdapter);
+      renderSpotErrorSection(doc, sec, drill.spot_error.slice(0, 2), hostAdapter, {
+        allowPinyin: studioAllowPinyin,
+      });
       drillBody.appendChild(sec);
     }
 
@@ -2127,6 +2092,7 @@ export function renderRandomCatalogStudio(containerEl, hostAdapter = {}) {
       const slot = createEl(doc, 'div', '');
       renderTranslationDrillList(doc, slot, drill.translation_drills.slice(0, trSliceCount), hostAdapter, {
         activityKey: 'catalog_720k_translation',
+        allowPinyin: studioAllowPinyin,
       });
       sec.appendChild(slot);
       drillBody.appendChild(sec);

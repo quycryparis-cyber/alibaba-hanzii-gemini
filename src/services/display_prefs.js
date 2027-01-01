@@ -700,8 +700,31 @@ function isInsideExerciseScope(el, stopRoot) {
   return false;
 }
 
+function isInsideLockedExam(el, stopRoot) {
+  if (!el) return false;
+  if (typeof el.closest === 'function') {
+    if (el.closest('.exam-pure-cn, [data-exam-locked="1"]')) return true;
+  }
+  let cur = el;
+  while (cur) {
+    if (
+      cur.classList?.contains('exam-pure-cn') ||
+      cur.getAttribute?.('data-exam-locked') === '1'
+    ) {
+      return true;
+    }
+    if (cur === stopRoot) break;
+    cur = cur.parentElement || cur.parentNode || null;
+  }
+  return false;
+}
+
 function isProtectedNoHide(el, stopRoot) {
   if (!el) return true;
+  // Pure-Chinese locked exam & exercise containers are 100% immune to global hide/peek toggles.
+  if (isInsideLockedExam(el, stopRoot)) {
+    return true;
+  }
   // Direct self-protection ALWAYS wins (e.g., tone-check answer options carrying .vp-no-hide).
   if (el.classList?.contains('vp-no-hide') || el.classList?.contains('vp-pinyin-required')) {
     return true;
@@ -758,8 +781,9 @@ export function bindClickToPeek(rootEl) {
 
   const handler = (event) => {
     if (event && event.__vpPeekHandled) return;
+    if (isInsideLockedExam(event?.target, rootEl)) return;
     const target = findPeekTarget(event?.target, rootEl);
-    if (!target || isProtectedNoHide(target, rootEl)) return;
+    if (!target || isInsideLockedExam(target, rootEl) || isProtectedNoHide(target, rootEl)) return;
 
     const prefs = getDisplayPrefs();
     const doc = target.ownerDocument || (typeof document !== 'undefined' ? document : null);

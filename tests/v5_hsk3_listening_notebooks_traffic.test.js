@@ -302,11 +302,10 @@ test('v5.4 Both Ẩn/Hiện Pinyin and Ẩn/Hiện Tiếng Việt toggles exist 
   assert.match(topicsUi, /Ẩn Pinyin|Hiện Pinyin/);
   assert.match(topicsUi, /Ẩn Tiếng Việt|Hiện Tiếng Việt/);
 
+  // v8.1.0: Practice & Exam rooms are Pure-Chinese locked (immune to global hide toggles)
   const practiceUi = fs.readFileSync(path.join(ROOT_DIR, 'src/ui/word_practice_v3_ui.js'), 'utf8');
-  assert.ok(practiceUi.includes('toggleHideExercisePinyin'), 'word_practice_v3_ui.js must wire toggleHideExercisePinyin');
-  assert.ok(practiceUi.includes('toggleHideVietnamese'), 'word_practice_v3_ui.js must wire toggleHideVietnamese');
-  assert.match(practiceUi, /Ẩn Pinyin|Hiện Pinyin/);
-  assert.match(practiceUi, /Ẩn Tiếng Việt|Hiện Tiếng Việt/);
+  assert.ok(practiceUi.includes('exam-pure-cn'), 'word_practice_v3_ui.js must lock exercise containers with exam-pure-cn');
+  assert.ok(practiceUi.includes('data-exam-locked'), 'word_practice_v3_ui.js must set data-exam-locked');
 
   const notebookUi = fs.readFileSync(path.join(ROOT_DIR, 'src/ui/notebook_studio_ui.js'), 'utf8');
   assert.ok(notebookUi.includes('toggleHidePinyin'), 'notebook_studio_ui.js must wire toggleHidePinyin');

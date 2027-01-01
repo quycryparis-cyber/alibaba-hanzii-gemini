@@ -1,18 +1,16 @@
 /**
- * Tier 1 (0-Token) — 3-Mode Visual Card & Blind Quiz Image UI Component (v7.0.0)
+ * Tier 1 (0-Token) — Real-Photo & Radical Decomposition Visual Card UI (v8.1.0)
  * Pure ES Module · 0 external dependencies · decoupled via hostAdapter (no app bootstrap dependency).
  *
  * Modes:
- *   1. `📷 Ảnh thật (Web)` — Renders 0ms SVG placeholder immediately, then upgrades
- *      asynchronously to a verified HTTPS photo (`naturalWidth > 0`) with:
- *      - Direct-first `referrerPolicy="no-referrer"`
- *      - Automatic `onerror` fallback chain: `thumb_url` -> `proxy_url` (Worker `/api/image-proxy`)
- *        -> `url` -> next candidate -> clean SVG fallback
- *      - 6-second load watchdog timeout so stalled mobile connections never hang forever
+ *   1. `📷 Ảnh thật` — Default visual mode backed by Cloudflare R2 real-photo WebP (`/api/vocab-image`)
+ *      + multi-source real photo cascade (Wikidata P18 -> Wikipedia -> Wikimedia Commons -> Openverse):
+ *      - Clean shimmer loading placeholder while real photo loads (NEVER a fake synthetic SVG photo!)
+ *      - Direct-first `referrerPolicy="no-referrer"` + Worker proxy fallback + 6s load watchdog
+ *      - Compact neutral note for purely abstract words (`Từ trừu tượng — bấm 🧩 Chiết tự để xem cấu tạo chữ`)
  *      - Strict `textContent` attribution (0 XSS)
- *   2. `🎨 Minh họa SVG` — Instant 0ms semantic SVG illustration.
- *   3. `🧩 Chiết tự` — Instant 0ms radical decomposition diagram.
- *   + `🔄 Đổi ảnh` button whenever >= 2 valid web photos are available.
+ *   2. `🧩 Chiết tự` — Instant 0ms radical decomposition diagram.
+ *   + `🔄 Đổi ảnh` button whenever >= 2 valid real photos are available.
  */
 
 import {
@@ -242,8 +240,10 @@ function loadImgWithFallbackChain(doc, containerEl, session, urlChain, { classNa
 }
 
 /**
- * Renders the v3/v7 3-Mode Visual Card inside `containerEl` with 0ms immediate SVG fallback
- * and asynchronous real multi-source photo enhancement (direct-first + Worker proxy fallback + 6s watchdog).
+ * Renders the v8.1 Real-Photo & Radical Decomposition Visual Card inside `containerEl`.
+ * Shows ONLY real photographs in `📷 Ảnh thật` mode (never synthetic SVG fake photos),
+ * with a clean loading shimmer placeholder while loading and a compact neutral note
+ * for abstract words without real photographs.
  *
  * @param {HTMLElement} containerEl
  * @param {object} wordObj
@@ -256,12 +256,12 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   const doc = containerEl.ownerDocument;
 
   const vc = pack?.visual_card && typeof pack.visual_card === 'object' ? pack.visual_card : {};
-  const illustrationSvg = isSafeSvgMarkup(vc.illustration_svg)
-    ? vc.illustration_svg
-    : buildFallbackSvg(wordObj?.w ? `Minh họa từ ${wordObj.w}` : 'Minh họa từ vựng');
-  const decompSvg = isSafeSvgMarkup(vc.decomp_svg) ? vc.decomp_svg : illustrationSvg;
+  const hasDecompSvg = isSafeSvgMarkup(vc.decomp_svg);
+  const decompSvg = hasDecompSvg
+    ? vc.decomp_svg
+    : buildFallbackSvg(wordObj?.w ? `Chiết tự ${wordObj.w}` : 'Chiết tự chữ Hán');
 
-  if (!vc.illustration_svg && !vc.decomp_svg && !wordObj?.w) {
+  if (!vc.decomp_svg && !vc.illustration_svg && !wordObj?.w) {
     containerEl.classList?.add('hidden');
     containerEl.textContent = '';
     return null;
@@ -274,11 +274,8 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   const workerUrl = String(hostAdapter.workerUrl || '').trim();
 
   const kwInfo = buildImageSearchKeywords(wordObj);
-  const r2Candidate = buildR2VocabImageCandidate(wordObj, workerUrl);
-  const initialMode =
-    hostAdapter.initialMode === 'decomp' || hostAdapter.initialMode === 'illustration'
-      ? hostAdapter.initialMode
-      : 'web';
+  const r2Candidate = !kwInfo.isAbstract ? buildR2VocabImageCandidate(wordObj, workerUrl) : null;
+  const initialMode = hostAdapter.initialMode === 'decomp' ? 'decomp' : 'web';
 
   const cardState = {
     mode: initialMode,
@@ -316,13 +313,9 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   controlsWrap.setAttribute('role', 'group');
   controlsWrap.setAttribute('aria-label', 'Chế độ hình ảnh');
 
-  const btnWeb = createEl(doc, 'button', 'visual-mode-btn', '📷 Ảnh WebP / Ảnh thật');
+  const btnWeb = createEl(doc, 'button', 'visual-mode-btn', '📷 Ảnh thật');
   btnWeb.type = 'button';
   btnWeb.dataset.vmode = 'web';
-
-  const btnIllust = createEl(doc, 'button', 'visual-mode-btn', '🎨 Minh họa SVG');
-  btnIllust.type = 'button';
-  btnIllust.dataset.vmode = 'illustration';
 
   const btnDecomp = createEl(doc, 'button', 'visual-mode-btn', '🧩 Chiết tự');
   btnDecomp.type = 'button';
@@ -331,10 +324,9 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   const btnNextImg = createEl(doc, 'button', 'visual-mode-btn v3-next-img-btn hidden', '🔄 Đổi ảnh');
   btnNextImg.type = 'button';
   btnNextImg.dataset.action = 'next-image';
-  btnNextImg.title = 'Xem ảnh thực tế khác';
+  btnNextImg.title = 'Xem ảnh thật khác';
 
   controlsWrap.appendChild(btnWeb);
-  controlsWrap.appendChild(btnIllust);
   controlsWrap.appendChild(btnDecomp);
   controlsWrap.appendChild(btnNextImg);
 
@@ -342,20 +334,29 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   header.appendChild(controlsWrap);
   containerEl.appendChild(header);
 
-  // Body frame (0ms SVG layer + async Photo layer + plain-text status/attribution footer)
+  // Body frame (Loading shimmer + Real Photo stage + Neutral no-photo note + Chiết tự stage)
   const bodyEl = createEl(doc, 'div', 'visual-svg-frame v3-visual-body');
   bodyEl.id = 'visualCardBody';
 
-  const svgStage = createEl(doc, 'div', 'v3-visual-svg-stage');
+  const loadingStage = createEl(doc, 'div', 'v3-visual-photo-loading hidden');
+  const loadingDot = createEl(doc, 'span', 'v3-visual-loading-dot');
+  const loadingLabel = createEl(doc, 'span', 'v3-visual-loading-text', 'Đang tải ảnh thật...');
+  loadingStage.appendChild(loadingDot);
+  loadingStage.appendChild(loadingLabel);
+
+  const noPhotoStage = createEl(doc, 'div', 'v3-visual-no-photo hidden');
+  const svgStage = createEl(doc, 'div', 'v3-visual-svg-stage hidden');
   const photoStage = createEl(doc, 'div', 'v3-visual-photo-stage hidden');
   const statusBar = createEl(doc, 'div', 'v3-visual-status muted-sm hidden');
 
+  bodyEl.appendChild(loadingStage);
+  bodyEl.appendChild(noPhotoStage);
   bodyEl.appendChild(svgStage);
   bodyEl.appendChild(photoStage);
   bodyEl.appendChild(statusBar);
   containerEl.appendChild(bodyEl);
 
-  const modeButtons = [btnWeb, btnIllust, btnDecomp];
+  const modeButtons = [btnWeb, btnDecomp];
 
   function getItemKey(item) {
     return String(item?.thumb_url || item?.url || item?.proxy_url || '');
@@ -394,13 +395,54 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     }
   }
 
-  function showSvgLayer(kind, statusText = '') {
+  function showLoadingPlaceholder(labelText = 'Đang tải ảnh thật...') {
     cardState.showingRealPhoto = false;
+    loadingLabel.textContent = labelText;
+    loadingStage.classList.remove('hidden');
+    noPhotoStage.classList.add('hidden');
+    noPhotoStage.textContent = '';
+    svgStage.classList.add('hidden');
+    svgStage.textContent = '';
     photoStage.classList.add('hidden');
-    photoStage.textContent = ''; // Never leave a broken <img> in DOM
+    photoStage.textContent = '';
+    setStatusMessage('');
+    updateNextImageButton();
+  }
+
+  function showNoPhotoNote(message = 'Từ trừu tượng — bấm 🧩 Chiết tự để xem cấu tạo chữ') {
+    cardState.showingRealPhoto = false;
+    loadingStage.classList.add('hidden');
+    svgStage.classList.add('hidden');
+    svgStage.textContent = '';
+    photoStage.classList.add('hidden');
+    photoStage.textContent = '';
+
+    noPhotoStage.textContent = '';
+    const msgEl = createEl(doc, 'span', 'v3-visual-no-photo-text', message);
+    noPhotoStage.appendChild(msgEl);
+
+    if (hasDecompSvg) {
+      const goDecompBtn = createEl(doc, 'button', 'btn btn-surface-sm v3-visual-go-decomp-btn', '🧩 Xem Chiết tự');
+      goDecompBtn.type = 'button';
+      goDecompBtn.addEventListener('click', () => setMode('decomp'));
+      noPhotoStage.appendChild(goDecompBtn);
+    }
+
+    noPhotoStage.classList.remove('hidden');
+    setStatusMessage('');
+    updateNextImageButton();
+  }
+
+  function showDecompLayer() {
+    cardState.showingRealPhoto = false;
+    loadingStage.classList.add('hidden');
+    noPhotoStage.classList.add('hidden');
+    noPhotoStage.textContent = '';
+    photoStage.classList.add('hidden');
+    photoStage.textContent = '';
     svgStage.classList.remove('hidden');
-    svgStage.innerHTML = kind === 'decomp' ? decompSvg : illustrationSvg;
-    setStatusMessage(statusText);
+    svgStage.innerHTML = decompSvg;
+    setStatusMessage('');
     updateNextImageButton();
   }
 
@@ -414,10 +456,14 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
     }
 
     const altText = item.title
-      ? `Ảnh minh họa ${wordObj?.w || ''}: ${item.title}`
-      : `Ảnh minh họa từ ${wordObj?.w || ''}`;
+      ? `Ảnh thật ${wordObj?.w || ''}: ${item.title}`
+      : `Ảnh thật cho từ ${wordObj?.w || ''}`;
 
-    // Keep 0ms SVG visible while loading across fallback chain (thumb -> proxy -> full) with 6s watchdog
+    if (!cardState.showingRealPhoto) {
+      showLoadingPlaceholder('Đang tải ảnh thật...');
+    }
+
+    // Load across fallback chain (thumb -> proxy -> full) with 6s watchdog
     loadImgWithFallbackChain(doc, containerEl, session, urlChain, {
       className: 'v3-visual-real-img',
       alt: altText,
@@ -431,13 +477,13 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
         // Strict textContent attribution/caption bar (0 XSS)
         const figcaption = createEl(doc, 'figcaption', 'v3-visual-caption');
         const capText = createEl(doc, 'div', 'v3-visual-caption-text');
-        capText.textContent = item.caption || item.title || `Ảnh thực tế cho "${wordObj?.w || ''}"`;
+        capText.textContent = item.caption || item.title || `Ảnh thật cho "${wordObj?.w || ''}"`;
         figcaption.appendChild(capText);
 
         const metaRow = createEl(doc, 'div', 'v3-visual-attribution');
         const sourceSpan = createEl(doc, 'span', 'v3-visual-source-badge');
         const counterPrefix = totalWorking > 1 ? `Ảnh ${activeIndex + 1}/${totalWorking} · ` : '';
-        sourceSpan.textContent = `${counterPrefix}${item.attribution || 'Wikimedia Commons'}`;
+        sourceSpan.textContent = `${counterPrefix}${item.attribution || 'Ảnh thật · Cloudflare R2'}`;
         metaRow.appendChild(sourceSpan);
 
         if (typeof item.page_url === 'string' && item.page_url.startsWith('https://')) {
@@ -454,6 +500,8 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
         figure.appendChild(figcaption);
         photoStage.appendChild(figure);
 
+        loadingStage.classList.add('hidden');
+        noPhotoStage.classList.add('hidden');
         svgStage.classList.add('hidden');
         photoStage.classList.remove('hidden');
         cardState.showingRealPhoto = true;
@@ -471,11 +519,15 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   function tryRenderCurrentWebImage() {
     const working = getWorkingImages();
     if (working.length === 0) {
+      if (!cardState.fetchDone && !kwInfo.isAbstract) {
+        showLoadingPlaceholder('Đang tải ảnh thật...');
+        return;
+      }
       const note =
         cardState.fetchReason === 'network_error'
-          ? 'Ngoại tuyến — hiển thị minh họa SVG sắc nét'
-          : 'Đang hiển thị minh họa SVG sắc nét';
-      showSvgLayer('illustration', note);
+          ? 'Không có kết nối mạng để tải ảnh thật — bấm 🧩 Chiết tự để xem cấu tạo chữ'
+          : 'Từ trừu tượng — bấm 🧩 Chiết tự để xem cấu tạo chữ';
+      showNoPhotoNote(note);
       return;
     }
     cardState.currentIdx = ((cardState.currentIdx % working.length) + working.length) % working.length;
@@ -511,17 +563,9 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
       cardState.fetchDone = true;
       cardState.fetchReason = kwInfo.reason || 'abstract_word';
       if (cardState.mode === 'web') {
-        if (!cardState.showingRealPhoto && getWorkingImages().length === 0) {
-          showSvgLayer('illustration', 'Đang hiển thị minh họa SVG trực quan');
-        } else {
-          updateNextImageButton();
-        }
+        showNoPhotoNote('Từ trừu tượng — bấm 🧩 Chiết tự để xem cấu tạo chữ');
       }
       return;
-    }
-
-    if (cardState.mode === 'web' && !r2Candidate) {
-      setStatusMessage('Đang tìm ảnh thực tế (đang hiển thị minh họa SVG 0ms)...');
     }
 
     try {
@@ -537,16 +581,16 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
 
       if (cardState.mode === 'web') {
         if (cardState.showingRealPhoto) {
-          // Keep already-mounted instant R2 WebP visible without flicker; unlock 🔄 Đổi ảnh!
+          // Keep already-mounted instant R2 real photo visible without flicker; unlock 🔄 Đổi ảnh!
           updateNextImageButton();
         } else if (getWorkingImages().length > 0) {
           tryRenderCurrentWebImage();
         } else {
           const fallbackNote =
             res?.reason === 'circuit_open' || res?.reason === 'rate_limited'
-              ? 'Tạm nghỉ gọi ảnh web (giới hạn tần suất) — dùng minh họa SVG'
-              : 'Đang hiển thị minh họa SVG sắc nét';
-          showSvgLayer('illustration', fallbackNote);
+              ? 'Tạm nghỉ gọi ảnh thật — bấm 🧩 Chiết tự để xem cấu tạo chữ'
+              : 'Từ trừu tượng — bấm 🧩 Chiết tự để xem cấu tạo chữ';
+          showNoPhotoNote(fallbackNote);
         }
       }
     } catch {
@@ -554,29 +598,31 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
       cardState.fetchDone = true;
       cardState.fetchReason = 'network_error';
       if (cardState.mode === 'web' && !cardState.showingRealPhoto && getWorkingImages().length === 0) {
-        showSvgLayer('illustration', 'Ngoại tuyến — hiển thị minh họa SVG');
+        showNoPhotoNote('Ngoại tuyến — bấm 🧩 Chiết tự để xem cấu tạo chữ');
       }
     }
   }
 
   function setMode(nextMode) {
-    const validMode =
-      nextMode === 'decomp' ? 'decomp' : (nextMode === 'illustration' ? 'illustration' : 'web');
+    const validMode = nextMode === 'decomp' ? 'decomp' : 'web';
     cardState.mode = validMode;
     cardState.collapsed = false;
     bodyEl.classList.remove('hidden');
     caretEl.textContent = '▾';
     updateModeButtons();
 
-    if (validMode === 'illustration') {
-      showSvgLayer('illustration', '');
-    } else if (validMode === 'decomp') {
-      showSvgLayer('decomp', '');
+    if (validMode === 'decomp') {
+      showDecompLayer();
+    } else if (kwInfo.isAbstract) {
+      cardState.fetchDone = true;
+      cardState.fetchReason = kwInfo.reason || 'abstract_word';
+      showNoPhotoNote('Từ trừu tượng — bấm 🧩 Chiết tự để xem cấu tạo chữ');
     } else {
       const working = getWorkingImages();
-      showSvgLayer('illustration', working.length > 0 || cardState.fetchDone ? '' : 'Đang tìm ảnh thực tế...');
       if (working.length > 0) {
         tryRenderCurrentWebImage();
+      } else {
+        showLoadingPlaceholder('Đang tải ảnh thật...');
       }
       triggerWebFetchIfNeeded();
     }
@@ -598,11 +644,10 @@ export function renderVisualCardV3(containerEl, wordObj, pack, hostAdapter = {})
   });
 
   btnWeb.addEventListener('click', () => setMode('web'));
-  btnIllust.addEventListener('click', () => setMode('illustration'));
   btnDecomp.addEventListener('click', () => setMode('decomp'));
   btnNextImg.addEventListener('click', () => nextImage());
 
-  // 0ms immediate paint!
+  // Mount initial mode immediately
   setMode(initialMode);
 
   return {
@@ -666,15 +711,22 @@ export function mountQuizVisualImage(slotEl, wordObj, blindClueSvg, options = {}
   if (shouldTry) {
     (async () => {
       try {
+        const candidates = [];
+        const r2Cand = buildR2VocabImageCandidate(wordObj, workerUrl);
+        if (r2Cand && hasAnyValidUrl(r2Cand)) {
+          candidates.push(r2Cand);
+        }
         const res = await fetchFn(wordObj, {
           signal: session.abortController?.signal,
           maxImages: 3,
           workerUrl,
         });
         if (!isSessionActive(slotEl, session)) return;
-        const candidates = Array.isArray(res?.images)
-          ? res.images.filter((img) => hasAnyValidUrl(img))
-          : [];
+        if (Array.isArray(res?.images)) {
+          for (const img of res.images) {
+            if (hasAnyValidUrl(img)) candidates.push(img);
+          }
+        }
         if (candidates.length === 0) return;
 
         const tryLoadAt = (idx) => {

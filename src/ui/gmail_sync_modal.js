@@ -81,38 +81,103 @@ function el(doc, tag, className = '', text = '') {
   return node;
 }
 
+function purgeAllGmailSyncModals(doc) {
+  if (!doc) return;
+  try {
+    const nodes = doc.querySelectorAll?.('.gmail-sync-modal, #gmailSyncModal');
+    if (nodes) {
+      for (const node of Array.from(nodes)) {
+        if (node?.classList?.contains?.('create-nb-modal-overlay')) continue;
+        if (node?.parentNode) node.parentNode.removeChild(node);
+      }
+    }
+    const byId = doc.getElementById?.('gmailSyncModal');
+    if (byId && byId.parentNode) byId.parentNode.removeChild(byId);
+  } catch {
+    // ignore minimal mock DOMs
+  }
+}
+
+function dispatchCloudSyncDoneEvent(detail, doc) {
+  try {
+    const targetWin = typeof window !== 'undefined' ? window : null;
+    if (targetWin && typeof targetWin.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      targetWin.dispatchEvent(new CustomEvent('hancidian:cloud-sync-done', { detail }));
+    }
+    if (doc && typeof doc.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent('hancidian:cloud-sync-done', { detail }));
+    }
+  } catch {
+    // ignore in non-browser Node tests
+  }
+}
+
 /**
  * Triggers silent background 2-way cloud sync after saving Gmail identity:
- * pulls any existing saved words/notebooks & pushes local words without blocking UI.
+ * pulls from Cloudflare R2 Vault (or fallback cloud), merges locally (Zero-Wipe),
+ * pushes any extra local words, guarantees modal cleanup, and fires `hancidian:cloud-sync-done`.
  */
-async function runBackgroundCloudProvisionAndSync(hostAdapter) {
+async function runBackgroundCloudProvisionAndSync(hostAdapter, { doc = null, email = '', onFinished = null } = {}) {
   const settings = typeof hostAdapter?.getSettings === 'function'
     ? (hostAdapter.getSettings() || loadSettings())
     : loadSettings();
-  if (!settings?.bridgeUrl && !settings?.cloudSyncUrl) return { ok: false, skipped: true };
+  const effectiveEmail = email || getSavedUserEmail();
+  if (!effectiveEmail && !settings?.bridgeUrl && !settings?.cloudSyncUrl) {
+    onFinished?.();
+    return { ok: false, skipped: true };
+  }
 
   try {
-    // 1. Pull remote words/notebooks first so existing account data merges safely (Zero-Wipe)
+    // 1. Pull remote words/notebooks first so existing Cloudflare R2 Vault data merges safely (Zero-Wipe)
     const pulled = await pullFromCloud(settings);
-    if (pulled?.ok && typeof hostAdapter?.onVocabChanged === 'function') {
-      hostAdapter.onVocabChanged(pulled.merged);
-    }
-
-    // 2. Flush any queued offline changes or upload local words on first-time sync
-    if (getPendingSyncCount() > 0) {
-      await flushPendingSyncQueue(settings);
-    } else {
-      const localWords = loadLocalVocab();
-      if (localWords.length > 0) {
-        await syncToCloud(localWords, settings, 'gmail_first_sync_v7');
+    let finalWords = loadLocalVocab();
+    if (pulled?.ok && Array.isArray(pulled.merged)) {
+      finalWords = pulled.merged;
+      if (typeof hostAdapter?.onVocabChanged === 'function') {
+        hostAdapter.onVocabChanged(pulled.merged);
       }
     }
 
-    if (typeof hostAdapter?.onSyncCompleted === 'function') {
-      hostAdapter.onSyncCompleted({ ok: true, message: 'Đã đồng bộ đám mây' });
+    // 2. Flush any queued offline changes or upload local words if vault was empty
+    if (getPendingSyncCount() > 0) {
+      await flushPendingSyncQueue(settings);
+      finalWords = loadLocalVocab();
+    } else if ((!pulled?.ok || pulled?.notFound) && finalWords.length > 0) {
+      await syncToCloud(finalWords, settings, 'gmail_first_sync_v81');
     }
-    return { ok: true, message: 'Đã đồng bộ đám mây' };
+
+    const totalCount = finalWords.filter((w) => w?.status !== 'archived').length;
+    const summaryMsg = `☁️ Đã đồng bộ thành công (${totalCount.toLocaleString('vi-VN')} từ)!`;
+
+    // Guarantee any duplicate modal is removed before notifying UI
+    onFinished?.();
+    purgeAllGmailSyncModals(doc);
+
+    dispatchCloudSyncDoneEvent(
+      {
+        ok: true,
+        email: effectiveEmail,
+        count: totalCount,
+        words: finalWords,
+        backend: pulled?.backend || 'cloud',
+      },
+      doc,
+    );
+
+    hostAdapter?.showToast?.(summaryMsg);
+    if (typeof hostAdapter?.onSyncCompleted === 'function') {
+      hostAdapter.onSyncCompleted({
+        ok: true,
+        count: totalCount,
+        words: finalWords,
+        email: effectiveEmail,
+        message: summaryMsg,
+      });
+    }
+    return { ok: true, count: totalCount, message: summaryMsg };
   } catch (err) {
+    onFinished?.();
+    purgeAllGmailSyncModals(doc);
     return { ok: false, error: err?.message || String(err) };
   }
 }
@@ -137,6 +202,7 @@ export function createGmailSyncModalController(hostAdapter = {}) {
       activeOverlay.parentNode.removeChild(activeOverlay);
     }
     activeOverlay = null;
+    purgeAllGmailSyncModals(activeDoc || getDocSafe(hostAdapter?.doc));
   }
 
   function isOpen() {
@@ -147,6 +213,7 @@ export function createGmailSyncModalController(hostAdapter = {}) {
     const doc = getDocSafe(opts.doc || hostAdapter?.doc);
     if (!doc) return false;
     close();
+    purgeAllGmailSyncModals(doc);
     activeDoc = doc;
 
     const existingEmail = getSavedUserEmail();
@@ -365,12 +432,19 @@ export function createGmailSyncModalController(hostAdapter = {}) {
 
       sessionSkippedPrompt = false;
       close();
-      hostAdapter?.showToast?.(`☁️ Đã lưu tài khoản đồng bộ (${saved.email}).`);
+      purgeAllGmailSyncModals(doc);
+      hostAdapter?.showToast?.(`☁️ Đang đồng bộ sổ tay (${saved.email})...`);
       hostAdapter?.onIdentityUpdated?.(saved);
       opts.onConfirmed?.(saved);
 
-      // Silently provision & sync in background without blocking the user
-      runBackgroundCloudProvisionAndSync(hostAdapter).catch(() => {});
+      // Silently sync with Cloudflare R2 Vault in background and guarantee modal stays closed
+      runBackgroundCloudProvisionAndSync(hostAdapter, {
+        doc,
+        email: saved.email,
+        onFinished: () => close(),
+      }).catch(() => {
+        close();
+      });
     });
 
     emailInput.addEventListener('input', () => {

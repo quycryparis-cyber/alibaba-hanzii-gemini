@@ -461,8 +461,6 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   let filterDebounceTimer = null;
   let webImageAbortCtrl = null;
   let activeModalOverlay = null;
-  let visibilityObserver = null;
-  let autoPromptedGmail = false;
 
   // Autoplay state
   let autoplayActive = false;
@@ -508,33 +506,29 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     },
   });
 
+  function openGmailModalUnified(opts = {}, onReady = null) {
+    if (destroyed) return false;
+    if (typeof hostAdapter?.openGmailSyncModal === 'function') {
+      hostAdapter.openGmailSyncModal({
+        ...opts,
+        onConfirmed: () => {
+          if (!destroyed) refresh();
+          if (typeof onReady === 'function') onReady();
+        },
+      });
+      return true;
+    }
+    if (typeof onReady === 'function') {
+      return gmailModalCtrl.ensureEmailThen(onReady, { doc, ...opts });
+    }
+    gmailModalCtrl.open({ doc, ...opts });
+    return true;
+  }
+
   function promptGmailSyncIfNeeded(opts = {}) {
     if (destroyed) return false;
     if (hasConfirmedUserEmail() && !opts.force) return false;
-    autoPromptedGmail = true;
-    return gmailModalCtrl.ensureEmailThen(() => {}, { doc, ...opts });
-  }
-
-  // Trigger Gmail prompt automatically the FIRST time Notebook Studio becomes visible in viewport
-  if (typeof IntersectionObserver !== 'undefined') {
-    try {
-      visibilityObserver = new IntersectionObserver((entries) => {
-        if (destroyed || autoPromptedGmail) return;
-        for (const entry of entries) {
-          if (entry && entry.isIntersecting) {
-            autoPromptedGmail = true;
-            visibilityObserver?.disconnect();
-            if (!hasConfirmedUserEmail()) {
-              gmailModalCtrl.ensureEmailThen(() => {}, { doc });
-            }
-            break;
-          }
-        }
-      }, { threshold: 0.05 });
-      visibilityObserver.observe(mountEl);
-    } catch {
-      visibilityObserver = null;
-    }
+    return openGmailModalUnified(opts, () => {});
   }
 
   function reloadSavedCache() {
@@ -1084,7 +1078,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     };
 
     if (!hasConfirmedUserEmail()) {
-      gmailModalCtrl.ensureEmailThen(() => launchCreate(), { doc });
+      openGmailModalUnified({}, () => launchCreate());
       return;
     }
     launchCreate();
@@ -1177,42 +1171,75 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
   }
 
   /**
-   * Attaches the live Cloudflare R2 WebP vocabulary image (`buildR2VocabImageUrl`)
-   * with instant 0ms SVG fallback on error / offline so all 3 Notebook Studio view
-   * modes (Image / Grid / List) show crisp visuals without broken icons.
+   * Attaches the live Cloudflare R2 real-photo WebP vocabulary image (`buildR2VocabImageUrl`)
+   * with Vietnamese gloss hint. Hides the thumbnail wrapper cleanly on 404/error/offline
+   * (zero broken `<img>`, zero fake SVG cards).
    */
-  function attachR2VocabImage(imgEl, item, fallbackUri) {
+  function attachR2VocabImage(imgEl, thumbWrap, item, onMissing = null) {
     const workerUrl = resolveWorkerUrlForImages();
-    const r2Url = buildR2VocabImageUrl(item.w, workerUrl);
-    imgEl.alt = `${item.w}${item.vi ? ` - ${cleanShortVi(item.vi)}` : ''}`;
+    const viHint = String(item?.vi || item?.meaning_vi || '').trim();
+    const r2Url = buildR2VocabImageUrl(item.w, workerUrl, item.simplified || '', viHint);
+    imgEl.alt = `${item.w}${viHint ? ` - ${cleanShortVi(viHint)}` : ''}`;
     imgEl.loading = 'lazy';
     imgEl.decoding = 'async';
     imgEl.referrerPolicy = 'no-referrer';
 
+    const handleMissing = () => {
+      imgEl.onerror = null;
+      imgEl.classList.remove('nb-card-img-r2', 'nb-card-img-real');
+      try {
+        imgEl.removeAttribute('src');
+      } catch {
+        // ignore
+      }
+      if (typeof onMissing === 'function') {
+        onMissing();
+      } else {
+        thumbWrap?.classList?.add('hidden');
+      }
+    };
+
     const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (r2Url && !isOffline) {
-      imgEl.onerror = () => {
-        imgEl.onerror = null;
-        imgEl.classList.remove('nb-card-img-r2', 'nb-card-img-real');
-        imgEl.src = fallbackUri;
-      };
+      imgEl.onerror = handleMissing;
       imgEl.classList.add('nb-card-img-r2');
       imgEl.src = r2Url;
       return r2Url;
     }
 
-    imgEl.src = fallbackUri;
+    handleMissing();
     return '';
   }
 
   /**
-   * Optionally upgrades an Image-view `<img>` to a verified Wikimedia/Commons photo
-   * while keeping Cloudflare R2 WebP -> 0ms SVG fallback intact on error / offline.
+   * Fallback real-photo lookup for Image-view cards when R2 returns 404.
+   * If a verified real web photo exists, reveals `imgBox`; otherwise hides `imgBox` cleanly
+   * (zero broken `<img>`, zero fake SVG cards).
    */
-  function scheduleWebImageUpgrade(imgEl, item, fallbackUri, r2Url, signal) {
-    if (!imgEl || !item?.w) return;
-    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  function scheduleWebImageFallback(imgEl, imgBox, item, signal) {
+    if (!imgEl || !item?.w) {
+      imgBox?.classList?.add('hidden');
+      return;
+    }
+    if (typeof window === 'undefined' || typeof fetch !== 'function') {
+      imgBox?.classList?.add('hidden');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      imgBox?.classList?.add('hidden');
+      return;
+    }
+
+    const hideBox = () => {
+      imgEl.onerror = null;
+      imgEl.classList.remove('nb-card-img-real', 'nb-card-img-r2');
+      try {
+        imgEl.removeAttribute('src');
+      } catch {
+        // ignore
+      }
+      imgBox?.classList?.add('hidden');
+    };
 
     fetchWebImagesForWord(
       { w: item.w, tr: item.tr, py: item.py, vi: item.vi, hsk: item.hsk },
@@ -1223,38 +1250,32 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
         const first = Array.isArray(res?.images) ? res.images[0] : null;
         const primaryUrl = first?.thumb_url || first?.proxy_url || first?.url || '';
         const proxyUrl = first?.proxy_url && first.proxy_url !== primaryUrl ? first.proxy_url : '';
-        if (!primaryUrl || !isAllowedWebImageUrl(primaryUrl)) return;
+        if (!primaryUrl || !isAllowedWebImageUrl(primaryUrl)) {
+          hideBox();
+          return;
+        }
 
         imgEl.referrerPolicy = 'no-referrer';
         let triedProxy = primaryUrl === proxyUrl;
-        let triedR2Fallback = !r2Url;
         imgEl.onerror = () => {
           if (!triedProxy && proxyUrl && isAllowedWebImageUrl(proxyUrl)) {
             triedProxy = true;
             imgEl.src = proxyUrl;
             return;
           }
-          if (!triedR2Fallback && r2Url) {
-            triedR2Fallback = true;
-            imgEl.classList.remove('nb-card-img-real');
-            imgEl.classList.add('nb-card-img-r2');
-            imgEl.src = r2Url;
-            return;
-          }
-          imgEl.onerror = null;
-          imgEl.classList.remove('nb-card-img-real', 'nb-card-img-r2');
-          imgEl.src = fallbackUri;
+          hideBox();
         };
+        imgBox?.classList?.remove('hidden');
         imgEl.src = primaryUrl;
         imgEl.classList.add('nb-card-img-real');
       })
       .catch(() => {
-        // Silently keep Cloudflare R2 WebP / 0ms SVG illustration
+        hideBox();
       });
   }
 
   // ===========================================================================
-  // CARD RENDERERS (3 VIEW MODES: IMAGE / GRID / LIST — ALL WITH R2 WEBP IMAGES)
+  // CARD RENDERERS (3 VIEW MODES: IMAGE / GRID / LIST — REAL R2 WEBP PHOTOS)
   // ===========================================================================
   function buildImageCard(item, seqNum, signal) {
     const card = createEl(doc, 'article', 'nb-card nb-card-image');
@@ -1262,10 +1283,11 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     if (activeSpeakingKey === item.hanzi_key) card.classList.add('is-speaking');
 
     const imgBox = createEl(doc, 'div', 'nb-card-img-box');
-    const fallbackUri = buildSvgVisualCardDataUri(item);
     const img = doc.createElement('img');
     img.className = 'nb-card-img';
-    const r2Url = attachR2VocabImage(img, item, fallbackUri);
+    attachR2VocabImage(img, imgBox, item, () => {
+      scheduleWebImageFallback(img, imgBox, item, signal);
+    });
     imgBox.appendChild(img);
 
     if (item.levelBadge) {
@@ -1314,7 +1336,6 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     }
 
     card.appendChild(body);
-    scheduleWebImageUpgrade(img, item, fallbackUri, r2Url, signal);
     return card;
   }
 
@@ -1324,12 +1345,11 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     card.dataset.word = item.w;
     if (activeSpeakingKey === item.hanzi_key) card.classList.add('is-speaking');
 
-    // Crisp Cloudflare R2 WebP thumbnail at top of every Grid card
+    // Real Cloudflare R2 WebP thumbnail at top of Grid card (hides cleanly on 404)
     const thumbWrap = createEl(doc, 'div', 'nb-grid-thumb-wrap');
-    const fallbackUri = buildSvgVisualCardDataUri(item);
     const thumbImg = doc.createElement('img');
     thumbImg.className = 'nb-grid-thumb';
-    attachR2VocabImage(thumbImg, item, fallbackUri);
+    attachR2VocabImage(thumbImg, thumbWrap, item);
     thumbWrap.appendChild(thumbImg);
     thumbWrap.addEventListener('click', () => hostAdapter?.openWordDetail?.(item.w));
     card.appendChild(thumbWrap);
@@ -1415,12 +1435,11 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     card.dataset.word = item.w;
     if (activeSpeakingKey === item.hanzi_key) card.classList.add('is-speaking');
 
-    // Compact Cloudflare R2 WebP thumbnail (72px x 45px) on the left of every List item
+    // Compact real Cloudflare R2 WebP thumbnail (72px x 45px) on the left of List item (hides cleanly on 404)
     const thumbWrap = createEl(doc, 'div', 'nb-list-thumb-wrap');
-    const fallbackUri = buildSvgVisualCardDataUri(item);
     const thumbImg = doc.createElement('img');
     thumbImg.className = 'nb-list-thumb';
-    attachR2VocabImage(thumbImg, item, fallbackUri);
+    attachR2VocabImage(thumbImg, thumbWrap, item);
     thumbWrap.appendChild(thumbImg);
     thumbWrap.addEventListener('click', () => hostAdapter?.openWordDetail?.(item.w));
     card.appendChild(thumbWrap);
@@ -1653,7 +1672,7 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
       ? 'Tài khoản đồng bộ đám mây — bấm để xem mã đồng bộ hoặc đổi Gmail'
       : 'Nhập Gmail để đồng bộ sổ tay đám mây trên mọi thiết bị';
     cloudBadge.addEventListener('click', () => {
-      gmailModalCtrl.open({ force: true, doc });
+      openGmailModalUnified({ force: true });
     });
     metaRow.appendChild(cloudBadge);
     headerMain.appendChild(metaRow);
@@ -1973,14 +1992,6 @@ export function renderNotebookStudio(mountEl, hostAdapter = {}) {
     cancelPendingWebImages();
     closeInlineModal();
     gmailModalCtrl.destroy();
-    if (visibilityObserver) {
-      try {
-        visibilityObserver.disconnect();
-      } catch {
-        // ignore
-      }
-      visibilityObserver = null;
-    }
     if (filterDebounceTimer !== null) {
       clearTimeout(filterDebounceTimer);
       filterDebounceTimer = null;

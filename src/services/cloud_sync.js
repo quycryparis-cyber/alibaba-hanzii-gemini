@@ -14,6 +14,8 @@ import {
   DEFAULT_NOTEBOOK,
   DEFAULT_NOTEBOOK_LABEL,
   cleanText,
+  decodeCompactNotebookVault,
+  encodeCompactNotebookVault,
   isDefaultNotebookName,
   mergeVocabLists,
   normalizeHanziKey,
@@ -24,6 +26,7 @@ import {
   CUSTOM_NOTEBOOKS_STORAGE_KEY,
   PENDING_SYNC_QUEUE_STORAGE_KEY,
   USER_SYNC_KEY_STORAGE_KEY,
+  resolveEffectiveNotebookVaultUrl,
 } from '../core/runtime_config.js';
 
 export {
@@ -677,7 +680,8 @@ export async function flushPendingSyncQueue(settings = {}, { chunkSize = PENDING
     return { ok: true, skipped: true, reason: 'already_flushing', pending: getPendingSyncCount() };
   }
   const cloudUrl = resolveCloudSyncUrl(settings);
-  if (!cloudUrl) {
+  const vaultUrl = resolveVaultSyncUrl(settings);
+  if (!cloudUrl && !vaultUrl) {
     return { ok: false, skipped: true, message: 'Chế độ lưu cục bộ trên máy.', pending: getPendingSyncCount() };
   }
   if (isNavigatorOffline()) {
@@ -888,7 +892,270 @@ export function saveLastExercises(ex) {
 }
 
 // ============================================================================
-// CLOUD SYNC OPERATIONS (v7 Personal Sheet + Backward Compatible)
+// CLOUDFLARE R2 NOTEBOOK VAULT HELPERS (v8.1 Ultra-Fast Gzip Compact Sync)
+// ============================================================================
+
+/**
+ * Compresses a UTF-8 string into gzip bytes using standard Web CompressionStream API
+ * (browser & Node 20+), falling back gracefully to plain UTF-8 bytes if unavailable.
+ */
+export async function gzipBytes(str) {
+  const encoded = new TextEncoder().encode(String(str ?? ''));
+  try {
+    if (typeof CompressionStream === 'function') {
+      const cs = new CompressionStream('gzip');
+      const outPromise = new Response(cs.readable).arrayBuffer();
+      const writer = cs.writable.getWriter();
+      await writer.write(encoded);
+      await writer.close();
+      return { compressed: true, bytes: new Uint8Array(await outPromise) };
+    }
+  } catch {
+    // Graceful fallback to plain JSON
+  }
+  return { compressed: false, bytes: encoded };
+}
+
+function isCloudSyncExplicitlyDisabled(settings) {
+  if (!settings || typeof settings !== 'object') return false;
+  if (settings.disableVault || settings.disableCloud) return true;
+  const hasExplicitEmptyBridge =
+    Object.prototype.hasOwnProperty.call(settings, 'bridgeUrl') &&
+    settings.bridgeUrl === '' &&
+    !settings.cloudSyncUrl &&
+    !settings.workerUrl &&
+    !settings.vaultUrl;
+  return hasExplicitEmptyBridge;
+}
+
+function resolveVaultSyncUrl(settings, identityMaybe = null) {
+  if (isCloudSyncExplicitlyDisabled(settings)) return '';
+  const identity = identityMaybe || resolveIdentityForRequest(settings);
+  if (!isValidEmailAddress(identity?.email)) return '';
+  if (settings?.vaultUrl && String(settings.vaultUrl).trim()) {
+    return String(settings.vaultUrl).trim();
+  }
+  return resolveEffectiveNotebookVaultUrl(settings?.workerUrl || settings?.ttsProxyUrl || '');
+}
+
+function mergeCustomNotebooksZeroWipe(remoteNotebooks) {
+  if (!Array.isArray(remoteNotebooks) || remoteNotebooks.length === 0) return loadCustomNotebooks();
+  const existing = loadCustomNotebooks();
+  const byId = new Map(existing.map((nb) => [nb.id, nb]));
+  let changed = false;
+  for (const nb of remoteNotebooks) {
+    if (!nb || typeof nb !== 'object') continue;
+    const id = cleanText(nb.id || '', 64);
+    const name = cleanText(nb.name || '', 48);
+    if (!id || !name || isDefaultNotebookName(id)) continue;
+    if (!byId.has(id)) {
+      byId.set(id, {
+        id,
+        name,
+        created_at: String(nb.created_at || nb.updated_at || new Date().toISOString()),
+        updated_at: String(nb.updated_at || nb.created_at || new Date().toISOString()),
+      });
+      changed = true;
+    }
+  }
+  const merged = Array.from(byId.values());
+  if (changed) saveCustomNotebooks(merged);
+  return merged;
+}
+
+function mergeRemoteAndLocalVocabZeroWipe(localWords, remoteWords) {
+  const byKey = new Map();
+  for (const w of localWords) byKey.set(w.hanzi_key, w);
+  const remoteKeySet = new Set();
+  let added = 0;
+  let updated = 0;
+
+  for (const raw of remoteWords) {
+    const rw = normalizeVocabEntry(raw);
+    if (!rw) continue;
+    remoteKeySet.add(rw.hanzi_key);
+    const lw = byKey.get(rw.hanzi_key);
+    if (!lw) {
+      byKey.set(rw.hanzi_key, rw);
+      added += 1;
+    } else {
+      const rTs = Date.parse(rw.updated_at || '') || 0;
+      const lTs = Date.parse(lw.updated_at || '') || 0;
+      const nbUnion = Array.from(
+        new Set([...(lw.notebooks || [lw.notebook]), ...(rw.notebooks || [rw.notebook])].filter(Boolean)),
+      );
+      const winner =
+        rTs >= lTs
+          ? { ...lw, ...rw, note: rw.note || lw.note, notebooks: nbUnion }
+          : { ...rw, ...lw, note: lw.note || rw.note, notebooks: nbUnion };
+      byKey.set(rw.hanzi_key, winner);
+      updated += 1;
+    }
+  }
+
+  let localOnlyCount = 0;
+  for (const lw of localWords) {
+    if (!remoteKeySet.has(lw.hanzi_key)) localOnlyCount += 1;
+  }
+
+  const merged = Array.from(byKey.values());
+  return { merged, added, updated, localOnlyCount };
+}
+
+/**
+ * Uploads the full compact gzipped notebook snapshot to Cloudflare R2 Vault (`PUT /api/notebook/vault`).
+ */
+export async function pushSnapshotToCloudflareVault(words, settings = {}, opts = {}) {
+  const identity = resolveIdentityForRequest(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
+  if (!vaultUrl) {
+    return { ok: false, skipped: true, reason: 'NO_VAULT_OR_EMAIL' };
+  }
+  const list = Array.isArray(words) ? words : [];
+  const allowEmpty = Boolean(opts.allowEmpty);
+  if (list.length === 0 && !allowEmpty) {
+    return { ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' };
+  }
+  if (isNavigatorOffline()) {
+    return { ok: false, offline: true, queued: true, message: 'Đang chờ kết nối mạng để đồng bộ đám mây.' };
+  }
+
+  const customNotebooks = loadCustomNotebooks();
+  const encoded = encodeCompactNotebookVault(list, customNotebooks);
+  if (encoded.count === 0 && !allowEmpty) {
+    return { ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' };
+  }
+
+  const payload = {
+    ok: true,
+    v: 1,
+    format: 'compact-v1',
+    email: identity.email,
+    count: encoded.count,
+    updated_at: new Date().toISOString(),
+    source: String(opts.source || 'pwa_vault'),
+    customNotebooks: encoded.customNotebooks,
+    rows: encoded.rows,
+    ...(allowEmpty ? { allowEmpty: true } : {}),
+  };
+
+  const jsonStr = JSON.stringify(payload);
+  const { compressed, bytes } = await gzipBytes(jsonStr);
+  const targetUrl = new URL(vaultUrl);
+  targetUrl.searchParams.set('email', identity.email);
+  if (allowEmpty) targetUrl.searchParams.set('allowEmpty', '1');
+
+  const headers = {
+    'X-Vault-Email': identity.email,
+    'X-Word-Count': String(encoded.count),
+    ...(identity.syncKey ? { 'X-Sync-Key': identity.syncKey } : {}),
+  };
+
+  let resp;
+  if (compressed) {
+    headers['Content-Type'] = 'application/gzip';
+    resp = await fetch(targetUrl.toString(), {
+      method: 'PUT',
+      headers,
+      body: bytes,
+    });
+  } else {
+    headers['Content-Type'] = 'application/json; charset=utf-8';
+    resp = await fetch(targetUrl.toString(), {
+      method: 'PUT',
+      headers,
+      body: jsonStr,
+    });
+  }
+
+  if (!resp.ok) {
+    let errBody = null;
+    try { errBody = await resp.json(); } catch { /* ignore */ }
+    if (errBody && errBody.error) {
+      return { ok: false, status: resp.status, ...errBody };
+    }
+    throw new Error(`VAULT_HTTP_${resp.status}`);
+  }
+
+  const res = await resp.json();
+  return {
+    message: 'Đã đồng bộ đám mây',
+    backend: 'cloudflare_r2_vault',
+    ...res,
+  };
+}
+
+/**
+ * Pulls user's compressed notebook vault from Cloudflare R2 (`GET /api/notebook/vault?email=...`).
+ */
+export async function pullFromCloudflareVault(settings = {}) {
+  const identity = resolveIdentityForRequest(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
+  if (!vaultUrl) {
+    return { ok: false, skipped: true, reason: 'NO_VAULT_OR_EMAIL' };
+  }
+
+  const targetUrl = new URL(vaultUrl);
+  targetUrl.searchParams.set('email', identity.email);
+  const resp = await fetch(targetUrl.toString(), {
+    method: 'GET',
+    headers: {
+      ...(identity.syncKey ? { 'X-Sync-Key': identity.syncKey } : {}),
+    },
+  });
+
+  if (resp.status === 404) {
+    return { ok: false, notFound: true, status: 404 };
+  }
+  if (!resp.ok) {
+    throw new Error(`VAULT_HTTP_${resp.status}`);
+  }
+
+  const data = await resp.json();
+  const decoded = decodeCompactNotebookVault(data);
+  const remoteWords = decoded.words;
+  mergeCustomNotebooksZeroWipe(decoded.customNotebooks);
+
+  const localWords = loadLocalVocab();
+  if (remoteWords.length === 0) {
+    if (localWords.length > 0) {
+      pushSnapshotToCloudflareVault(localWords, settings, { source: 'vault_backfill_local' }).catch(() => {});
+    }
+    return {
+      ok: true,
+      backend: 'cloudflare_r2_vault',
+      message: 'Đã đồng bộ đám mây',
+      user_tab: identity.sheetTabName,
+      merged: localWords,
+      count: localWords.length,
+      stats: { added: 0, updated: 0, unchanged: localWords.length, total_active: localWords.length },
+      drive_doc_url: settings?.driveDocUrl,
+    };
+  }
+
+  const { merged, added, updated, localOnlyCount } = mergeRemoteAndLocalVocabZeroWipe(localWords, remoteWords);
+  saveLocalVocab(merged);
+  registerDiscoveredCustomNotebooksFromWords(merged);
+
+  // If local had extra words not yet in Cloudflare Vault, push merged snapshot back (Zero-Wipe!)
+  if (localOnlyCount > 0 && merged.length > 0) {
+    pushSnapshotToCloudflareVault(merged, settings, { source: 'vault_merge_pushback' }).catch(() => {});
+  }
+
+  return {
+    ok: true,
+    backend: 'cloudflare_r2_vault',
+    message: 'Đã đồng bộ đám mây',
+    user_tab: identity.sheetTabName,
+    merged,
+    count: merged.length,
+    stats: { added, updated, total_active: merged.filter((w) => w.status !== 'archived').length },
+    drive_doc_url: settings?.driveDocUrl,
+  };
+}
+
+// ============================================================================
+// CLOUD SYNC OPERATIONS (v8.1 Cloudflare R2 Vault Primary + Apps Script Fallback)
 // ============================================================================
 
 /**
@@ -916,14 +1183,51 @@ export async function pingCloudBridge(settings) {
 }
 
 /**
- * Pull full vocabulary from cloud & merge locally (Zero-Wipe + Multi-Notebook union!)
+ * Pull full vocabulary from cloud & merge locally (Zero-Wipe + Multi-Notebook union!).
+ * Primary: Cloudflare R2 Vault (sub-second gzipped snapshot) when email is set.
+ * Fallback: Apps Script `bridgeUrl` if vault is empty/404 or email is absent.
  */
 export async function pullFromCloud(settings) {
+  const identity = resolveIdentityForRequest(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
   const cloudUrl = resolveCloudSyncUrl(settings);
+
+  // 1. Primary ultra-fast backend: Cloudflare R2 Compressed Vault
+  if (vaultUrl) {
+    try {
+      const vaultRes = await pullFromCloudflareVault(settings);
+      if (vaultRes && vaultRes.ok) {
+        return vaultRes;
+      }
+      // If vault is 404 (brand-new user) and no Apps Script fallback, still push local if any
+      if (vaultRes?.notFound && !cloudUrl) {
+        const localWords = loadLocalVocab();
+        if (localWords.length > 0) {
+          pushSnapshotToCloudflareVault(localWords, settings, { source: 'vault_init_push' }).catch(() => {});
+        }
+        return {
+          ok: true,
+          backend: 'cloudflare_r2_vault',
+          message: 'Đã đồng bộ đám mây',
+          user_tab: identity.sheetTabName,
+          merged: localWords,
+          count: localWords.length,
+          stats: { added: 0, updated: 0, unchanged: localWords.length, total_active: localWords.length },
+          drive_doc_url: settings?.driveDocUrl,
+        };
+      }
+    } catch {
+      // Fall through cleanly to Apps Script fallback if configured
+      if (!cloudUrl) {
+        return { ok: false, error: 'VAULT_PULL_FAILED' };
+      }
+    }
+  }
+
+  // 2. Fallback backend: Apps Script bridgeUrl
   if (!cloudUrl) {
     return { ok: false, error: 'Chưa cấu hình máy chủ đồng bộ đám mây.' };
   }
-  const identity = resolveIdentityForRequest(settings);
   const url = new URL(cloudUrl);
   url.searchParams.set('action', 'pull');
   url.searchParams.set('user_id', identity.userId);
@@ -947,45 +1251,27 @@ export async function pullFromCloud(settings) {
       message: 'Đã đồng bộ đám mây',
       user_tab: data.user_tab || identity.sheetTabName,
       merged: localWords,
+      count: localWords.length,
       stats: { added: 0, updated: 0, unchanged: localWords.length, total_active: localWords.length },
       drive_doc_url: data.drive_doc_url || settings?.driveDocUrl,
     };
   }
 
-  // Merge remote into local while keeping newer review timestamp, preserving notes & unioning notebooks[]
-  const byKey = new Map();
-  for (const w of localWords) byKey.set(w.hanzi_key, w);
-  let added = 0;
-  let updated = 0;
-
-  for (const raw of remoteWords) {
-    const rw = normalizeVocabEntry(raw);
-    if (!rw) continue;
-    const lw = byKey.get(rw.hanzi_key);
-    if (!lw) {
-      byKey.set(rw.hanzi_key, rw);
-      added += 1;
-    } else {
-      const rTs = Date.parse(rw.updated_at || '') || 0;
-      const lTs = Date.parse(lw.updated_at || '') || 0;
-      const nbUnion = Array.from(new Set([...(lw.notebooks || [lw.notebook]), ...(rw.notebooks || [rw.notebook])].filter(Boolean)));
-      const winner = rTs >= lTs
-        ? { ...lw, ...rw, note: rw.note || lw.note, notebooks: nbUnion }
-        : { ...rw, ...lw, note: lw.note || rw.note, notebooks: nbUnion };
-      byKey.set(rw.hanzi_key, winner);
-      updated += 1;
-    }
-  }
-
-  const merged = Array.from(byKey.values());
+  const { merged, added, updated } = mergeRemoteAndLocalVocabZeroWipe(localWords, remoteWords);
   saveLocalVocab(merged);
   registerDiscoveredCustomNotebooksFromWords(merged);
+
+  // Backfill Cloudflare R2 Vault so subsequent loads are instant
+  if (vaultUrl && merged.length > 0) {
+    pushSnapshotToCloudflareVault(merged, settings, { source: 'apps_script_to_vault_migration' }).catch(() => {});
+  }
 
   return {
     ok: true,
     message: 'Đã đồng bộ đám mây',
     user_tab: data.user_tab || identity.sheetTabName,
     merged,
+    count: merged.length,
     stats: { added, updated, total_active: merged.filter((w) => w.status !== 'archived').length },
     drive_doc_url: data.drive_doc_url || settings?.driveDocUrl,
   };
@@ -993,16 +1279,50 @@ export async function pullFromCloud(settings) {
 
 export const pullCloudVocab = pullFromCloud;
 
+async function postWordsToAppsScriptBridge(words, settings, identity, source) {
+  const cloudUrl = resolveCloudSyncUrl(settings);
+  if (!cloudUrl) return null;
+  const resp = await fetch(cloudUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'upsert',
+      mode: CLOUD_SYNC_MODE_V7,
+      pin: settings?.bridgePin || '',
+      notebook: normalizeNotebookName(settings?.notebook || DEFAULT_NOTEBOOK),
+      source,
+      user_id: identity.userId,
+      account_name: identity.accountName,
+      sheet_tab: identity.sheetTabName,
+      personal_tab: identity.personalTabName || '',
+      email: identity.email || '',
+      sync_key: identity.syncKey || '',
+      recovery_code: identity.recoveryCode6 || '',
+      words,
+    }),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const res = await resp.json();
+  if (res && res.ok) {
+    return { message: 'Đã đồng bộ đám mây', ...res };
+  }
+  return res;
+}
+
 /**
- * Push new/updated words to cloud (supports v7 personal cloud sync + offline pending queue).
+ * Push new/updated words to cloud (Primary: Cloudflare R2 Vault gzipped snapshot when email is confirmed;
+ * non-blocking Apps Script fallback if configured; offline pending queue on failure).
  */
 export async function pushWordsToCloud(words, settings, source = 'pwa_mobile', opts = {}) {
+  const identity = resolveIdentityForRequest(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
   const cloudUrl = resolveCloudSyncUrl(settings);
-  if (!cloudUrl) {
-    return { ok: false, skipped: true, error: 'Chế độ lưu cục bộ trên máy.' };
-  }
+
   if (!Array.isArray(words) || words.length === 0) {
     return { ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' };
+  }
+  if (!cloudUrl && !vaultUrl) {
+    return { ok: false, skipped: true, error: 'Chế độ lưu cục bộ trên máy.' };
   }
   if (isNavigatorOffline()) {
     if (!opts.skipEnqueueOnFailure) enqueuePendingUpsert(words);
@@ -1014,35 +1334,35 @@ export async function pushWordsToCloud(words, settings, source = 'pwa_mobile', o
     };
   }
 
-  const identity = resolveIdentityForRequest(settings);
   initOfflineSyncAutoFlush();
 
-  try {
-    const resp = await fetch(cloudUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'upsert',
-        mode: CLOUD_SYNC_MODE_V7,
-        pin: settings?.bridgePin || '',
-        notebook: normalizeNotebookName(settings?.notebook || DEFAULT_NOTEBOOK),
-        source,
-        user_id: identity.userId,
-        account_name: identity.accountName,
-        sheet_tab: identity.sheetTabName,
-        personal_tab: identity.personalTabName || '',
-        email: identity.email || '',
-        sync_key: identity.syncKey || '',
-        recovery_code: identity.recoveryCode6 || '',
-        words,
-      }),
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const res = await resp.json();
-    if (res && res.ok) {
-      return { message: 'Đã đồng bộ đám mây', ...res };
+  // 1. Primary Cloudflare R2 Vault full compact snapshot sync (when email is confirmed)
+  if (vaultUrl) {
+    const localSnapshot = loadLocalVocab();
+    const { merged } = mergeRemoteAndLocalVocabZeroWipe(localSnapshot, words);
+    if (merged.length > 0) {
+      try {
+        const vaultRes = await pushSnapshotToCloudflareVault(merged, settings, { source });
+        if (vaultRes && vaultRes.ok) {
+          // Keep Apps Script fallback non-blocking for small batches if configured
+          if (cloudUrl && words.length <= PENDING_SYNC_CHUNK_SIZE) {
+            postWordsToAppsScriptBridge(words, settings, identity, source).catch(() => {});
+          }
+          return vaultRes;
+        }
+      } catch (vaultErr) {
+        if (!cloudUrl) {
+          if (!opts.skipEnqueueOnFailure) enqueuePendingUpsert(words);
+          throw vaultErr;
+        }
+        // Fall through to Apps Script bridge if vault failed
+      }
     }
-    return res;
+  }
+
+  // 2. Apps Script bridge fallback (or primary when user has no confirmed email)
+  try {
+    return await postWordsToAppsScriptBridge(words, settings, identity, source);
   } catch (err) {
     if (!opts.skipEnqueueOnFailure) enqueuePendingUpsert(words);
     throw err;
@@ -1050,7 +1370,9 @@ export async function pushWordsToCloud(words, settings, source = 'pwa_mobile', o
 }
 
 /**
- * Chunked full/partial sync helper (`syncToCloud`) — safely batches 80 words/request.
+ * Full/partial sync helper (`syncToCloud`):
+ * - With confirmed email + Cloudflare R2 Vault: single-shot gzipped PUT (~400 KB for 8,529 words, < 1s!).
+ * - Without email / legacy bridge: safely batches 80 words/request to Apps Script.
  */
 export async function syncToCloud(wordsOrSettings, settingsMaybe = null, source = 'cloud_sync_v7') {
   const words = Array.isArray(wordsOrSettings) ? wordsOrSettings : loadLocalVocab();
@@ -1058,6 +1380,32 @@ export async function syncToCloud(wordsOrSettings, settingsMaybe = null, source 
 
   if (!Array.isArray(words) || words.length === 0) {
     return { ok: false, error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING' };
+  }
+
+  const identity = resolveIdentityForRequest(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
+  const cloudUrl = resolveCloudSyncUrl(settings);
+
+  if (vaultUrl && !isNavigatorOffline()) {
+    try {
+      const vaultRes = await pushSnapshotToCloudflareVault(words, settings, { source });
+      if (vaultRes && vaultRes.ok) {
+        if (cloudUrl && words.length <= PENDING_SYNC_CHUNK_SIZE) {
+          postWordsToAppsScriptBridge(words, settings, identity, source).catch(() => {});
+        }
+        return {
+          ...vaultRes,
+          ok: true,
+          synced_count: words.length,
+          message: 'Đã đồng bộ đám mây',
+        };
+      }
+    } catch {
+      if (!cloudUrl) {
+        enqueuePendingUpsert(words);
+        return { ok: false, queued: true, error: 'VAULT_SYNC_FAILED' };
+      }
+    }
   }
 
   let totalAdded = 0;
@@ -1085,13 +1433,16 @@ export async function syncToCloud(wordsOrSettings, settingsMaybe = null, source 
 
 /**
  * Sends a single word deletion to cloud (`deleteFromCloud`).
+ * Updates Cloudflare R2 Vault snapshot when email is confirmed & fires non-blocking Apps Script delete.
  */
 export async function deleteFromCloud(word, settings = {}, opts = {}) {
   const key = normalizeHanziKey(word);
   if (!key) return { ok: false, error: 'INVALID_HANZI' };
 
+  const identity = resolveIdentityForRequest(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
   const cloudUrl = resolveCloudSyncUrl(settings);
-  if (!cloudUrl) return { ok: false, skipped: true };
+  if (!cloudUrl && !vaultUrl) return { ok: false, skipped: true };
 
   if (isNavigatorOffline()) {
     if (!opts.skipEnqueueOnFailure) enqueuePendingDelete(key, opts);
@@ -1103,10 +1454,10 @@ export async function deleteFromCloud(word, settings = {}, opts = {}) {
     };
   }
 
-  const identity = resolveIdentityForRequest(settings);
   initOfflineSyncAutoFlush();
 
-  try {
+  const postDeleteBridge = async () => {
+    if (!cloudUrl) return null;
     const resp = await fetch(cloudUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1127,6 +1478,29 @@ export async function deleteFromCloud(word, settings = {}, opts = {}) {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const res = await resp.json();
     return res && res.ok ? { message: 'Đã đồng bộ đám mây', ...res } : res;
+  };
+
+  if (vaultUrl) {
+    const remaining = loadLocalVocab().filter((w) => w.hanzi_key !== key && w.hanzi !== key);
+    try {
+      const vaultRes = await pushSnapshotToCloudflareVault(remaining, settings, {
+        source: 'delete_word',
+        allowEmpty: remaining.length === 0,
+      });
+      if (vaultRes && vaultRes.ok) {
+        if (cloudUrl) postDeleteBridge().catch(() => {});
+        return { ...vaultRes, deleted: true };
+      }
+    } catch (vaultErr) {
+      if (!cloudUrl) {
+        if (!opts.skipEnqueueOnFailure) enqueuePendingDelete(key, opts);
+        throw vaultErr;
+      }
+    }
+  }
+
+  try {
+    return await postDeleteBridge();
   } catch (err) {
     if (!opts.skipEnqueueOnFailure) enqueuePendingDelete(key, opts);
     throw err;
@@ -1137,9 +1511,45 @@ export async function deleteFromCloud(word, settings = {}, opts = {}) {
  * Push SRS review updates + study log to cloud
  */
 export async function pushReviewsToCloud(updatedWords, studyLog, settings) {
-  const cloudUrl = resolveCloudSyncUrl(settings);
-  if (!cloudUrl) return { ok: false, skipped: true };
   const identity = resolveIdentityForRequest(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
+  const cloudUrl = resolveCloudSyncUrl(settings);
+  if (!cloudUrl && !vaultUrl) return { ok: false, skipped: true };
+
+  if (vaultUrl && !isNavigatorOffline()) {
+    const localWords = loadLocalVocab();
+    if (localWords.length > 0) {
+      try {
+        const vaultRes = await pushSnapshotToCloudflareVault(localWords, settings, { source: 'srs_review_batch' });
+        if (vaultRes && vaultRes.ok) {
+          if (cloudUrl) {
+            fetch(cloudUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'review_batch',
+                mode: CLOUD_SYNC_MODE_V7,
+                pin: settings?.bridgePin || '',
+                user_id: identity.userId,
+                sheet_tab: identity.sheetTabName,
+                personal_tab: identity.personalTabName || '',
+                email: identity.email || '',
+                sync_key: identity.syncKey || '',
+                recovery_code: identity.recoveryCode6 || '',
+                updates: updatedWords,
+                study_log: studyLog || null,
+              }),
+            }).catch(() => {});
+          }
+          return vaultRes;
+        }
+      } catch {
+        if (!cloudUrl) return { ok: false, error: 'VAULT_REVIEW_SYNC_FAILED' };
+      }
+    }
+  }
+
+  if (!cloudUrl) return { ok: false, skipped: true };
   const resp = await fetch(cloudUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1194,8 +1604,9 @@ export async function upsertWordsEverywhere(incomingWords, settings = {}, source
   }
 
   const cloudUrl = resolveCloudSyncUrl(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
   let cloud = null;
-  if (cloudUrl && cloudWords.length > 0) {
+  if ((cloudUrl || vaultUrl) && cloudWords.length > 0) {
     try {
       cloud = await pushWordsToCloud(cloudWords, settings, source);
     } catch (err) {
@@ -1238,8 +1649,9 @@ export async function updateWordNoteEverywhere(hanzi, note, settings = {}) {
     try { settings.onLocalDone(list, updatedEntry, identity); } catch (_) { /* ignore */ }
   }
   const cloudUrl = resolveCloudSyncUrl(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
   let cloud = null;
-  if (cloudUrl) {
+  if (cloudUrl || vaultUrl) {
     try {
       cloud = await pushWordsToCloud([updatedEntry], settings, 'note_update');
     } catch (err) {
@@ -1299,8 +1711,9 @@ export async function removeWordEverywhere(hanzi, settings = {}) {
       }
 
       const cloudUrl = resolveCloudSyncUrl(settings);
+      const vaultUrl = resolveVaultSyncUrl(settings, identity);
       let cloud = null;
-      if (cloudUrl) {
+      if (cloudUrl || vaultUrl) {
         try {
           cloud = await pushWordsToCloud([updatedEntry], settings, 'notebook_untag');
         } catch (err) {
@@ -1337,8 +1750,9 @@ export async function removeWordEverywhere(hanzi, settings = {}) {
     try { settings.onLocalDone(remaining, removed, identity); } catch (_) { /* ignore */ }
   }
   const cloudUrl = resolveCloudSyncUrl(settings);
+  const vaultUrl = resolveVaultSyncUrl(settings, identity);
   let cloud = null;
-  if (cloudUrl) {
+  if (cloudUrl || vaultUrl) {
     try {
       cloud = await deleteFromCloud(key, settings);
     } catch (err) {

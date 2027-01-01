@@ -36,7 +36,7 @@ function normalizeBaseUrl(raw) {
 export function resolveEffectiveWorkerUrl(opts = {}) {
   const explicit = normalizeBaseUrl(opts?.workerUrl ?? opts?.ttsProxyUrl);
   if (explicit) {
-    return explicit.replace(/\/api\/(?:tts|translate|image-search|image-proxy|vocab-image|traffic\/.*)$/i, '');
+    return explicit.replace(/\/api\/(?:tts|translate|image-search|image-proxy|vocab-image|notebook\/vault|traffic\/.*)$/i, '');
   }
   if (opts?.disableDefault) return '';
   return DEFAULT_CLOUDFLARE_WORKER_URL;
@@ -49,7 +49,7 @@ export function resolveEffectiveTtsProxyUrl(rawProxyUrl = '', opts = {}) {
   const clean = normalizeBaseUrl(rawProxyUrl);
   if (clean) {
     if (/\/api\/tts(?:\?|$)/i.test(clean)) return clean;
-    const base = clean.replace(/\/api\/(?:translate|image-search|image-proxy|vocab-image|traffic\/.*)$/i, '');
+    const base = clean.replace(/\/api\/(?:translate|image-search|image-proxy|vocab-image|notebook\/vault|traffic\/.*)$/i, '');
     return `${base}/api/tts`;
   }
   if (opts?.disableDefault) return '';
@@ -69,6 +69,14 @@ export function resolveEffectiveImageSearchUrl(rawWorkerUrl = '', opts = {}) {
 export function resolveEffectiveImageProxyUrl(rawWorkerUrl = '', opts = {}) {
   const base = resolveEffectiveWorkerUrl({ workerUrl: rawWorkerUrl, disableDefault: opts?.disableDefault });
   return base ? `${base}/api/image-proxy` : '';
+}
+
+/**
+ * Pure resolver for Cloudflare R2 Secret-Path Compressed User Notebook Vault (`/api/notebook/vault`).
+ */
+export function resolveEffectiveNotebookVaultUrl(rawWorkerUrl = '', opts = {}) {
+  const base = resolveEffectiveWorkerUrl({ workerUrl: rawWorkerUrl, disableDefault: opts?.disableDefault });
+  return base ? `${base}/api/notebook/vault` : '';
 }
 
 /**

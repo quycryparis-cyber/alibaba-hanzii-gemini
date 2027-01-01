@@ -868,8 +868,8 @@ test('11. Zero-Wipe Storage & SW: preserves legacy vocab/notes/prefs/shards keys
 
   const sw = fs.readFileSync(path.join(ROOT_DIR, 'sw.js'), 'utf8');
   assert.ok(sw.includes('alibaba-hanzii-shards-v2'), 'sw.js must preserve alibaba-hanzii-shards-v2');
-  assert.ok(sw.includes('hancidian-v8.0.0'), 'sw.js must declare hancidian-v8.0.0');
-  assert.ok(sw.includes('hancidian-content-v8.0.0'), 'sw.js must declare hancidian-content-v8.0.0');
+  assert.ok(sw.includes('hancidian-v8.1.0'), 'sw.js must declare hancidian-v8.1.0');
+  assert.ok(sw.includes('hancidian-content-v8.1.0'), 'sw.js must declare hancidian-content-v8.1.0');
 });
 
 // ============================================================================

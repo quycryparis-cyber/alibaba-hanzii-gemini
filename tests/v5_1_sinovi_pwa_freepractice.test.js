@@ -57,7 +57,8 @@ test('v5.1.2 Hide Sino-Vietnamese button & .vp-sinovi classes exist across toolb
   assert.match(nbSrc, /Ẩn Hán Việt/);
   assert.match(nbSrc, /vp-sinovi/);
   assert.match(topicsSrc, /Ẩn Hán Việt/);
-  assert.match(pracSrc, /Ẩn Hán Việt/);
+  // v8.1.0: practice & exam exercises are Pure-Chinese locked (no internal Ẩn Hán Việt toggle on exercises)
+  assert.match(pracSrc, /exam-pure-cn/);
   assert.match(appSrc, /vp-sinovi/);
   assert.match(cssSrc, /vp-hide-sinovi[\s\S]*\.vp-sinovi/);
 });

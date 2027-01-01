@@ -304,27 +304,27 @@ test('v8.6 Cloudflare R2 WebP 100% wiring: runtime resolver, allowlist, worker /
     0x52, 0x49, 0x46, 0x46, 0x08, 0x00, 0x00, 0x00,
     0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c,
   ]);
-  // Compute bit-exact FNV-1a pack hex matching worker.js (`idx/{hex}.json`)
-  const word = '测试';
+  // Compute bit-exact FNV-1a pack hex matching worker.js (`real_idx/{hex}.json` + `real_packs/{hex}.bin`)
+  const word = '词典';
   const packHex = fnv1aPackHex(word);
   assert.match(packHex, /^[0-9a-f]{2}$/);
   const mockImgR2 = {
     async get(key) {
-      if (key === `idx/${packHex}.json`) {
+      if (key === `real_idx/${packHex}.json`) {
         const body = JSON.stringify({ [word]: [0, fakeWebp.byteLength] });
         return {
           async text() { return body; },
           async json() { return JSON.parse(body); },
         };
       }
-      if (key === `packs/${packHex}.bin`) {
+      if (key === `real_packs/${packHex}.bin`) {
         return {
           body: fakeWebp,
           async arrayBuffer() { return fakeWebp.buffer.slice(0); },
         };
       }
-      if (key === 'manifest.json') {
-        const body = JSON.stringify({ version: '8.0.0', total_words: 78333, packs: 256 });
+      if (key === 'real_manifest.json') {
+        const body = JSON.stringify({ version: '8.1.0', format: 'real_photo_webp', total_words: 500, packs: 200 });
         return {
           async text() { return body; },
           async json() { return JSON.parse(body); },
@@ -401,18 +401,18 @@ test('v8.7 Version sync v8.0.0, SW precache/R2 cache, .gitignore .wrangler & sty
   const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
   const stylesV8 = fs.readFileSync(path.join(ROOT, 'src/styles_v8.css'), 'utf8');
 
-  assert.equal(versionJson.version, 'v8.0.0');
+  assert.equal(versionJson.version, 'v8.1.0');
   assert.ok(typeof versionJson.updated_at === 'string' && versionJson.updated_at.length > 0);
   assert.ok(typeof versionJson.notes === 'string' && versionJson.notes.length > 0);
-  assert.equal(pkg.version, '8.0.0');
+  assert.equal(pkg.version, '8.1.0');
 
-  assert.match(html, /styles_v8\.css\?v=8\.0\.0/);
-  assert.match(html, /src\/app\.js\?v=8\.0\.0/);
-  assert.match(html, /id="appVersionBadge"[^>]*>v8\.0\.0</);
+  assert.match(html, /styles_v8\.css\?v=8\.1\.0/);
+  assert.match(html, /src\/app\.js\?v=8\.1\.0/);
+  assert.match(html, /id="appVersionBadge"[^>]*>v8\.1\.0</);
 
-  assert.match(sw, /APP_VERSION\s*=\s*'v8\.0\.0'/);
-  assert.match(sw, /hancidian-v8\.0\.0/);
-  assert.match(sw, /hancidian-content-v8\.0\.0/);
+  assert.match(sw, /APP_VERSION\s*=\s*'v8\.1\.0'/);
+  assert.match(sw, /hancidian-v8\.1\.0/);
+  assert.match(sw, /hancidian-content-v8\.1\.0/);
   assert.match(sw, /\.\/src\/styles_v8\.css/);
   assert.match(sw, /\.\/src\/services\/sense_example_engine\.js/);
   assert.match(sw, /\.\/src\/services\/grammar_realism_engine\.js/);

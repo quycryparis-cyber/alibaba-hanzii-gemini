@@ -1,21 +1,23 @@
 /**
- * HanCidian v8.0.0 — Cloudflare Edge Worker
+ * HanCidian v8.1.0 — Cloudflare Edge Worker
  * Pure ES Module · 0 external dependencies
  * Bindings:
  *   - `TRAFFIC_KV` : KV Namespace (`HANCIDIAN_TRAFFIC_KV`) with 5-min write throttle & try/catch quota guard
  *   - `TTS_R2`     : R2 Bucket (`hancidian-audio`) read-through & write-through MP3 cache
- *   - `IMG_R2`     : R2 Bucket (`hancidian-images`) 256-pack 100% WebP vocabulary image vault (~78k+ entries)
+ *   - `IMG_R2`     : R2 Bucket (`hancidian-images`) 100% Real-Photo WebP vault (`photos/`, `real_idx/`, `real_packs/`)
+ *                    + private Secret-Path Compressed User Notebook Vault (`user_vaults/v1/<hmac>/notebook.json.gz`)
  *
  * Endpoints:
- *   - GET/POST /api/tts              : True Microsoft Edge Neural TTS (`zh-CN-XiaoxiaoNeural` & `zh-CN-YunxiNeural`)
- *                                      via WebSocket (`Sec-MS-GEC v2`), backed by Edge Cache + R2 `TTS_R2`
- *   - GET/POST /api/translate        : CORS-safe Google Translate (`single text` OR batched `items[] <= 12` 1:1)
- *   - GET      /api/vocab-image      : Instant 320x200 WebP vocabulary card via R2 range-read (`IMG_R2`) + Edge Cache
- *   - GET      /api/vocab-image/stats: Vault manifest statistics (`manifest.json` from `IMG_R2`)
- *   - GET      /api/image-search     : Multi-source web image resolver (Wikidata P18 -> Wikipedia zh/en/vi -> Commons -> Openverse)
- *   - GET      /api/image-proxy      : SSRF-proof HTTPS allowlisted image proxy (7d Edge Cache, <= 5 MB, image/* only)
- *   - POST     /api/traffic/enter|heartbeat, GET /api/traffic/status : KV-safe hourly traffic guard
- *   - GET      /health               : Service diagnostics & binding status
+ *   - GET/POST     /api/tts              : True Microsoft Edge Neural TTS (`zh-CN-XiaoxiaoNeural` & `zh-CN-YunxiNeural`)
+ *                                          via WebSocket (`Sec-MS-GEC v2`), backed by Edge Cache + R2 `TTS_R2`
+ *   - GET/POST     /api/translate        : CORS-safe Google Translate (`single text` OR batched `items[] <= 12` 1:1)
+ *   - GET          /api/vocab-image      : 100% Real-Photo vocabulary image via R2 (`photos/` + `real_packs/` + write-through)
+ *   - GET          /api/vocab-image/stats: Real-Photo vault statistics (`real_manifest.json` from `IMG_R2`)
+ *   - GET/PUT/POST /api/notebook/vault   : Secret-Path HMAC-SHA256 gzipped user notebook vault (Zero-Wipe + backup)
+ *   - GET          /api/image-search     : Multi-source web image resolver (Wikidata P18 -> Wikipedia zh/en/vi -> Commons -> Openverse)
+ *   - GET          /api/image-proxy      : SSRF-proof HTTPS allowlisted image proxy (7d Edge Cache, <= 5 MB, image/* only)
+ *   - POST         /api/traffic/enter|heartbeat, GET /api/traffic/status : KV-safe hourly traffic guard
+ *   - GET          /health               : Service diagnostics & binding status
  */
 
 const DEFAULT_HOURLY_CAP = 300;
@@ -42,6 +44,7 @@ const EDGE_USER_AGENT =
 
 const IMAGE_PROXY_ALLOWED_HOSTS = new Set([
   'upload.wikimedia.org',
+  'thumb.wikimedia.org',
   'commons.wikimedia.org',
   'live.staticflickr.com',
   'images.unsplash.com',
@@ -51,7 +54,7 @@ const IMAGE_PROXY_ALLOWED_HOSTS = new Set([
   'i.imgur.com',
 ]);
 
-const WIKIMEDIA_USER_AGENT = 'HanCidian/7.0 (+https://quycryparis-cyber.github.io/alibaba-hanzii-gemini/)';
+const WIKIMEDIA_USER_AGENT = 'HanCidian/8.1 (https://quycryparis-cyber.github.io/alibaba-hanzii-gemini/; quycryparis@gmail.com)';
 
 // =============================================================================
 // Bit-Exact Edge-TTS 7.4.2 Sec-MS-GEC v2 (CS64 + Custom SHA-256) in Pure JS
@@ -405,8 +408,9 @@ function buildCorsHeaders(request, env) {
   }
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Content-Encoding, X-Vault-Email, X-Word-Count, X-Sync-Key',
+    'Access-Control-Expose-Headers': 'X-Vault-Compressed-Bytes, X-Vault-Word-Count, X-Vault-Updated-At, X-Vocab-Image, X-Vocab-Cache',
     'Access-Control-Max-Age': '86400',
   };
 }
@@ -1255,7 +1259,7 @@ async function loadVocabPackIndex(packHex, env, ctx) {
   }
 
   const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
-  const idxCacheReq = new Request(`https://hancidian-vocab-idx.internal/v8/idx/${packHex}.json`, { method: 'GET' });
+  const idxCacheReq = new Request(`https://hancidian-vocab-idx.internal/v81/real_idx/${packHex}.json`, { method: 'GET' });
   if (edgeCache) {
     try {
       const hit = await edgeCache.match(idxCacheReq);
@@ -1273,7 +1277,7 @@ async function loadVocabPackIndex(packHex, env, ctx) {
     return null;
   }
 
-  const obj = await env.IMG_R2.get(`idx/${packHex}.json`);
+  const obj = await env.IMG_R2.get(`real_idx/${packHex}.json`);
   if (!obj) return null;
   const rawText = await obj.text();
   const parsed = JSON.parse(rawText);
@@ -1309,11 +1313,98 @@ async function resolveVocabPackEntry(word, env, ctx) {
   return { packHex, offset, length, matchedWord: cleaned };
 }
 
+async function findAndFetchRealPhotoWriteThrough(w, s, vi, enHint, workerOrigin) {
+  const targetWord = s || w;
+  let en = String(enHint || '').trim().slice(0, 60);
+  const seen = new Set();
+  const candidates = [];
+  const pushCandidates = (list) => {
+    for (const img of list || []) {
+      const u = img?.thumb_url || img?.url || '';
+      if (!u || seen.has(u) || BLOCKED_IMG_EXT_RE.test(u) || BAD_TITLE_RE.test(u)) continue;
+      if (!isSafeHttpsImageUrl(u)) continue;
+      seen.add(u);
+      candidates.push({ ...img, fetchUrl: u });
+      if (candidates.length >= 6) break;
+    }
+  };
+
+  // Tier 1: Wikidata P18 + Chinese Wikipedia pageimages
+  const [wdImgs, zhWikiImgs] = await Promise.all([
+    searchWikidataImage(targetWord, workerOrigin),
+    searchWikipediaPageImages('zh', targetWord, workerOrigin),
+  ]);
+  pushCandidates(wdImgs);
+  if (candidates.length < 3) pushCandidates(zhWikiImgs);
+
+  // Tier 2: Translate Hanzi -> English once if needed
+  if (candidates.length < 2 && !en && targetWord) {
+    try {
+      const tr = await translateSingleViaGoogleGtx(targetWord, 'zh-CN', 'en');
+      en = String(tr.translation || '').replace(/[^a-zA-Z0-9\s-]/g, ' ').trim().slice(0, 60);
+    } catch { /* ignore */ }
+  }
+
+  // Tier 3: English Wikipedia + Vietnamese Wikipedia + Wikimedia Commons
+  if (candidates.length < 3) {
+    const tasks = [];
+    if (en) tasks.push(searchWikipediaPageImages('en', en, workerOrigin));
+    if (vi) tasks.push(searchWikipediaPageImages('vi', vi, workerOrigin));
+    if (en) tasks.push(searchWikimediaCommons(en, workerOrigin));
+    if (targetWord) tasks.push(searchWikimediaCommons(targetWord, workerOrigin));
+    const resLists = await Promise.all(tasks);
+    for (const list of resLists) {
+      pushCandidates(list);
+      if (candidates.length >= 6) break;
+    }
+  }
+
+  // Tier 4: Openverse CC photos
+  if (candidates.length < 2 && (en || vi)) {
+    const ovImgs = await searchOpenverseImages(en || vi, workerOrigin);
+    pushCandidates(ovImgs);
+  }
+
+  for (const cand of candidates.slice(0, 4)) {
+    try {
+      const up = await fetch(cand.fetchUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': WIKIMEDIA_USER_AGENT,
+          Accept: 'image/webp,image/jpeg,image/png;q=0.9',
+        },
+      });
+      if (!up.ok) continue;
+      const ct = String(up.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+      if (!/^image\/(jpeg|jpg|png|webp)$/i.test(ct)) continue;
+      const buf = await up.arrayBuffer();
+      if (buf.byteLength < 1024 || buf.byteLength > 2 * 1024 * 1024) continue;
+      return {
+        bytes: new Uint8Array(buf),
+        contentType: ct === 'image/jpg' ? 'image/jpeg' : ct,
+        source: String(cand.source || 'web_photo'),
+        caption: String(cand.caption || targetWord).slice(0, 120),
+        attribution: String(cand.attribution || 'Wikimedia / Openverse').slice(0, 80),
+      };
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+const NON_PHOTO_RADICALS = new Set(Array.from('冫灬氵扌亻艹辶阝彳宀广厂廴凵冂冖勹匚匸卩厶夂夊尢屮巛幺廾弋彐彡攴禸艸虍襾辵讠饣钅纟丨丶丿亅亠囗疒癶彑刂忄犭礻衤⺼'));
+
 async function handleVocabImageRoute(request, url, env, ctx, corsHeaders) {
   const w = String(url.searchParams.get('w') || '').trim().slice(0, 64);
   const s = String(url.searchParams.get('s') || '').trim().slice(0, 64);
+  const vi = String(url.searchParams.get('vi') || '').trim().slice(0, 80);
+  const en = String(url.searchParams.get('en') || '').trim().slice(0, 80);
   if (!w) {
     return jsonResponse({ ok: false, error: 'MISSING_WORD' }, 400, corsHeaders);
+  }
+  if ((w.length === 1 && NON_PHOTO_RADICALS.has(w)) || /^bộ\s+/i.test(vi)) {
+    return jsonResponse({ ok: false, error: 'RADICAL_NO_PHOTO', w }, 404, corsHeaders, 'public, max-age=86400');
   }
   if (!env?.IMG_R2 || typeof env.IMG_R2.get !== 'function') {
     return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND', w }, 503, corsHeaders);
@@ -1321,61 +1412,137 @@ async function handleVocabImageRoute(request, url, env, ctx, corsHeaders) {
 
   const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
   const cacheReq = new Request(
-    `https://hancidian-vocab-img.internal/v8?w=${encodeURIComponent(w)}${s && s !== w ? `&s=${encodeURIComponent(s)}` : ''}`,
+    `https://hancidian-vocab-img.internal/v81c?w=${encodeURIComponent(w)}${s && s !== w ? `&s=${encodeURIComponent(s)}` : ''}`,
     { method: 'GET' },
   );
+
+  // Tier 1: Cloudflare Edge Cache (including 1-hour negative 404 cache)
   if (edgeCache) {
     try {
       const hit = await edgeCache.match(cacheReq);
       if (hit) {
+        if (hit.status === 404) {
+          return jsonResponse({ ok: false, error: 'NO_REAL_PHOTO_FOUND', w }, 404, corsHeaders, 'public, max-age=3600');
+        }
         const hitBuf = await hit.arrayBuffer();
         return new Response(hitBuf, {
           status: 200,
           headers: {
             ...corsHeaders,
-            'Content-Type': 'image/webp',
+            'Content-Type': hit.headers.get('Content-Type') || 'image/webp',
             'Cache-Control': 'public, max-age=31536000, immutable',
-            'X-Vocab-Image': 'r2_webp_pack',
+            'X-Vocab-Image': 'r2_real_photo',
             'X-Vocab-Cache': 'edge_hit',
-            'X-Vocab-Pack': hit.headers.get('X-Vocab-Pack') || fnv1aPackHex(w),
+            ...(hit.headers.get('X-Vocab-Pack') ? { 'X-Vocab-Pack': hit.headers.get('X-Vocab-Pack') } : {}),
           },
         });
       }
     } catch { /* ignore edge cache read error */ }
   }
 
+  // Tier 2a: Pre-baked ultra-lightweight real-photo WebP packs in R2 (`real_idx/<hex>.json` + `real_packs/<hex>.bin`)
   let match = await resolveVocabPackEntry(w, env, ctx);
   if (!match && s && s !== w) {
     match = await resolveVocabPackEntry(s, env, ctx);
   }
-  if (!match) {
-    return jsonResponse({ ok: false, error: 'IMAGE_NOT_IN_PACK', w }, 404, corsHeaders);
+  if (match) {
+    const obj = await env.IMG_R2.get(`real_packs/${match.packHex}.bin`, {
+      range: { offset: match.offset, length: match.length },
+    });
+    if (obj) {
+      const buf = await obj.arrayBuffer();
+      const resp = new Response(buf, {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'image/webp',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Vocab-Image': 'r2_real_photo',
+          'X-Vocab-Cache': 'r2_real_pack',
+          'X-Vocab-Pack': match.packHex,
+        },
+      });
+      if (edgeCache && ctx?.waitUntil) {
+        ctx.waitUntil(edgeCache.put(cacheReq, resp.clone()).catch(() => {}));
+      }
+      return resp;
+    }
   }
 
-  const obj = await env.IMG_R2.get(`packs/${match.packHex}.bin`, {
-    range: { offset: match.offset, length: match.length },
-  });
-  if (!obj) {
-    return jsonResponse({ ok: false, error: 'PACK_OBJECT_MISSING', w, pack: match.packHex }, 404, corsHeaders);
+  // Tier 2b: Individual cached real photo in R2 (`photos/<sha256Hex(w)>.webp`)
+  const wordHash = await sha256Hex(w);
+  const photoKey = `photos/${wordHash}.webp`;
+  let photoObj = await env.IMG_R2.get(photoKey);
+  if (!photoObj && s && s !== w) {
+    const simpHash = await sha256Hex(s);
+    photoObj = await env.IMG_R2.get(`photos/${simpHash}.webp`);
+  }
+  if (photoObj) {
+    const buf = await photoObj.arrayBuffer();
+    const ct = photoObj.httpMetadata?.contentType || 'image/webp';
+    const resp = new Response(buf, {
+      status: 200,
+      headers: {
+        ...corsHeaders,
+        'Content-Type': ct,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Vocab-Image': 'r2_real_photo',
+        'X-Vocab-Cache': 'r2_photo',
+      },
+    });
+    if (edgeCache && ctx?.waitUntil) {
+      ctx.waitUntil(edgeCache.put(cacheReq, resp.clone()).catch(() => {}));
+    }
+    return resp;
   }
 
-  const buf = await obj.arrayBuffer();
-  const resp = new Response(buf, {
-    status: 200,
-    headers: {
-      ...corsHeaders,
-      'Content-Type': 'image/webp',
-      'Cache-Control': 'public, max-age=31536000, immutable',
-      'X-Vocab-Image': 'r2_webp_pack',
-      'X-Vocab-Cache': 'r2_range',
-      'X-Vocab-Pack': match.packHex,
-    },
-  });
+  // Tier 3: Write-Through Real Photo on-demand (Wikidata/Wikipedia/Commons/Openverse -> store permanently in R2 `photos/`)
+  const fetched = await findAndFetchRealPhotoWriteThrough(w, s, vi, en, url.origin);
+  if (fetched && fetched.bytes.byteLength >= 1024) {
+    const resp = new Response(fetched.bytes, {
+      status: 200,
+      headers: {
+        ...corsHeaders,
+        'Content-Type': fetched.contentType,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Vocab-Image': 'r2_real_photo',
+        'X-Vocab-Cache': 'write_through',
+        'X-Vocab-Source': fetched.source,
+      },
+    });
+    if (typeof env.IMG_R2.put === 'function') {
+      const putTask = env.IMG_R2.put(photoKey, fetched.bytes, {
+        httpMetadata: {
+          contentType: fetched.contentType,
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+        customMetadata: {
+          word: w,
+          source: fetched.source,
+          caption: fetched.caption,
+          attribution: fetched.attribution,
+        },
+      }).catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(putTask);
+      else await putTask;
+    }
+    if (edgeCache && ctx?.waitUntil) {
+      ctx.waitUntil(edgeCache.put(cacheReq, resp.clone()).catch(() => {}));
+    }
+    return resp;
+  }
 
+  // No real photo exists for abstract word -> 404 (negatively cached for 1 hour)
+  const notFoundResp = jsonResponse(
+    { ok: false, error: 'NO_REAL_PHOTO_FOUND', w },
+    404,
+    corsHeaders,
+    'public, max-age=3600',
+  );
   if (edgeCache && ctx?.waitUntil) {
-    ctx.waitUntil(edgeCache.put(cacheReq, resp.clone()).catch(() => {}));
+    ctx.waitUntil(edgeCache.put(cacheReq, notFoundResp.clone()).catch(() => {}));
   }
-  return resp;
+  return notFoundResp;
 }
 
 async function handleVocabImageStatsRoute(request, env, ctx, corsHeaders) {
@@ -1384,7 +1551,7 @@ async function handleVocabImageStatsRoute(request, env, ctx, corsHeaders) {
   }
 
   const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
-  const statsCacheReq = new Request('https://hancidian-vocab-img.internal/v8/manifest.json', { method: 'GET' });
+  const statsCacheReq = new Request('https://hancidian-vocab-img.internal/v81/real_manifest.json', { method: 'GET' });
   if (edgeCache) {
     try {
       const hit = await edgeCache.match(statsCacheReq);
@@ -1402,7 +1569,7 @@ async function handleVocabImageStatsRoute(request, env, ctx, corsHeaders) {
     } catch { /* ignore */ }
   }
 
-  const obj = await env.IMG_R2.get('manifest.json');
+  const obj = await env.IMG_R2.get('real_manifest.json');
   if (!obj) {
     return jsonResponse({ ok: false, error: 'MANIFEST_NOT_FOUND' }, 404, corsHeaders);
   }
@@ -1412,6 +1579,323 @@ async function handleVocabImageStatsRoute(request, env, ctx, corsHeaders) {
     ctx.waitUntil(edgeCache.put(statsCacheReq, resp.clone()).catch(() => {}));
   }
   return resp;
+}
+
+// =============================================================================
+// Route 5: Secret-Path Compressed User Notebook Vault (`IMG_R2` `user_vaults/`)
+// =============================================================================
+const DEFAULT_VAULT_SECRET = 'hancidian-vault-k81-s3cr3t-pepper-2027';
+const VAULT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/i;
+
+function normalizeVaultEmail(raw) {
+  const email = String(raw || '').trim().toLowerCase();
+  return VAULT_EMAIL_RE.test(email) ? email : '';
+}
+
+export async function hmacSha256Hex(secret, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secret || DEFAULT_VAULT_SECRET)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(String(message)));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function resolveUserVaultKeys(email, env) {
+  const normalized = normalizeVaultEmail(email);
+  const secret = String(env?.VAULT_SECRET || DEFAULT_VAULT_SECRET);
+  const hmacHex = await hmacSha256Hex(secret, normalized);
+  return {
+    email: normalized,
+    hmacHex,
+    primaryKey: `user_vaults/v1/${hmacHex}/notebook.json.gz`,
+    backupKey: `user_vaults/v1/${hmacHex}/notebook_prev.json.gz`,
+  };
+}
+
+function isValidGzipBytes(bytes) {
+  return bytes && bytes.byteLength >= 10 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+async function gzipBytesWorker(inputBytes) {
+  const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
+  const cs = new CompressionStream('gzip');
+  const outPromise = new Response(cs.readable).arrayBuffer();
+  const writer = cs.writable.getWriter();
+  await writer.write(bytes);
+  await writer.close();
+  return new Uint8Array(await outPromise);
+}
+
+async function gunzipBytesWorker(gzBytes) {
+  const bytes = gzBytes instanceof Uint8Array ? gzBytes : new Uint8Array(gzBytes);
+  const ds = new DecompressionStream('gzip');
+  const outPromise = new Response(ds.readable).arrayBuffer();
+  const writer = ds.writable.getWriter();
+  await writer.write(bytes);
+  await writer.close();
+  return new Uint8Array(await outPromise);
+}
+
+async function handleNotebookVaultGet(request, url, env, corsHeaders) {
+  const email = normalizeVaultEmail(url.searchParams.get('email') || request.headers.get('X-Vault-Email'));
+  if (!email) {
+    return jsonResponse({ ok: false, error: 'INVALID_EMAIL' }, 400, corsHeaders);
+  }
+  if (!env?.IMG_R2 || typeof env.IMG_R2.get !== 'function') {
+    return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND' }, 503, corsHeaders);
+  }
+
+  const { primaryKey } = await resolveUserVaultKeys(email, env);
+  const obj = await env.IMG_R2.get(primaryKey);
+  if (!obj) {
+    return jsonResponse({ ok: false, error: 'VAULT_NOT_FOUND', email }, 404, corsHeaders);
+  }
+
+  const rawBytes = new Uint8Array(await obj.arrayBuffer());
+  const wordCount = String(obj.customMetadata?.wordCount || '0');
+  const updatedAt = String(obj.customMetadata?.updatedAt || '');
+  const vaultHeaders = {
+    ...corsHeaders,
+    'Cache-Control': 'no-store',
+    'X-Vault-Compressed-Bytes': String(rawBytes.byteLength),
+    'X-Vault-Word-Count': wordCount,
+    ...(updatedAt ? { 'X-Vault-Updated-At': updatedAt } : {}),
+  };
+
+  const wantRaw =
+    url.searchParams.get('raw') === '1' ||
+    url.searchParams.get('format') === 'raw' ||
+    url.searchParams.get('encoding') === 'gzip';
+  if (wantRaw) {
+    return new Response(rawBytes, {
+      status: 200,
+      headers: {
+        ...vaultHeaders,
+        'Content-Type': 'application/gzip',
+      },
+    });
+  }
+
+  const plainBytes = isValidGzipBytes(rawBytes) ? await gunzipBytesWorker(rawBytes) : rawBytes;
+  return new Response(plainBytes, {
+    status: 200,
+    headers: {
+      ...vaultHeaders,
+      'Content-Type': 'application/json; charset=utf-8',
+    },
+  });
+}
+
+async function handleNotebookVaultWrite(request, url, env, corsHeaders) {
+  if (!env?.IMG_R2 || typeof env.IMG_R2.put !== 'function' || typeof env.IMG_R2.get !== 'function') {
+    return jsonResponse({ ok: false, error: 'IMG_R2_NOT_BOUND' }, 503, corsHeaders);
+  }
+
+  const contentType = String(request.headers.get('Content-Type') || '').toLowerCase();
+  const contentEncoding = String(request.headers.get('Content-Encoding') || '').toLowerCase();
+  const isRawGzip =
+    contentType.includes('application/gzip') ||
+    contentType.includes('application/x-gzip') ||
+    contentEncoding.includes('gzip');
+
+  const updatedAt = new Date().toISOString();
+
+  if (isRawGzip) {
+    const email = normalizeVaultEmail(url.searchParams.get('email') || request.headers.get('X-Vault-Email'));
+    if (!email) {
+      return jsonResponse({ ok: false, error: 'INVALID_EMAIL' }, 400, corsHeaders);
+    }
+    const gzBytes = new Uint8Array(await request.arrayBuffer());
+    if (!isValidGzipBytes(gzBytes)) {
+      return jsonResponse({ ok: false, error: 'INVALID_GZIP_HEADER' }, 400, corsHeaders);
+    }
+
+    const headerCountRaw = request.headers.get('X-Word-Count');
+    let incomingCount = headerCountRaw !== null ? Number.parseInt(headerCountRaw, 10) : NaN;
+    if (!Number.isFinite(incomingCount) || incomingCount < 0) {
+      try {
+        const plain = new TextDecoder().decode(await gunzipBytesWorker(gzBytes));
+        const parsed = JSON.parse(plain);
+        if (Array.isArray(parsed?.rows)) incomingCount = parsed.rows.length;
+        else if (Array.isArray(parsed?.compactRows)) incomingCount = parsed.compactRows.length;
+        else if (Array.isArray(parsed?.words)) incomingCount = parsed.words.length;
+        else incomingCount = Number(parsed?.count) || 0;
+      } catch {
+        return jsonResponse({ ok: false, error: 'CORRUPT_GZIP_JSON' }, 400, corsHeaders);
+      }
+    }
+
+    const allowEmpty =
+      url.searchParams.get('allowEmpty') === '1' ||
+      url.searchParams.get('allowEmpty') === 'true';
+
+    const { primaryKey, backupKey } = await resolveUserVaultKeys(email, env);
+    const existingObj = await env.IMG_R2.get(primaryKey);
+    const existingCount = Number.parseInt(existingObj?.customMetadata?.wordCount || '0', 10) || 0;
+
+    if (incomingCount === 0 && existingCount > 0 && !allowEmpty) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING',
+          existing_count: existingCount,
+        },
+        409,
+        corsHeaders,
+      );
+    }
+    if (incomingCount === 0 && !allowEmpty) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING',
+          existing_count: existingCount,
+        },
+        409,
+        corsHeaders,
+      );
+    }
+
+    if (existingObj) {
+      try {
+        const prevBytes = new Uint8Array(await existingObj.arrayBuffer());
+        if (prevBytes.byteLength > 0) {
+          await env.IMG_R2.put(backupKey, prevBytes, {
+            httpMetadata: { contentType: 'application/gzip' },
+            customMetadata: {
+              email,
+              wordCount: String(existingCount),
+              updatedAt: existingObj.customMetadata?.updatedAt || updatedAt,
+              format: existingObj.customMetadata?.format || 'compact-v1',
+            },
+          });
+        }
+      } catch { /* backup failure must not block primary write */ }
+    }
+
+    await env.IMG_R2.put(primaryKey, gzBytes, {
+      httpMetadata: { contentType: 'application/gzip' },
+      customMetadata: {
+        email,
+        wordCount: String(incomingCount),
+        updatedAt,
+        format: 'compact-v1',
+      },
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        email,
+        count: incomingCount,
+        compressed_bytes: gzBytes.byteLength,
+        updated_at: updatedAt,
+        backed_up: Boolean(existingObj),
+        format: 'compact-v1',
+      },
+      200,
+      corsHeaders,
+    );
+  }
+
+  // JSON body mode
+  const body = await readJsonBody(request);
+  const email = normalizeVaultEmail(
+    body.email || url.searchParams.get('email') || request.headers.get('X-Vault-Email'),
+  );
+  if (!email) {
+    return jsonResponse({ ok: false, error: 'INVALID_EMAIL' }, 400, corsHeaders);
+  }
+
+  const rowsList = Array.isArray(body.rows)
+    ? body.rows
+    : (Array.isArray(body.compactRows) ? body.compactRows : null);
+  const wordsList = Array.isArray(body.words) ? body.words : null;
+  const incomingCount = rowsList ? rowsList.length : (wordsList ? wordsList.length : 0);
+  const allowEmpty = Boolean(
+    body.allowEmpty ||
+    url.searchParams.get('allowEmpty') === '1' ||
+    url.searchParams.get('allowEmpty') === 'true',
+  );
+
+  const { primaryKey, backupKey } = await resolveUserVaultKeys(email, env);
+  const existingObj = await env.IMG_R2.get(primaryKey);
+  const existingCount = Number.parseInt(existingObj?.customMetadata?.wordCount || '0', 10) || 0;
+
+  if (incomingCount === 0 && !allowEmpty) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'ZERO_WIPE_GUARD_EMPTY_INCOMING',
+        existing_count: existingCount,
+      },
+      409,
+      corsHeaders,
+    );
+  }
+
+  const storedFormat = rowsList ? 'compact-v1' : 'words-v1';
+  const payloadObj = {
+    ok: true,
+    v: 1,
+    format: storedFormat,
+    email,
+    count: incomingCount,
+    updated_at: updatedAt,
+    source: String(body.source || body.mode || 'client').slice(0, 64),
+    customNotebooks: Array.isArray(body.customNotebooks) ? body.customNotebooks : [],
+    ...(rowsList ? { rows: rowsList } : { words: wordsList || [] }),
+  };
+
+  const gzBytes = await gzipBytesWorker(new TextEncoder().encode(JSON.stringify(payloadObj)));
+
+  if (existingObj) {
+    try {
+      const prevBytes = new Uint8Array(await existingObj.arrayBuffer());
+      if (prevBytes.byteLength > 0) {
+        await env.IMG_R2.put(backupKey, prevBytes, {
+          httpMetadata: { contentType: 'application/gzip' },
+          customMetadata: {
+            email,
+            wordCount: String(existingCount),
+            updatedAt: existingObj.customMetadata?.updatedAt || updatedAt,
+            format: existingObj.customMetadata?.format || 'compact-v1',
+          },
+        });
+      }
+    } catch { /* ignore backup error */ }
+  }
+
+  await env.IMG_R2.put(primaryKey, gzBytes, {
+    httpMetadata: { contentType: 'application/gzip' },
+    customMetadata: {
+      email,
+      wordCount: String(incomingCount),
+      updatedAt,
+      format: storedFormat,
+    },
+  });
+
+  return jsonResponse(
+    {
+      ok: true,
+      email,
+      count: incomingCount,
+      compressed_bytes: gzBytes.byteLength,
+      updated_at: updatedAt,
+      backed_up: Boolean(existingObj),
+      format: storedFormat,
+    },
+    200,
+    corsHeaders,
+  );
 }
 
 // =============================================================================
@@ -1568,6 +2052,14 @@ export default {
         return await handleVocabImageStatsRoute(request, env, ctx, corsHeaders);
       }
 
+      if (pathname === '/api/notebook/vault' && request.method === 'GET') {
+        return await handleNotebookVaultGet(request, url, env, corsHeaders);
+      }
+
+      if (pathname === '/api/notebook/vault' && (request.method === 'PUT' || request.method === 'POST')) {
+        return await handleNotebookVaultWrite(request, url, env, corsHeaders);
+      }
+
       if (pathname === '/api/image-search' && request.method === 'GET') {
         return await handleImageSearchRoute(request, url, ctx, corsHeaders);
       }
@@ -1581,7 +2073,7 @@ export default {
           {
             ok: true,
             service: 'hancidian-edge',
-            version: '8.0.0',
+            version: '8.1.0',
             hourly_cap: hourlyCap,
             hour_slot: slot.key,
             hour_label: slot.label,
@@ -1599,6 +2091,7 @@ export default {
               'GET/POST /api/tts',
               'GET /api/vocab-image',
               'GET /api/vocab-image/stats',
+              'GET/PUT/POST /api/notebook/vault',
               'GET /api/image-search',
               'GET /api/image-proxy',
             ],

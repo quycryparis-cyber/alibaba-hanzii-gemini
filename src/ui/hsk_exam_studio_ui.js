@@ -9,9 +9,12 @@
  * Key Guarantees:
  *  - Catalog / Library view outside the exam room displays clean Vietnamese guidance for HSK 1..6,
  *    3-skill counts (Nghe + Đọc + Viết), official speeds (0.75x / 0.90x / 1.00x), and /300 scores.
- *  - Inside `.hsk-exam-scope` (Exam Room): 100% Pure Chinese UI & Paper (ZERO Vietnamese text),
- *    ZERO passage titles, Pinyin strictly ON for HSK 1-2 (`exam.has_pinyin === true`) and strictly
- *    OFF for HSK 3-6 (`exam.has_pinyin === false`, no Pinyin/Vietnamese toggle buttons).
+ *  - Inside `.hsk-exam-scope.exam-pure-cn` (Exam Room, `data-exam-locked="1"`):
+ *    System UI controls & chrome are ALWAYS in Vietnamese, while ALL exam paper content
+ *    (part headers/instructions, passages, questions, options `对`/`错`, transcripts, writing prompts)
+ *    is 100% Pure Chinese with ZERO Vietnamese translations and ZERO toggle buttons.
+ *    Pinyin is strictly ON and locked visible (`hsk-exam-pinyin vp-no-hide vp-pinyin-required`)
+ *    ONLY for HSK 1–2 (`exam.level === 1 || exam.level === 2`), and strictly OFF for HSK 3–6.
  *  - Authentic HSK 3.0 Listening Player (`.hsk-listening-player`) powered by `hsk_audio_engine.js`:
  *    Prelude Music -> Official Level Intro -> Continuous Dual-Voice Male/Female AI Playback
  *    (Xiaoxiao + Yunxi) with live clock, progress bar, phase indicator, auto-highlight & scroll.
@@ -38,7 +41,6 @@ import {
 } from '../services/hsk_audio_engine.js';
 import {
   appendStructuredText,
-  bindClickToPeek,
   formatHanziHtml,
   getDisplayPrefs,
 } from '../services/display_prefs.js';
@@ -54,12 +56,7 @@ import {
   examT,
   formatExamTitle,
   formatReadTimesLabel,
-  getCachedExamTranslation,
-  hasOnlineExamTranslation,
-  normalizeExamSourceText,
-  subscribeExamDisplayPrefs,
   translateAntiGamingFlag,
-  translateExamTextsBatch,
   translatePartInstruction,
   translatePartTitle,
 } from '../services/hsk_exam_translator.js';
@@ -356,8 +353,9 @@ function createCnSpan(doc, simpText, tradText = '', className = '') {
 
 /**
  * Safe structured text appender for exam content.
- * - On HSK 3-6 (`allowPinyin === false`), strips any `{{py:...}}` tokens cleanly.
- * - On HSK 1-2 (`allowPinyin === true`), renders Pinyin as `.vp-pinyin` so global "Ẩn Pinyin" hides it cleanly.
+ * - On HSK 3-6 (`allowPinyin === false`), strips any `{{py:...}}` tokens cleanly (100% pure Hanzi).
+ * - On HSK 1-2 (`allowPinyin === true`), locks Pinyin visible (`hsk-exam-pinyin vp-no-hide vp-pinyin-required`)
+ *   so global Hide Pinyin / Hide Vietnamese / Hide Han-Viet toggles can NEVER hide or blur it.
  */
 function appendExamText(doc, containerEl, rawText, opts = {}) {
   const allowPinyin = Boolean(opts.allowPinyin);
@@ -366,7 +364,10 @@ function appendExamText(doc, containerEl, rawText, opts = {}) {
 
   const enableScriptSwitch = Boolean(opts.enableScriptSwitch);
   const hasToken = allowPinyin && text.includes('{{py:');
-  const pyOpts = { protectPinyin: false };
+  const pyOpts = {
+    protectPinyin: true,
+    pinyinClass: 'hsk-exam-pinyin vp-no-hide vp-pinyin-required',
+  };
 
   if (!enableScriptSwitch) {
     appendStructuredText(doc, containerEl, text, pyOpts);
@@ -401,7 +402,7 @@ function appendPinyinLine(doc, containerEl, pyText, allowPinyin) {
   if (!allowPinyin) return;
   const clean = String(pyText || '').trim();
   if (!clean) return;
-  const pyEl = createEl(doc, 'span', 'hsk-py-line vp-pinyin', clean);
+  const pyEl = createEl(doc, 'span', 'hsk-py-line hsk-exam-pinyin vp-no-hide vp-pinyin-required', clean);
   containerEl.appendChild(pyEl);
 }
 
@@ -555,8 +556,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
   let destroyed = false;
   let openSeq = 0;
-  let viHydrateSeq = 0;
-  let unsubExamPrefs = null;
+  const uiVi = true; // System UI controls & chrome ALWAYS in Vietnamese; exam content ALWAYS 100% pure Chinese.
 
   const state = {
     view: 'catalog', // 'catalog' | 'loading' | 'offline' | 'exam'
@@ -565,7 +565,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     page: 1,
     exam: null,
     activeSection: 'listening', // 'listening' | 'reading' | 'writing'
-    showExamVi: false, // Strictly false (100% pure Chinese) on every exam open
+    showExamVi: false, // Locked false: exam questions, passages, options & transcripts NEVER show Vietnamese
     currentQuestionId: null,
     playingQuestionId: null,
     answers: {}, // { [q.id]: string }
@@ -602,7 +602,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   let timerIntervalId = null;
   let listeningSession = null;
   let singleReplayCtrl = null;
-  let activeTransSlots = new Map(); // normalizedCn -> HTMLElement[]
 
   function resolveExamWorkerUrl() {
     if (typeof hostAdapter?.getTrafficWorkerUrl === 'function') {
@@ -618,101 +617,10 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     return resolveEffectiveTtsProxyUrl(resolveExamWorkerUrl());
   }
 
-  function appendViTransLine(parentEl, rawCnText, extraClass = '') {
-    if (!state.showExamVi || !parentEl) return null;
-    const key = normalizeExamSourceText(rawCnText);
-    if (!key || !HANZI_RE.test(key)) return null;
-
-    const cached = getCachedExamTranslation(key);
-    const cls = `hsk-vi-trans${extraClass ? ` ${extraClass}` : ''}${cached ? '' : ' is-loading'}`;
-    const el = createEl(doc, 'div', cls, cached || examT('translating_hint', true));
-    el.setAttribute('data-vi-src', key);
-    parentEl.appendChild(el);
-
-    let bucket = activeTransSlots.get(key);
-    if (!bucket) {
-      bucket = [];
-      activeTransSlots.set(key, bucket);
-    }
-    bucket.push(el);
-    return el;
+  // Exam content is strictly 100% pure Chinese — NEVER inject Vietnamese translations into exam questions/options/passages.
+  function appendViTransLine() {
+    return null;
   }
-
-  function applyTranslationMapToSlots(transMap, seqToken) {
-    if (destroyed || seqToken !== viHydrateSeq || !state.showExamVi || !transMap) return;
-    for (const [key, viText] of transMap.entries()) {
-      if (!viText) continue;
-      const nodes = activeTransSlots.get(key);
-      if (!nodes) continue;
-      for (const el of nodes) {
-        el.textContent = viText;
-        el.classList?.remove('is-loading');
-      }
-    }
-  }
-
-  function hydrateActiveSectionTranslations() {
-    if (!state.showExamVi || !state.exam || activeTransSlots.size === 0) return;
-    const seqToken = ++viHydrateSeq;
-    const examId = state.exam.id;
-    const workerUrl = resolveExamWorkerUrl();
-
-    const needsOfflinePreview = [];
-    const needsOnlineUpgrade = [];
-    for (const key of activeTransSlots.keys()) {
-      if (!getCachedExamTranslation(key)) {
-        needsOfflinePreview.push(key);
-      }
-      if (!hasOnlineExamTranslation(key)) {
-        needsOnlineUpgrade.push(key);
-      }
-    }
-
-    // Phase 1: Instant 0ms offline preview for any uncached string
-    if (needsOfflinePreview.length > 0) {
-      translateExamTextsBatch(needsOfflinePreview, {
-        examId,
-        forceOffline: true,
-        onChunkReady(chunkMap) {
-          applyTranslationMapToSlots(chunkMap, seqToken);
-        },
-      })
-        .then((res) => {
-          if (res?.map) applyTranslationMapToSlots(res.map, seqToken);
-        })
-        .catch(() => {
-          // ignore
-        });
-    }
-
-    // Phase 2: Seamless async Cloudflare Worker batch upgrade (<= 12 items/call, 1:1 parity)
-    if (needsOnlineUpgrade.length > 0) {
-      translateExamTextsBatch(needsOnlineUpgrade, {
-        examId,
-        workerUrl,
-        onChunkReady(chunkMap) {
-          applyTranslationMapToSlots(chunkMap, seqToken);
-        },
-      })
-        .then((res) => {
-          if (res?.map) applyTranslationMapToSlots(res.map, seqToken);
-        })
-        .catch(() => {
-          // Keep offline preview intact
-        });
-    }
-  }
-
-  unsubExamPrefs = subscribeExamDisplayPrefs(({ globalHidVi, globalShowedVi }) => {
-    if (destroyed || state.view !== 'exam' || !state.exam) return;
-    if (globalHidVi && state.showExamVi) {
-      state.showExamVi = false;
-      renderCurrentView();
-    } else if (globalShowedVi && !state.showExamVi) {
-      state.showExamVi = true;
-      renderCurrentView();
-    }
-  });
 
   // Live DOM refs (cleared on each re-render)
   let clockEl = null;
@@ -774,8 +682,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function clearExamDomRefs() {
-    viHydrateSeq += 1;
-    activeTransSlots = new Map();
     clockEl = null;
     pauseBtnEl = null;
     suoxiePhaseTimerEl = null;
@@ -822,7 +728,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
   function updateNavAndProgress() {
     if (!state.exam) return;
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const lAns = countAnsweredBySection('listening');
     const rAns = countAnsweredBySection('reading');
     const wAns = countAnsweredBySection('writing');
@@ -877,7 +783,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function updateClockDom() {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     if (clockEl) {
       clockEl.textContent = `⏱ ${formatClock(state.remainingSeconds)}${state.timerPaused ? examT('timer_paused_suffix', vi) : ''}`;
       clockEl.classList.toggle('is-warn', state.remainingSeconds <= 600 && state.remainingSeconds > 180);
@@ -926,7 +832,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function syncListeningPlayerDom() {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const lState = state.listeningState;
     const readTimes = state.exam?.listening_read_times || 1;
     const official = Number(state.exam?.listening_speed || getHskListeningSpeed(state.exam?.level || 1));
@@ -1110,14 +1016,14 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const ttsProxyUrl = resolveExamTtsProxyUrl();
     state.playingQuestionId = q.id;
     syncPlayingQuestionHighlight(false);
-    if (btnEl) btnEl.textContent = examT('btn_replaying', state.showExamVi);
+    if (btnEl) btnEl.textContent = examT('btn_replaying', uiVi);
 
     singleReplayCtrl = speakSingleListeningQuestion(q, state.exam.level, {
       ttsProxyUrl,
       speed: getActiveListeningSpeed(),
       onEnd() {
         if (destroyed) return;
-        if (btnEl) btnEl.textContent = examT('btn_replay_q', state.showExamVi);
+        if (btnEl) btnEl.textContent = examT('btn_replay_q', uiVi);
         if (state.playingQuestionId === q.id) {
           state.playingQuestionId = null;
           syncPlayingQuestionHighlight(false);
@@ -1125,7 +1031,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       },
       onError() {
         if (destroyed) return;
-        if (btnEl) btnEl.textContent = examT('btn_replay_q', state.showExamVi);
+        if (btnEl) btnEl.textContent = examT('btn_replay_q', uiVi);
       },
     });
   }
@@ -1198,7 +1104,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     hostAdapter?.recordActivity?.(`hsk${exam.level}_exam_submit`);
     hostAdapter?.showToast?.(
-      `${formatExamTitle(exam, state.showExamVi)} · ${grade.total_score_300.toFixed(1)}/300 (${grade.passed ? examT('toast_pass', state.showExamVi) : examT('toast_fail', state.showExamVi)})`,
+      `${formatExamTitle(exam, uiVi)} · ${grade.total_score_300.toFixed(1)}/300 (${grade.passed ? examT('toast_pass', uiVi) : examT('toast_fail', uiVi)})`,
     );
 
     renderCurrentView();
@@ -1621,7 +1527,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   // VIEW 3: 100% PURE-CHINESE INTERACTIVE EXAM ROOM (.hsk-exam-room.hsk-exam-scope)
   // ===========================================================================
   function buildTranscriptElement(q, allowPinyin) {
-    const vi = state.showExamVi;
     const box = createEl(doc, 'div', 'hsk-transcript-box hidden');
     box.setAttribute('data-transcript-box', '1');
     setElementHidden(box, true);
@@ -1634,14 +1539,13 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
         q.type === 'listening_mc' && i === turns.length - 1 && turn.speaker === 'N';
       const row = createEl(doc, 'div', 'hsk-transcript-turn');
       row.appendChild(
-        createEl(doc, 'span', 'hsk-speaker-tag', speakerTurnPrefix(turn.speaker, isLastQuestionTurn, vi)),
+        createEl(doc, 'span', 'hsk-speaker-tag', speakerTurnPrefix(turn.speaker, isLastQuestionTurn, false)),
       );
       const body = createEl(doc, 'div', 'hsk-opt-content');
       appendPinyinLine(doc, body, turn.py, allowPinyin);
       const txt = createEl(doc, 'span', '');
       appendExamText(doc, txt, turn.text, { allowPinyin, enableScriptSwitch: true });
       body.appendChild(txt);
-      appendViTransLine(body, turn.text);
       row.appendChild(body);
       box.appendChild(row);
     }
@@ -1650,8 +1554,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderResultCard(parentEl, exam, grade) {
-    const vi = state.showExamVi;
-    const allowPinyin = Boolean(exam.has_pinyin);
+    const vi = uiVi;
+    const allowPinyin = Number(exam.level) === 1 || Number(exam.level) === 2;
     const card = createEl(doc, 'section', 'hsk-result-card');
     const lScore = Number(grade.listening_score_100 || 0);
     const rScore = Number(grade.reading_score_100 || 0);
@@ -1860,8 +1764,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
             const nextHidden = !sampleBox.hidden;
             setElementHidden(sampleBox, nextHidden);
             toggleSampleBtn.textContent = nextHidden
-              ? examT('btn_show_sample', state.showExamVi)
-              : examT('btn_hide_sample', state.showExamVi);
+              ? examT('btn_show_sample', uiVi)
+              : examT('btn_hide_sample', uiVi);
           });
           item.appendChild(toggleSampleBtn);
           item.appendChild(sampleBox);
@@ -1897,7 +1801,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const qById = new Map(exam.questions.map((q) => [q.id, q]));
 
     function populateReviewList() {
-      const showViNow = state.showExamVi;
+      const showViNow = uiVi;
       reviewList.textContent = '';
       btnAll.classList.toggle('active', state.reviewFilter === 'all');
       btnWrong.classList.toggle('active', state.reviewFilter === 'wrong');
@@ -1967,8 +1871,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
             const nextHidden = !trBox.hidden;
             setElementHidden(trBox, nextHidden);
             trBtn.textContent = nextHidden
-              ? examT('btn_show_transcript', state.showExamVi)
-              : examT('btn_hide_transcript', state.showExamVi);
+              ? examT('btn_show_transcript', uiVi)
+              : examT('btn_hide_transcript', uiVi);
           });
 
           tools.appendChild(replayBtn);
@@ -2001,7 +1905,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderListeningPlayerBar(parentEl, exam) {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const officialSpeed = Number(exam.listening_speed || getHskListeningSpeed(exam.level));
     const readTimes = Number(exam.listening_read_times || 1);
 
@@ -2231,7 +2135,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderListeningQuestionCard(parentEl, q, resultMap, allowPinyin) {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const res = resultMap ? resultMap.get(q.id) : null;
     const isPlaying = Boolean(state.playingQuestionId && state.playingQuestionId === q.id);
     const card = createEl(
@@ -2272,8 +2176,8 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       const nextHidden = !trBox.hidden;
       setElementHidden(trBox, nextHidden);
       trToggleBtn.textContent = nextHidden
-        ? examT('btn_show_transcript', state.showExamVi)
-        : examT('btn_hide_transcript', state.showExamVi);
+        ? examT('btn_show_transcript', uiVi)
+        : examT('btn_hide_transcript', uiVi);
     });
     headTools.appendChild(trToggleBtn);
 
@@ -2367,7 +2271,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderReadingMcqCard(parentEl, q, resultMap, allowPinyin) {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const res = resultMap ? resultMap.get(q.id) : null;
     const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
     card.id = `hsk-q-${q.id}`;
@@ -2502,7 +2406,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderWordOrderCard(parentEl, q, resultMap, allowPinyin) {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const res = resultMap ? resultMap.get(q.id) : null;
     const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
     card.id = `hsk-q-${q.id}`;
@@ -2636,9 +2540,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     card.appendChild(tray);
     card.appendChild(bank);
-    if (vi && tokens.length > 0) {
-      appendViTransLine(card, tokens.join(' / '));
-    }
     card.appendChild(input);
     card.appendChild(tools);
 
@@ -2659,7 +2560,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderShortHanziWriteCard(parentEl, q, resultMap, allowPinyin) {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const res = resultMap ? resultMap.get(q.id) : null;
     const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
     card.id = `hsk-q-${q.id}`;
@@ -2712,7 +2613,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const counter = createEl(doc, 'span', 'hsk-char-counter', '');
     const updateCounter = () => {
       const n = countHanzi(input.value);
-      counter.textContent = examT('hanzi_write_counter', state.showExamVi, {
+      counter.textContent = examT('hanzi_write_counter', uiVi, {
         n,
         target: q.char_count || 1,
       });
@@ -2747,7 +2648,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderKeywordSentenceCard(parentEl, q, resultMap) {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const res = resultMap ? resultMap.get(q.id) : null;
     const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
     card.id = `hsk-q-${q.id}`;
@@ -2789,7 +2690,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const kwStatus = createEl(doc, 'span', 'hc-ex-badge', '');
 
     const updateLive = () => {
-      const showViNow = state.showExamVi;
+      const showViNow = uiVi;
       const n = countHanzi(area.value);
       const simpVal = toSimplified(area.value);
       const kwSimp = toSimplified(q.required_keyword || '');
@@ -2829,7 +2730,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderEssay80Card(parentEl, q, resultMap) {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const res = resultMap ? resultMap.get(q.id) : null;
     const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
     card.id = `hsk-q-${q.id}`;
@@ -2875,7 +2776,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     const statusSpan = createEl(doc, 'span', '', '');
 
     const updateLive = () => {
-      const showViNow = state.showExamVi;
+      const showViNow = uiVi;
       const n = countHanzi(area.value);
       const simpVal = toSimplified(area.value);
       let hitCount = 0;
@@ -2921,7 +2822,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   }
 
   function renderSuoxieCard(parentEl, q, resultMap) {
-    const vi = state.showExamVi;
+    const vi = uiVi;
     const res = resultMap ? resultMap.get(q.id) : null;
     const card = createEl(doc, 'article', `hsk-q-card${state.currentQuestionId === q.id ? ' is-active' : ''}`);
     card.id = `hsk-q-${q.id}`;
@@ -3032,7 +2933,7 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       const statusSpan = createEl(doc, 'span', '', '');
 
       const updateLive = () => {
-        const showViNow = state.showExamVi;
+        const showViNow = uiVi;
         const n = countHanzi(area.value);
         counter.textContent = examT('suoxie_counter', showViNow, { n });
         if (n < 320) statusSpan.textContent = examT('essay80_short', showViNow, { diff: 320 - n });
@@ -3067,17 +2968,17 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
   function renderExamRoomView(root) {
     const exam = state.exam;
     if (!exam) return;
-    const vi = state.showExamVi;
-    const allowPinyin = Boolean(exam.has_pinyin);
+    const vi = uiVi;
+    const allowPinyin = Number(exam.level) === 1 || Number(exam.level) === 2;
 
-    const room = createEl(doc, 'div', 'hsk-exam-room hsk-exam-scope');
+    const room = createEl(doc, 'div', 'hsk-exam-room hsk-exam-scope exam-pure-cn');
+    room.setAttribute('data-exam-locked', '1');
     room.setAttribute('data-hsk-level', String(exam.level));
     room.setAttribute('data-has-pinyin', allowPinyin ? '1' : '0');
-    room.setAttribute('data-exam-vi', vi ? '1' : '0');
+    room.setAttribute('data-exam-vi', '0');
     root.appendChild(room);
-    bindClickToPeek(room);
 
-    // 1. Sticky Top Timer & Controls Bar (100% Pure Chinese when showExamVi === false)
+    // 1. Sticky Top Timer & Controls Bar (System controls in Vietnamese; exam paper 100% pure Chinese)
     const timerBar = createEl(doc, 'div', 'hsk-timer-bar');
     const leftGroup = createEl(doc, 'div', 'hsk-timer-left');
 
@@ -3113,21 +3014,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
     leftGroup.appendChild(pauseBtnEl);
 
     const rightGroup = createEl(doc, 'div', 'hsk-timer-actions');
-    const examViBtn = createEl(
-      doc,
-      'button',
-      `btn ${vi ? 'btn-indigo-sm' : 'btn-surface-sm'}`,
-      examT('toggle_vi_btn', vi),
-    );
-    examViBtn.type = 'button';
-    examViBtn.setAttribute('data-exam-vi-toggle', '1');
-    examViBtn.setAttribute('aria-pressed', vi ? 'true' : 'false');
-    examViBtn.addEventListener('click', () => {
-      state.showExamVi = !state.showExamVi;
-      renderCurrentView();
-    });
-    rightGroup.appendChild(examViBtn);
-
     const topSubmitBtn = createEl(
       doc,
       'button',
@@ -3235,9 +3121,9 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
       if (partKey !== lastPartKey) {
         lastPartKey = partKey;
         const secHead = createEl(doc, 'div', 'hsk-section-header');
-        secHead.appendChild(createEl(doc, 'h3', '', translatePartTitle(q.part_title_cn, q.part, vi)));
+        secHead.appendChild(createEl(doc, 'h3', '', translatePartTitle(q.part_title_cn, q.part, false)));
         if (q.part_instruction_cn) {
-          secHead.appendChild(createEl(doc, 'span', 'hc-ex-badge', translatePartInstruction(q.part_instruction_cn, vi)));
+          secHead.appendChild(createEl(doc, 'span', 'hc-ex-badge', translatePartInstruction(q.part_instruction_cn, false)));
         }
         mainCol.appendChild(secHead);
       }
@@ -3418,10 +3304,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
     updateNavAndProgress();
     syncPlayingQuestionHighlight(false);
-
-    if (vi) {
-      hydrateActiveSectionTranslations();
-    }
   }
 
   // ===========================================================================
@@ -3556,14 +3438,6 @@ export function renderHskExamStudio(mountEl, hostAdapter = {}) {
 
   function destroy() {
     destroyed = true;
-    if (typeof unsubExamPrefs === 'function') {
-      try {
-        unsubExamPrefs();
-      } catch {
-        // ignore
-      }
-      unsubExamPrefs = null;
-    }
     stopTimer();
     stopAllAudio();
     clearExamDomRefs();

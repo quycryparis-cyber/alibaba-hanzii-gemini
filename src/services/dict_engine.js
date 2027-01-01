@@ -639,23 +639,23 @@ function resolveDictV8Base(baseUrl) {
 
 // Built-in minimal fallback data so the app never looks empty if offline before first load
 const BUILTIN_FALLBACK_RADICALS = [
-  { r: '人', py: 'rén', hv: 'NHÂN', vi: 'người', strokes: 2 },
-  { r: '口', py: 'kǒu', hv: 'KHẨU', vi: 'miệng', strokes: 3 },
-  { r: '土', py: 'tǔ', hv: 'THỔ', vi: 'đất', strokes: 3 },
-  { r: '女', py: 'nǚ', hv: 'NỮ', vi: 'phụ nữ', strokes: 3 },
-  { r: '子', py: 'zǐ', hv: 'TỬ', vi: 'con cái', strokes: 3 },
-  { r: '心', py: 'xīn', hv: 'TÂM', vi: 'tim, lòng', strokes: 4 },
-  { r: '手', py: 'shǒu', hv: 'THỦ', vi: 'tay', strokes: 4 },
-  { r: '日', py: 'rì', hv: 'NHẬT', vi: 'mặt trời, ngày', strokes: 4 },
-  { r: '月', py: 'yuè', hv: 'NGUYỆT', vi: 'mặt trăng, tháng', strokes: 4 },
-  { r: '木', py: 'mù', hv: 'MỘC', vi: 'cây gỗ', strokes: 4 },
-  { r: '水', py: 'shuǐ', hv: 'THỦY', vi: 'nước', strokes: 4 },
-  { r: '火', py: 'huǒ', hv: 'HỎA', vi: 'lửa', strokes: 4 },
-  { r: '肉', py: 'ròu', hv: 'NHỤC', vi: 'thịt, cơ thể', strokes: 6 },
-  { r: '糸', py: 'mì', hv: 'MỊCH', vi: 'sợi tơ', strokes: 6 },
-  { r: '言', py: 'yán', hv: 'NGÔN', vi: 'lời nói', strokes: 7 },
-  { r: '贝', py: 'bèi', hv: 'BỐI', vi: 'vỏ sò, tiền bạc', strokes: 4 },
-  { r: '辶', py: 'chuò', hv: 'SƯỚC', vi: 'bước đi', strokes: 3 },
+  { no: 9, r: '人', r_trad: '人', r_simp: '人', py: 'rén', hv: 'NHÂN', vi: 'người', strokes: 2, strokes_trad: 2, strokes_simp: 2, variants_trad: ['亻', '𠆢'], variants_simp: ['亻', '𠆢'], has_simp_diff: false },
+  { no: 30, r: '口', r_trad: '口', r_simp: '口', py: 'kǒu', hv: 'KHẨU', vi: 'miệng', strokes: 3, strokes_trad: 3, strokes_simp: 3, variants_trad: [], variants_simp: [], has_simp_diff: false },
+  { no: 32, r: '土', r_trad: '土', r_simp: '土', py: 'tǔ', hv: 'THỔ', vi: 'đất', strokes: 3, strokes_trad: 3, strokes_simp: 3, variants_trad: [], variants_simp: [], has_simp_diff: false },
+  { no: 38, r: '女', r_trad: '女', r_simp: '女', py: 'nǚ', hv: 'NỮ', vi: 'phụ nữ', strokes: 3, strokes_trad: 3, strokes_simp: 3, variants_trad: [], variants_simp: [], has_simp_diff: false },
+  { no: 39, r: '子', r_trad: '子', r_simp: '子', py: 'zǐ', hv: 'TỬ', vi: 'con cái', strokes: 3, strokes_trad: 3, strokes_simp: 3, variants_trad: [], variants_simp: [], has_simp_diff: false },
+  { no: 61, r: '心', r_trad: '心', r_simp: '心', py: 'xīn', hv: 'TÂM', vi: 'tim, lòng', strokes: 4, strokes_trad: 4, strokes_simp: 4, variants_trad: ['忄', '⺗'], variants_simp: ['忄', '⺗'], has_simp_diff: false },
+  { no: 64, r: '手', r_trad: '手', r_simp: '手', py: 'shǒu', hv: 'THỦ', vi: 'tay', strokes: 4, strokes_trad: 4, strokes_simp: 4, variants_trad: ['扌', '龵'], variants_simp: ['扌', '龵'], has_simp_diff: false },
+  { no: 72, r: '日', r_trad: '日', r_simp: '日', py: 'rì', hv: 'NHẬT', vi: 'mặt trời, ngày', strokes: 4, strokes_trad: 4, strokes_simp: 4, variants_trad: [], variants_simp: [], has_simp_diff: false },
+  { no: 74, r: '月', r_trad: '月', r_simp: '月', py: 'yuè', hv: 'NGUYỆT', vi: 'mặt trăng, tháng', strokes: 4, strokes_trad: 4, strokes_simp: 4, variants_trad: [], variants_simp: [], has_simp_diff: false },
+  { no: 75, r: '木', r_trad: '木', r_simp: '木', py: 'mù', hv: 'MỘC', vi: 'cây gỗ', strokes: 4, strokes_trad: 4, strokes_simp: 4, variants_trad: [], variants_simp: [], has_simp_diff: false },
+  { no: 85, r: '水', r_trad: '水', r_simp: '水', py: 'shuǐ', hv: 'THỦY', vi: 'nước', strokes: 4, strokes_trad: 4, strokes_simp: 4, variants_trad: ['氵', '氺'], variants_simp: ['氵', '氺'], has_simp_diff: false },
+  { no: 86, r: '火', r_trad: '火', r_simp: '火', py: 'huǒ', hv: 'HỎA', vi: 'lửa', strokes: 4, strokes_trad: 4, strokes_simp: 4, variants_trad: ['灬'], variants_simp: ['灬'], has_simp_diff: false },
+  { no: 130, r: '肉', r_trad: '肉', r_simp: '肉', py: 'ròu', hv: 'NHỤC', vi: 'thịt, cơ thể', strokes: 6, strokes_trad: 6, strokes_simp: 6, variants_trad: ['⺼', '月'], variants_simp: ['⺼', '月'], has_simp_diff: false },
+  { no: 120, r: '糸', r_trad: '糸', r_simp: '糸', py: 'mì', hv: 'MỊCH', vi: 'sợi tơ', strokes: 6, strokes_trad: 6, strokes_simp: 3, variants_trad: ['糹'], variants_simp: ['纟'], has_simp_diff: true },
+  { no: 149, r: '言', r_trad: '言', r_simp: '言', py: 'yán', hv: 'NGÔN', vi: 'lời nói', strokes: 7, strokes_trad: 7, strokes_simp: 2, variants_trad: ['訁'], variants_simp: ['讠'], has_simp_diff: true },
+  { no: 154, r: '貝', r_trad: '貝', r_simp: '贝', py: 'bèi', hv: 'BỐI', vi: 'vỏ sò, tiền bạc', strokes: 7, strokes_trad: 7, strokes_simp: 4, variants_trad: [], variants_simp: ['贝'], has_simp_diff: true },
+  { no: 162, r: '辵', r_trad: '辵', r_simp: '辵', py: 'chuò', hv: 'SƯỚC', vi: 'bước đi', strokes: 7, strokes_trad: 7, strokes_simp: 3, variants_trad: ['辶', '⻌', '⻍'], variants_simp: ['辶'], has_simp_diff: true },
 ];
 
 const BUILTIN_SHOWCASE_FALLBACK = [
@@ -939,27 +939,124 @@ export function getS2TStats() {
   };
 }
 
+function normalizeRadicalEntry(raw, fallbackIndex = 1) {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = String(raw.r || raw.r_trad || raw.r_simp || '').trim();
+  if (!r) return null;
+  const rTrad = String(raw.r_trad || r).trim();
+  const rSimp = String(raw.r_simp || rTrad).trim();
+  const strokesTrad = Number(raw.strokes_trad || raw.strokes) || 1;
+  const strokesSimp = Number(raw.strokes_simp || strokesTrad) || strokesTrad;
+  const variantsTrad = Array.isArray(raw.variants_trad)
+    ? raw.variants_trad.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  const variantsSimp = Array.isArray(raw.variants_simp)
+    ? raw.variants_simp.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  const hasSimpDiff = typeof raw.has_simp_diff === 'boolean'
+    ? raw.has_simp_diff
+    : (rSimp !== rTrad || strokesSimp !== strokesTrad || variantsSimp.join(',') !== variantsTrad.join(','));
+  return {
+    ...raw,
+    no: Number(raw.no) || fallbackIndex,
+    r,
+    r_trad: rTrad,
+    r_simp: rSimp,
+    strokes: Number(raw.strokes) || strokesTrad,
+    strokes_trad: strokesTrad,
+    strokes_simp: strokesSimp,
+    variants_trad: variantsTrad,
+    variants_simp: variantsSimp,
+    has_simp_diff: hasSimpDiff,
+  };
+}
+
 function rebuildRadicalMaps(radicalsPayload) {
-  const list = Array.isArray(radicalsPayload?.radicals) && radicalsPayload.radicals.length > 0
+  const rawList = Array.isArray(radicalsPayload?.radicals) && radicalsPayload.radicals.length > 0
     ? radicalsPayload.radicals
     : BUILTIN_FALLBACK_RADICALS.slice();
 
-  state.radicalsList = list.slice().sort((a, b) => (Number(a.strokes) || 0) - (Number(b.strokes) || 0));
+  const normalized = rawList
+    .map((item, i) => normalizeRadicalEntry(item, i + 1))
+    .filter(Boolean);
+
+  state.radicalsList = normalized.slice().sort((a, b) => {
+    const ds = (Number(a.strokes) || 0) - (Number(b.strokes) || 0);
+    return ds !== 0 ? ds : (Number(a.no) || 0) - (Number(b.no) || 0);
+  });
+
   state.radicalByChar = new Map();
+  const canonicalKeys = new Set();
+
+  // Pass 1: Register canonical Kangxi radicals first so colliding forms (e.g. 斗 #68 vs 鬥 #191, 月 #74 vs 肉 #130) stay exact
   for (const rad of state.radicalsList) {
-    if (rad && rad.r) state.radicalByChar.set(rad.r, rad);
+    if (rad.r) {
+      state.radicalByChar.set(rad.r, rad);
+      canonicalKeys.add(rad.r);
+    }
+    if (rad.r_trad && !state.radicalByChar.has(rad.r_trad)) {
+      state.radicalByChar.set(rad.r_trad, rad);
+      canonicalKeys.add(rad.r_trad);
+    }
+  }
+
+  // Pass 2: Register Simplified forms and Traditional/Simplified positional variants without clobbering canonicals
+  for (const rad of state.radicalsList) {
+    const aliases = [rad.r_simp, ...(rad.variants_simp || []), ...(rad.variants_trad || [])];
+    for (const alias of aliases) {
+      if (alias && !state.radicalByChar.has(alias)) {
+        state.radicalByChar.set(alias, rad);
+      }
+    }
   }
 
   state.charsMap = radicalsPayload?.chars && typeof radicalsPayload.chars === 'object'
     ? radicalsPayload.chars
     : {};
 
-  state.radicalToChars = new Map();
+  // Build canonical radical -> Set<char> first from charsMap
+  const canonicalCharSets = new Map();
   for (const [ch, info] of Object.entries(state.charsMap)) {
     const r = info?.rad;
     if (!r) continue;
-    if (!state.radicalToChars.has(r)) state.radicalToChars.set(r, new Set());
-    state.radicalToChars.get(r).add(ch);
+    if (!canonicalCharSets.has(r)) canonicalCharSets.set(r, new Set());
+    canonicalCharSets.get(r).add(ch);
+  }
+
+  // Ensure each radical's own Traditional & Simplified characters are in its canonical set
+  for (const rad of state.radicalsList) {
+    const set = canonicalCharSets.get(rad.r) || new Set();
+    if (rad.r) set.add(rad.r);
+    if (rad.r_trad) set.add(rad.r_trad);
+    if (rad.r_simp && (!canonicalKeys.has(rad.r_simp) || rad.r_simp === rad.r)) {
+      set.add(rad.r_simp);
+    }
+    canonicalCharSets.set(rad.r, set);
+  }
+
+  // Index radicalToChars under BOTH r (r_trad), r_simp, and ALL variants_trad / variants_simp
+  state.radicalToChars = new Map();
+  for (const [canonKey, charSet] of canonicalCharSets.entries()) {
+    state.radicalToChars.set(canonKey, new Set(charSet));
+  }
+
+  for (const rad of state.radicalsList) {
+    const baseChars = canonicalCharSets.get(rad.r) || new Set();
+    const aliasKeys = [rad.r_trad, rad.r_simp, ...(rad.variants_trad || []), ...(rad.variants_simp || [])];
+    for (const alias of aliasKeys) {
+      if (!alias || alias === rad.r) continue;
+      // Do not overwrite another canonical radical's exact char bucket (e.g. 月 #74 or 斗 #68)
+      if (canonicalKeys.has(alias)) continue;
+      let targetSet = state.radicalToChars.get(alias);
+      if (!targetSet) {
+        targetSet = new Set();
+        state.radicalToChars.set(alias, targetSet);
+      }
+      for (const ch of baseChars) {
+        targetSet.add(ch);
+      }
+      targetSet.add(alias);
+    }
   }
 }
 
@@ -3193,10 +3290,14 @@ function buildCharBreakdown(hanzi) {
     return {
       ch,
       rad: radChar,
+      rad_trad: radObj?.r_trad || radChar,
+      rad_simp: radObj?.r_simp || radChar,
+      rad_has_simp_diff: Boolean(radObj?.has_simp_diff),
       rad_hv: radObj?.hv || '',
       rad_vi: radObj?.vi || '',
       rad_py: radObj?.py || '',
       rad_strokes: radObj?.strokes || 0,
+      rad_strokes_simp: radObj?.strokes_simp || radObj?.strokes || 0,
       decomp: cInfo?.decomp || '',
       hv: cInfo?.hv || single?.hv || '',
       py: single?.py || '',
@@ -3884,15 +3985,26 @@ export function getRadicalsList() {
 
 /**
  * Finds all dictionary words/characters containing the given Kangxi radical.
+ * Resolves Traditional (馬, 魚, 言), Simplified (马, 鱼, 讠), or positional variants (氵, 扌, 钅)
+ * and returns characters & words matching BOTH Simplified and Traditional forms.
  */
 export function searchByRadical(radicalChar, limit = 60) {
   const target = String(radicalChar || '').trim();
   if (!target) return [];
   const maxItems = Math.max(1, Math.min(200, Number(limit) || 60));
 
+  const radObj = state.radicalByChar.get(target) || null;
   const matchingChars = new Set(state.radicalToChars.get(target) || []);
+  if (radObj && radObj.r && radObj.r !== target) {
+    for (const ch of (state.radicalToChars.get(radObj.r) || [])) {
+      matchingChars.add(ch);
+    }
+  }
   matchingChars.add(target);
+  if (radObj?.r_trad) matchingChars.add(radObj.r_trad);
+  if (radObj?.r_simp) matchingChars.add(radObj.r_simp);
 
+  const canonicalRad = radObj?.r || target;
   const results = [];
   const seen = new Set();
 
@@ -3907,12 +4019,13 @@ export function searchByRadical(radicalChar, limit = 60) {
     seen.add(ch);
     results.push({
       w: ch,
+      tr: curRec?.tr || toTraditional(ch),
       py: curRec?.py || idxRec?.py || '',
       hv: curRec?.hv || cInfo?.hv || idxRec?.hv || '',
       vi: curRec?.vi || idxRec?.vi || cInfo?.vi || '',
       hsk: curRec?.hsk || idxRec?.hsk || '',
       rank: curRec?.rank || idxRec?.rank || 50000,
-      rad: target,
+      rad: canonicalRad,
       decomp: cInfo?.decomp || '',
       is_single_char: true,
     });
@@ -3934,12 +4047,13 @@ export function searchByRadical(radicalChar, limit = 60) {
         seen.add(rec.w);
         results.push({
           w: rec.w,
+          tr: rec.tr || toTraditional(rec.w),
           py: rec.py,
           hv: rec.hv,
           vi: rec.vi,
           hsk: rec.hsk,
           rank: rec.rank,
-          rad: target,
+          rad: canonicalRad,
           decomp: '',
           is_single_char: rec.w.length === 1,
         });

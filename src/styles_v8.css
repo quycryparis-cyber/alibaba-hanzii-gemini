@@ -1035,3 +1035,286 @@ html:not([data-bg-theme])[data-theme="light"] .v8-explorer-pager {
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   10. PURE-CHINESE EXAM & EXERCISE LOCK IMMUNITY (.exam-pure-cn / [data-exam-locked="1"])
+   Global Hide Pinyin / Hide Vietnamese / Hide Han-Viet toggles MUST NEVER blur,
+   dim, or affect locked exam & exercise surfaces.
+   ========================================================================== */
+.exam-pure-cn .vp-pinyin,
+.exam-pure-cn .vp-vi,
+.exam-pure-cn .vp-sinovi,
+.exam-pure-cn .hsk-pinyin-line,
+.exam-pure-cn .hsk-py-line,
+.exam-pure-cn .hsk-exam-pinyin,
+.hsk-exam-scope .hsk-pinyin-line,
+.hsk-exam-scope .hsk-py-line,
+.hsk-exam-scope .hsk-exam-pinyin,
+[data-exam-locked="1"] .vp-pinyin,
+[data-exam-locked="1"] .vp-vi,
+[data-exam-locked="1"] .vp-sinovi,
+[data-exam-locked="1"] .hsk-pinyin-line,
+[data-exam-locked="1"] .hsk-py-line,
+[data-exam-locked="1"] .hsk-exam-pinyin,
+body.vp-hide-pinyin .exam-pure-cn .vp-pinyin,
+html.vp-hide-pinyin .exam-pure-cn .vp-pinyin,
+body.vp-hide-ex-pinyin .exam-pure-cn .vp-pinyin,
+html.vp-hide-ex-pinyin .exam-pure-cn .vp-pinyin,
+body.vp-hide-vi .exam-pure-cn .vp-vi,
+html.vp-hide-vi .exam-pure-cn .vp-vi,
+body.vp-hide-sinovi .exam-pure-cn .vp-sinovi,
+html.vp-hide-sinovi .exam-pure-cn .vp-sinovi,
+body.vp-hide-pinyin [data-exam-locked="1"] .vp-pinyin,
+html.vp-hide-pinyin [data-exam-locked="1"] .vp-pinyin,
+body.vp-hide-ex-pinyin [data-exam-locked="1"] .vp-pinyin,
+html.vp-hide-ex-pinyin [data-exam-locked="1"] .vp-pinyin,
+body.vp-hide-vi [data-exam-locked="1"] .vp-vi,
+html.vp-hide-vi [data-exam-locked="1"] .vp-vi,
+body.vp-hide-sinovi [data-exam-locked="1"] .vp-sinovi,
+html.vp-hide-sinovi [data-exam-locked="1"] .vp-sinovi,
+.exam-pure-cn .vp-pinyin:hover,
+.exam-pure-cn .vp-vi:hover,
+.exam-pure-cn .vp-sinovi:hover,
+[data-exam-locked="1"] .vp-pinyin:hover,
+[data-exam-locked="1"] .vp-vi:hover,
+[data-exam-locked="1"] .vp-sinovi:hover {
+  filter: none !important;
+  opacity: 1 !important;
+  color: inherit !important;
+  user-select: auto !important;
+  -webkit-user-select: auto !important;
+  pointer-events: auto !important;
+  cursor: default !important;
+  text-shadow: none !important;
+}
+
+.exam-pure-cn .hsk-vi-trans,
+[data-exam-locked="1"] .hsk-vi-trans {
+  display: none !important;
+}
+
+.hsk-exam-pinyin {
+  font-family: Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  font-weight: 500;
+}
+
+/* ==========================================================================
+   11. 214 KANGXI RADICALS SIMPLIFIED / TRADITIONAL SCRIPT TABS & TILE PAIRS
+   ========================================================================== */
+.rad-script-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-family: Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+}
+
+.rad-script-tabs button,
+.rad-script-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hc-border-strong, #32476B);
+  background: var(--hc-surface-2, #162033);
+  color: var(--hc-ink-soft, #94A3B8);
+  font-family: Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.rad-script-tabs button:hover,
+.rad-script-tab:hover {
+  border-color: var(--hc-jade-bright, #14B8A6);
+  color: var(--hc-ink, #F1F5F9);
+}
+
+.rad-script-tabs button.active,
+.rad-script-tab.active {
+  background: var(--hc-jade-deep, #0F766E);
+  border-color: var(--hc-jade-bright, #14B8A6);
+  color: #FFFFFF;
+}
+
+html[data-theme="light"] .rad-script-tabs button,
+html[data-theme="light"] .rad-script-tab,
+[data-theme="light"] .rad-script-tabs button,
+[data-theme="light"] .rad-script-tab {
+  background: #F1F5F9;
+  border-color: #CBD5E1;
+  color: #334155;
+}
+
+html[data-theme="light"] .rad-script-tabs button.active,
+html[data-theme="light"] .rad-script-tab.active,
+[data-theme="light"] .rad-script-tabs button.active,
+[data-theme="light"] .rad-script-tab.active {
+  background: #0F766E;
+  border-color: #0F766E;
+  color: #FFFFFF;
+}
+
+.rad-tile-pair {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  line-height: 1.2;
+  font-family: Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+}
+
+.rad-tile-simp {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--hc-gold-soft, #FCD34D);
+  line-height: 1.2;
+}
+
+.rad-tile-trad {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--hc-jade-text, #2DD4BF);
+  line-height: 1.2;
+}
+
+html[data-theme="light"] .rad-tile-simp,
+[data-theme="light"] .rad-tile-simp {
+  color: #B45309;
+}
+
+html[data-theme="light"] .rad-tile-trad,
+[data-theme="light"] .rad-tile-trad {
+  color: #0F766E;
+}
+
+.rad-tile-variants {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--hc-surface-3, #1E2C45);
+  border: 1px solid var(--hc-border, #23324D);
+  color: var(--hc-ink-soft, #CBD5E1);
+  font-family: Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+html[data-theme="light"] .rad-tile-variants,
+[data-theme="light"] .rad-tile-variants {
+  background: #E2E8F0;
+  border-color: #CBD5E1;
+  color: #334155;
+}
+
+/* ==========================================================================
+   12. CLEAN REAL-PHOTO CARD FRAMES (.v3-visual-photo-loading / .v3-visual-no-photo)
+   ========================================================================== */
+.v3-visual-photo-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 168px;
+  padding: 16px;
+  border-radius: 14px;
+  background: linear-gradient(
+    110deg,
+    var(--hc-surface-2, #162033) 25%,
+    var(--hc-surface-3, #1E2C45) 50%,
+    var(--hc-surface-2, #162033) 75%
+  );
+  background-size: 200% 100%;
+  border: 1px solid var(--hc-border-strong, #32476B);
+  color: var(--hc-ink-soft, #94A3B8);
+  font-family: Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+  box-sizing: border-box;
+  animation: v8PhotoShimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes v8PhotoShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.v3-visual-no-photo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 132px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--hc-surface-2, #162033);
+  border: 1px dashed var(--hc-border-strong, #32476B);
+  color: var(--hc-ink-soft, #94A3B8);
+  font-family: Arial, 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+html[data-theme="light"] .v3-visual-photo-loading,
+[data-theme="light"] .v3-visual-photo-loading {
+  background: linear-gradient(110deg, #EEF3F8 25%, #E2E8F0 50%, #EEF3F8 75%);
+  background-size: 200% 100%;
+  border-color: #CBD5E1;
+  color: #475569;
+}
+
+html[data-theme="light"] .v3-visual-no-photo,
+[data-theme="light"] .v3-visual-no-photo {
+  background: #F8FAFC;
+  border-color: #CBD5E1;
+  color: #475569;
+}
+
+@media (max-width: 767px) {
+  .rad-script-tabs {
+    gap: 5px;
+  }
+
+  .rad-script-tabs button,
+  .rad-script-tab {
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  .rad-tile-simp {
+    font-size: 20px;
+  }
+
+  .rad-tile-trad {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v3-visual-photo-loading {
+    animation: none !important;
+  }
+}

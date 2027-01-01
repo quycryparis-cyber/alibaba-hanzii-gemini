@@ -406,12 +406,12 @@ test('v7.4 HSK Exam Room stays pure-CN by default, translates 100% UI/audio cont
   assert.equal(trRes.map.get('我喜欢学中文。'), 'Tôi thích học tiếng Trung.');
   assert.equal(trRes.map.get('今天天气很好。'), 'Hôm nay thời tiết rất đẹp.');
 
-  // Verify hsk_exam_studio_ui.js integrates hsk_exam_translator.js & default showVietnamese = false
+  // v8.1.0: hsk_exam_studio_ui.js keeps UI controls Vietnamese via examT() while locking exam content 100% Pure Chinese (no toggle_vi_btn or .hsk-vi-trans)
   const examUiSrc = fs.readFileSync(path.join(ROOT, 'src/ui/hsk_exam_studio_ui.js'), 'utf8');
   assert.match(examUiSrc, /hsk_exam_translator\.js/);
-  assert.match(examUiSrc, /toggle_vi_btn/);
-  assert.match(examUiSrc, /hsk-vi-trans/);
-  assert.match(examUiSrc, /translateExamTextsBatch/);
+  assert.match(examUiSrc, /exam-pure-cn/);
+  assert.match(examUiSrc, /data-exam-locked/);
+  assert.doesNotMatch(examUiSrc, /data-exam-vi-toggle/);
 });
 
 // ============================================================================
@@ -591,7 +591,7 @@ test('v7.8 Writing score button in #skill-writing (#btnWriteEvaluate, #writingSc
   const appJs = fs.readFileSync(path.join(ROOT, 'src/app.js'), 'utf8');
 
   // Stylesheet v7 right after v6
-  assert.match(html, /styles_v6_tet2027\.css\?v=6\.0\.0[^>]*>\s*<link[^>]*styles_v7\.css\?v=8\.0\.0/);
+  assert.match(html, /styles_v6_tet2027\.css\?v=8\.1\.0[^>]*>\s*<link[^>]*styles_v7\.css\?v=8\.1\.0/);
   assert.ok(html.includes('7.200.000'), 'index.html must advertise 7.200.000 questions');
 
   // #skill-writing freehand score controls

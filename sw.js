@@ -1,8 +1,8 @@
-const APP_VERSION = 'v8.0.0';
-const CACHE_NAME = 'hancidian-v8.0.0';
-const DICT_INDEX_CACHE = 'hancidian-dict-index-v8.0.0';
-const CONTENT_CACHE = 'hancidian-content-v8.0.0';
-const VOCAB_IMAGE_CACHE = 'hancidian-vocab-images-v8';
+const APP_VERSION = 'v8.1.0';
+const CACHE_NAME = 'hancidian-v8.1.0';
+const DICT_INDEX_CACHE = 'hancidian-dict-index-v8.1.0';
+const CONTENT_CACHE = 'hancidian-content-v8.1.0';
+const VOCAB_IMAGE_CACHE = 'hancidian-vocab-images-v8.1';
 const DICT_SHARDS_CACHE = 'alibaba-hanzii-shards-v2';
 const PRESERVED_CACHES = new Set([
   CACHE_NAME,
@@ -116,6 +116,7 @@ self.addEventListener('fetch', (event) => {
   // Never cache version.json, live Cloudflare Worker APIs, Google APIs, or external image search APIs
   if (
     url.pathname.endsWith('/version.json') ||
+    url.pathname.includes('/api/notebook/vault') ||
     url.pathname.includes('/api/traffic/') ||
     url.pathname.includes('/api/tts') ||
     url.pathname.includes('/api/translate') ||

@@ -44,6 +44,7 @@ export const WEB_IMAGE_ALLOWED_PREFIX = 'https://upload.wikimedia.org/';
 
 export const WEB_IMAGE_ALLOWED_HOSTS = Object.freeze([
   'upload.wikimedia.org',
+  'thumb.wikimedia.org',
   'commons.wikimedia.org',
   'live.staticflickr.com',
   'images.unsplash.com',

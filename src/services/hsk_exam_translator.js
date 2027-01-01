@@ -522,11 +522,11 @@ export const EXAM_UI_I18N = Object.freeze({
   // --- Scorecard, 4-Criteria Rubric & Anti-Gaming Flags ---
   result_pass_kicker: Object.freeze({
     zh: '🎉 合格（>= 180）',
-    vi: '🎉 ĐẠT CHUẨN (>= 180)',
+    vi: '🎉 Đạt (>= 180)',
   }),
   result_fail_kicker: Object.freeze({
     zh: '💪 未达标（< 180）',
-    vi: '💪 CHƯA ĐẠT (< 180)',
+    vi: '💪 Chưa đạt (< 180)',
   }),
   result_total: Object.freeze({
     zh: '总分：{score} / 300',
@@ -538,15 +538,15 @@ export const EXAM_UI_I18N = Object.freeze({
   }),
   box_listening: Object.freeze({
     zh: '听力：{score} / 100',
-    vi: 'Nghe: {score} / 100',
+    vi: 'Phần Nghe: {score} / 100',
   }),
   box_reading: Object.freeze({
     zh: '阅读：{score} / 100',
-    vi: 'Đọc: {score} / 100',
+    vi: 'Phần Đọc: {score} / 100',
   }),
   box_writing: Object.freeze({
     zh: '书写：{score} / 100',
-    vi: 'Viết: {score} / 100',
+    vi: 'Phần Viết: {score} / 100',
   }),
   box_total: Object.freeze({
     zh: '总分：{score} / 300',
@@ -562,7 +562,7 @@ export const EXAM_UI_I18N = Object.freeze({
   }),
   box_pass_badge: Object.freeze({
     zh: '合格 >= 180 ✓',
-    vi: 'Đạt chuẩn >= 180 ✓',
+    vi: 'Đạt >= 180 ✓',
   }),
   box_fail_badge: Object.freeze({
     zh: '未达标 < 180',
@@ -694,7 +694,7 @@ export const EXAM_UI_I18N = Object.freeze({
   }),
   toast_pass: Object.freeze({
     zh: '合格',
-    vi: 'Đạt chuẩn',
+    vi: 'Đạt',
   }),
   toast_fail: Object.freeze({
     zh: '未达标',

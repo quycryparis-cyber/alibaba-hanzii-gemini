@@ -361,7 +361,7 @@ test('6. Tet 2027 SVGs, styles_v6_tet2027.css hygiene, and v6.0.0 HTML/Toolbar w
 
   const html = fs.readFileSync(indexHtmlPath, 'utf8');
   assert.match(html, /<html[^>]*data-theme="dark"[^>]*data-bg-theme="tet2027"/);
-  assert.match(html, /styles_v4_hancidian\.css[^>]*>\s*<link[^>]*styles_v6_tet2027\.css\?v=6\.0\.0/);
+  assert.match(html, /styles_v4_hancidian\.css[^>]*>\s*<link[^>]*styles_v6_tet2027\.css\?v=\d+\.\d+\.\d+/);
 
   const requiredHtmlIds = [
     'btnThemeQuickToggle',

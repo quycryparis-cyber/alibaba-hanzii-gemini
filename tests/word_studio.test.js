@@ -445,7 +445,7 @@ test('7. Release packaging check: v5.0.0 manifest/popup/package versions and ext
   assert.ok(popupHtml.includes('v5.0.0'), 'chrome-extension/popup.html must contain v5.0.0');
 
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  assert.equal(pkg.version, '8.0.0', 'package.json version must be 8.0.0');
+  assert.equal(pkg.version, '8.1.0', 'package.json version must be 8.1.0');
 
   assert.equal(fs.existsSync(zipV5Path), true, 'releases/hanzii-alibaba-extension-v5.0.0.zip must exist');
   assert.equal(fs.existsSync(zipV4Path), true, 'releases/hanzii-alibaba-extension-v4.0.0.zip must remain intact');
