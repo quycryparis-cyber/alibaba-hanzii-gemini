@@ -289,16 +289,38 @@ function appendTextWithSafeLinks(doc, parent, rawText) {
   }
 }
 
+function formatIdsReadable(rawDecomp) {
+  const s = String(rawDecomp || '').trim();
+  if (!s) return '';
+  const ops = {
+    '⿰': 'trái–phải ',
+    '⿱': 'trên–dưới ',
+    '⿲': '3 phần ngang ',
+    '⿳': '3 phần dọc ',
+    '⿴': 'bao kín ',
+    '⿵': 'bao trên ',
+    '⿶': 'bao dưới ',
+    '⿷': 'bao trái ',
+    '⿸': 'trên–trái ',
+    '⿹': 'trên–phải ',
+    '⿺': 'dưới–trái ',
+    '⿻': 'chồng nét ',
+  };
+  let out = '';
+  for (const ch of s) {
+    if (ops[ch]) out += ops[ch];
+    else if (ch === '？' || ch === '?') out += '';
+    else out += ch;
+  }
+  out = out.replace(/\s+/g, ' ').trim();
+  return out;
+}
+
 function getShortSimpBadge(charEntry, fallbackChar) {
   const d = charEntry?.data || {};
   const eras = d.eras || {};
   const tr = d.tr || eras.kai || '';
   const mod = eras.mod || d.sim || charEntry?.ch || fallbackChar || '';
-  if (eras.simp_note) {
-    const note = String(eras.simp_note).trim();
-    if (note.length <= 28) return note;
-    return `${note.slice(0, 26).trim()}…`;
-  }
   if (tr && mod && tr !== mod) return `Giản từ ${tr}`;
   return 'Đồng dạng';
 }
@@ -476,7 +498,8 @@ function buildCharEraMuseumBlock(doc, {
     if (data.py) metaBits.push(data.py);
     if (data.hv) metaBits.push(`[${data.hv}]`);
     if (data.rad) metaBits.push(`Bộ: ${data.rad}${data.rad_vi ? ` (${data.rad_vi})` : ''}`);
-    if (data.decomp) metaBits.push(`Cấu tạo: ${data.decomp}`);
+    const readableDecomp = formatIdsReadable(data.decomp);
+    if (readableDecomp) metaBits.push(`Cấu tạo: ${readableDecomp}`);
     if (metaBits.length > 0) {
       swHead.appendChild(createEl(doc, 'span', 'hc-shuowen-meta', metaBits.join(' · ')));
     }

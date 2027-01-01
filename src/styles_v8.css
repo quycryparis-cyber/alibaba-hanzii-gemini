@@ -1638,10 +1638,11 @@ html[data-theme="light"] .v3-visual-no-photo,
 }
 
 .hc-whole-word-glyph {
-  font-size: 28px;
+  font-size: clamp(19px, 1.85vw, 24px);
   line-height: 1.25;
   color: var(--hc-ink, var(--ink, #F1F5F9));
-  word-break: break-word;
+  white-space: nowrap;
+  word-break: keep-all;
 }
 
 /* Selectable character pill strip */
@@ -1700,7 +1701,7 @@ html[data-theme="light"] .v3-visual-no-photo,
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 6px;
   padding: 9px 7px;
   border-radius: 12px;
@@ -1716,6 +1717,8 @@ html[data-theme="light"] .v3-visual-no-photo,
   flex-direction: column;
   gap: 2px;
   width: 100%;
+  min-height: 44px;
+  justify-content: center;
 }
 
 .hc-era-name {
@@ -1739,7 +1742,8 @@ html[data-theme="light"] .v3-visual-no-photo,
   align-items: center;
   justify-content: center;
   width: 100%;
-  min-height: 76px;
+  height: 82px;
+  min-height: 82px;
   padding: 6px 4px;
   border-radius: 9px;
   background: var(--hc-surface, var(--surface, #0F172A));
@@ -1805,9 +1809,9 @@ html[data-theme="light"] .v3-visual-no-photo,
   font-size: 10px;
   font-weight: 700;
   line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  text-align: center;
+  word-break: break-word;
 }
 
 /* Chiết tự Lục thư & Thuyết Văn Giải Tự */
@@ -1943,6 +1947,7 @@ html[data-theme="light"] .v3-visual-no-photo,
 .hc-phon-key {
   color: var(--hc-ink-soft, var(--ink-soft, #94A3B8));
   font-weight: 600;
+  margin-right: 4px;
 }
 
 .hc-phon-val {
